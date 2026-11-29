@@ -27,13 +27,21 @@ The mechanism exists so an operator who is already looking at the table can reac
 typing a second command. It is a **foreground convenience**, not a reliability promise:
 
 - It lives in the operator's own client process. Closing the terminal ends it.
+- **Any keypress ends it, including a command the agent sends.** The loop stops on the
+  first key it reads, so in a REPL driven through tmux every `send-keys` command the
+  agent issues is that keypress. The watcher dies on the next command, the prompt
+  returns from `watching>` to plain, and nothing is logged. An armed watcher that
+  looks healthy in the pane can therefore be dead before the next transition.
 - It observes whatever the Endpoint last collected. It does not subscribe to provider
   events.
 - The delay is the Endpoint collection interval (about 10 seconds), not the watch
   interval. A transition that completes between two collections is never observed.
 
-State that plainly when a user expects unattended or instant reaction, and point them at
-the Endpoint drive controller or a provider hook instead.
+State that plainly when a user expects unattended or instant reaction. Do not offer the
+Endpoint drive controller as the substitute: a driver injects input on the operator's
+behalf and does not notify anyone, so it cannot replace a notification. A requirement
+that survives a closed terminal, a disconnect, a reboot, or an agent-driven REPL needs
+an out-of-process watcher or the provider's own hook surface.
 
 ## When to Use
 
@@ -43,8 +51,10 @@ change while watching, or when they are debugging why such a script did not run.
 
 Do not use this skill when the user needs:
 
-- Reaction that survives a closed terminal, a disconnect, or a reboot. That belongs in the
-  Endpoint or in the provider's own hook surface.
+- Reaction that survives a closed terminal, a disconnect, a reboot, or a REPL the agent
+  drives with commands. That belongs in an out-of-process watcher or the provider's own
+  hook surface. The Endpoint drive controller is not a substitute: it injects input and
+  does not notify anyone.
 - Reaction to a transition that may complete in under ten seconds. Sampling cannot see it.
 - Reaction to a state other than `running -> waiting_input` from a **script**. Only that
   transition fires a script today; other transitions are a code change, not a configuration
@@ -595,8 +605,10 @@ Check these in order. Each one has a distinct symptom.
 
 ## Common Pitfalls
 
-- **Expecting unattended reaction.** The mechanism dies with the terminal. Say so before
-  writing the script, and route the requirement to the Endpoint or a provider hook.
+- **Expecting unattended reaction.** The mechanism dies with the terminal, and it also dies
+  on the next command an agent sends to the REPL. Say so before writing the script, and route
+  the requirement to an out-of-process watcher or a provider hook. Do not route it to the
+  Endpoint drive controller, which injects input and notifies nobody.
 - **Expecting instant reaction.** The delay is the collection interval, about ten seconds.
   Shortening the watch interval does not help, because it only re-reads the same document.
 - **Expecting every transition from a script.** Only `running -> waiting_input` fires a script.
@@ -648,8 +660,8 @@ Check these in order. Each one has a distinct symptom.
 - [ ] The script tolerates `AGENT_CLUSTER_STALE=true` and `AGENT_CLUSTER_UNVERIFIED=true`
       when an alert on retained or unverified data would be wrong.
 - [ ] The banner printed `trigger: <path> on running -> waiting_input`, not a note.
-- [ ] The user was told the delay is the collection interval and that the mechanism ends
-      with the terminal.
+- [ ] The user was told the delay is the collection interval, that the mechanism ends with
+      the terminal, and that it also ends on the next command an agent sends to the REPL.
 - [ ] A popup was observed on the operator's screen, not merely a zero exit status. A script
       that cannot reach the session bus still exits 0, so the exit status alone proves nothing.
 - [ ] When the operator wanted a bell over ssh, `--bell` was offered instead of a behaviour
