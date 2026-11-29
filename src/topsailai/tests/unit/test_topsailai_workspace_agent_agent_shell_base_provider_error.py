@@ -21,9 +21,12 @@ from topsailai.ai_base.llm_control.exception import (
     LLMProviderReadError,
     LLMProviderTimeoutError,
     LLMRequestTimeoutError,
+    LLMSevereRepetitionError,
 )
 from topsailai.workspace.agent.agent_shell_base import (
     AgentChat,
+    _has_remaining_turn_budget,
+    _may_abandon_turn,
     _resolve_recoverable_turn_error,
 )
 
@@ -161,13 +164,16 @@ def test_interactive_provider_failure_abandons_turn_and_waits_for_next_message(
 
     patches = _run_patches(
         runtime_input=MagicMock(),
-        input_messages=("next request",),
+        # The recovered turn is followed by another input read in an unlimited
+        # session, so the channel must end explicitly instead of exhausting the
+        # side-effect list.
+        input_messages=("next request", EOFError()),
     )
     result, input_mock = _run_with_patches(
         agent_chat,
         patches,
         message="failed request",
-        times=1,
+        times=0,
         need_interactive=True,
         func_build_message=build_message,
     )
@@ -178,9 +184,11 @@ def test_interactive_provider_failure_abandons_turn_and_waits_for_next_message(
         "failed request",
         "next request",
     ]
-    # The abandoned turn must not consume the finite-turn budget.
+    # The abandoned turn must not consume the turn budget.
     assert built_turns == [("failed request", 1), ("next request", 1)]
-    input_mock.assert_called_once_with(hook=agent_chat.hook_instruction)
+    # The abandoned turn reads the next message first; an unlimited session then
+    # reads once more after the recovered turn, which is the EOF exit.
+    assert input_mock.call_args_list[0] == call(hook=agent_chat.hook_instruction)
     failure_hook.assert_called_once_with(provider_error)
     success_hook.assert_called_once_with()
     assert agent_chat.interrupted is False
@@ -201,19 +209,19 @@ def test_interactive_exhausted_provider_failure_abandons_turn(agent_chat):
     agent_chat.ai_agent.run.side_effect = [exhausted, "recovered answer"]
     patches = _run_patches(
         runtime_input=MagicMock(),
-        input_messages=("next request",),
+        input_messages=("next request", EOFError()),
     )
     result, input_mock = _run_with_patches(
         agent_chat,
         patches,
         message="failed request",
-        times=1,
+        times=0,
         need_interactive=True,
     )
 
     assert result == "recovered answer"
     assert agent_chat.ai_agent.run.call_count == 2
-    input_mock.assert_called_once_with(hook=agent_chat.hook_instruction)
+    assert input_mock.call_args_list[0] == call(hook=agent_chat.hook_instruction)
     agent_chat.call_hooks_post_fail_run.assert_called_once_with(exhausted)
 
 
@@ -298,6 +306,129 @@ def test_interactive_fatal_provider_failure_still_raises(agent_chat, fatal_error
 
     agent_chat.ai_agent.run.assert_called_once()
     agent_chat.call_hooks_post_fail_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "provider_error",
+    [
+        LLMProviderInternalServerError("internal server error"),
+        LLMProviderConnectionError("connection reset by peer"),
+        LLMProviderTimeoutError("first byte timeout"),
+        LLMProviderReadError("stream read failed"),
+    ],
+)
+def test_single_turn_interactive_provider_failure_still_raises(
+    agent_chat, provider_error
+):
+    """A spent turn budget must exit with an exception, not prompt again.
+
+    ``times=1`` is a single turn, so there is no conversation left to return to.
+    Abandoning the turn would prompt for input that can never be used and would
+    end the process gracefully instead of reporting the failure.
+    """
+    agent_chat.ai_agent.run.side_effect = provider_error
+    patches = _run_patches(
+        runtime_input=MagicMock(),
+        input_messages=("next request",),
+    )
+    with pytest.raises(type(provider_error)):
+        _run_with_patches(
+            agent_chat,
+            patches,
+            message="failed request",
+            times=1,
+            need_interactive=True,
+        )
+
+    agent_chat.ai_agent.run.assert_called_once()
+    agent_chat.call_hooks_post_fail_run.assert_not_called()
+
+
+def test_single_turn_interactive_exhausted_timeout_still_raises(agent_chat):
+    """An exhausted timeout in a single-turn run must exit with an exception."""
+    provider_error = LLMProviderTimeoutError("first byte timeout")
+    exhausted = LLMRetryExhaustedError(
+        attempts=18,
+        manual_cycle_count=0,
+        last_error=provider_error,
+        retry_reason="timeout",
+    )
+    agent_chat.ai_agent.run.side_effect = exhausted
+    patches = _run_patches(
+        runtime_input=MagicMock(),
+        input_messages=("next request",),
+    )
+    with pytest.raises(LLMRetryExhaustedError):
+        _run_with_patches(
+            agent_chat,
+            patches,
+            message="failed request",
+            times=1,
+            need_interactive=True,
+        )
+
+    agent_chat.ai_agent.run.assert_called_once()
+    agent_chat.call_hooks_post_fail_run.assert_not_called()
+
+
+def test_single_turn_interactive_request_timeout_still_raises(agent_chat):
+    """An expired request budget in a single-turn run must exit with an exception."""
+    request_error = LLMRequestTimeoutError(
+        "request exceeded its wall-clock budget after 26853.2s over 19 attempts"
+    )
+    agent_chat.ai_agent.run.side_effect = request_error
+    patches = _run_patches(
+        runtime_input=MagicMock(),
+        input_messages=("next request",),
+    )
+    with pytest.raises(LLMRequestTimeoutError):
+        _run_with_patches(
+            agent_chat,
+            patches,
+            message="failed request",
+            times=1,
+            need_interactive=True,
+        )
+
+    agent_chat.ai_agent.run.assert_called_once()
+    agent_chat.call_hooks_post_fail_run.assert_not_called()
+
+
+@pytest.mark.parametrize("times,curr_count,expected", [
+    (0, 1, True),
+    (0, 99, True),
+    (1, 1, False),
+    (2, 1, True),
+    (2, 2, False),
+    (5, 4, True),
+    (5, 5, False),
+])
+def test_has_remaining_turn_budget(times, curr_count, expected):
+    """The budget predicate must follow the documented ``times`` semantics."""
+    assert _has_remaining_turn_budget(times, curr_count) is expected
+
+
+@pytest.mark.parametrize(
+    "recoverable_error,has_turn_budget,expected",
+    [
+        (LLMProviderTimeoutError("first byte timeout"), True, True),
+        (LLMProviderTimeoutError("first byte timeout"), False, False),
+        (LLMRequestTimeoutError("request budget spent"), False, False),
+        (LLMSevereRepetitionError("repeated twice"), False, True),
+        (LLMSevereRepetitionError("repeated twice"), True, True),
+    ],
+)
+def test_may_abandon_turn(recoverable_error, has_turn_budget, expected):
+    """A spent budget must block request failures but never a content verdict.
+
+    A content verdict is computed from the response content, so a fresh user
+    message can steer the next attempt even when the budget is spent; that is
+    why an interactive repetition verdict keeps a single-turn session alive.
+    """
+    assert (
+        _may_abandon_turn(recoverable_error, has_turn_budget=has_turn_budget)
+        is expected
+    )
 
 
 def test_interactive_unrelated_exhaustion_stays_fatal(agent_chat):
@@ -464,13 +595,13 @@ def test_interactive_request_timeout_abandons_turn_and_waits_for_next_message(
 
     patches = _run_patches(
         runtime_input=MagicMock(),
-        input_messages=("next request",),
+        input_messages=("next request", EOFError()),
     )
     result, input_mock = _run_with_patches(
         agent_chat,
         patches,
         message="failed request",
-        times=1,
+        times=0,
         need_interactive=True,
         func_build_message=build_message,
     )
@@ -481,9 +612,9 @@ def test_interactive_request_timeout_abandons_turn_and_waits_for_next_message(
         "failed request",
         "next request",
     ]
-    # The abandoned turn must not consume the finite-turn budget.
+    # The abandoned turn must not consume the turn budget.
     assert built_turns == [("failed request", 1), ("next request", 1)]
-    input_mock.assert_called_once_with(hook=agent_chat.hook_instruction)
+    assert input_mock.call_args_list[0] == call(hook=agent_chat.hook_instruction)
     failure_hook.assert_called_once_with(request_error)
     success_hook.assert_called_once_with()
     assert agent_chat.interrupted is False

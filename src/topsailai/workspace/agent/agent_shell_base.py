@@ -184,6 +184,57 @@ def _resolve_recoverable_turn_error(error, *, allow_multi_turn_only=False):
     return None
 
 
+def _has_remaining_turn_budget(times, curr_count):
+    """Return whether another turn may run after the current one.
+
+    ``times`` is a turn budget, not a multi-turn flag: ``0`` means unlimited,
+    ``1`` means a single turn and ``N`` means exactly ``N`` turns. The current
+    turn is 1-based in ``curr_count``, so the budget is spent once
+    ``curr_count`` reaches ``times``.
+
+    Abandoning a turn does not consume the budget, because the loop decrements
+    ``curr_count`` before starting again. A run with no budget left therefore
+    has no conversation to return to, so a recoverable failure there must stay
+    fatal instead of prompting for input that can never be used.
+
+    Args:
+        times (int): The configured turn budget.
+        curr_count (int): The 1-based index of the turn that just failed.
+
+    Returns:
+        bool: ``True`` when another turn may run, ``False`` when the budget is
+        spent.
+    """
+    return times == 0 or curr_count < times
+
+
+def _may_abandon_turn(recoverable_error, *, has_turn_budget):
+    """Return whether a recoverable failure may end only the current turn.
+
+    A request failure such as an exhausted provider timeout leaves the request
+    unusable while the conversation stays intact, so abandoning the turn is only
+    meaningful when another turn can follow. Once the turn budget is spent there
+    is nothing to return to, so the failure must stay fatal instead of prompting
+    for input that can never be used.
+
+    A content verdict is exempt. It is computed from the response content, so a
+    fresh user message can steer the next attempt even when the budget is spent;
+    that is why an interactive repetition verdict keeps the session alive in a
+    single-turn run as well.
+
+    Args:
+        recoverable_error (BaseException): The error resolved as recoverable.
+        has_turn_budget (bool): Whether another turn may run after this one.
+
+    Returns:
+        bool: ``True`` when the turn may be abandoned, ``False`` when the
+        failure must stay fatal.
+    """
+    if has_turn_budget:
+        return True
+    return isinstance(recoverable_error, RECOVERABLE_CONTENT_ERRORS)
+
+
 def _resolve_db_io_failure(error):
     """Return the database I/O failure carried by an exception chain, else ``None``.
 
@@ -769,10 +820,13 @@ class AgentChat(AgentChatBase):
             #
             # 1. LLMBackToChatError and errors resolved through the RECOVERABLE_*
             #    allowlists abandon only the current turn on the interactive main
-            #    thread and wait for fresh input. Non-interactive and worker-thread
-            #    recoverable errors are re-raised; workers must not read main-chat
-            #    input. LLM-layer automatic retries and Retry / Back / Exit menus
-            #    happen before this boundary and must not be confused with it.
+            #    thread and wait for fresh input, but only while the run still has
+            #    turn budget left. A run whose budget is spent has no conversation
+            #    to return to, so the same failure stays fatal there. Non-interactive
+            #    and worker-thread recoverable errors are re-raised; workers must not
+            #    read main-chat input. LLM-layer automatic retries and Retry / Back /
+            #    Exit menus happen before this boundary and must not be confused
+            #    with it.
             # 2. HardInterruptError pauses the conversation; AgentEndProcess uses
             #    the Agent-provided final message; KeyboardInterrupt and EOFError
             #    follow the human-abort path.
@@ -807,16 +861,25 @@ class AgentChat(AgentChatBase):
                     # The bounded retry loop may already have consumed the
                     # provider failure and raised LLMRetryExhaustedError, so
                     # resolve the underlying recoverable error before deciding.
-                    # A bad-request failure is recoverable only while the
-                    # session still owns a live conversation: ``times`` is 0 for
-                    # unlimited turns, 1 for a single turn and N for exactly N
-                    # turns, so anything other than 1 is a multi-turn session.
+                    # Whether the conversation can continue is decided by the
+                    # turn budget, not by the error class: a run with no budget
+                    # left has nothing to return to, so a request failure stays
+                    # fatal there. A timeout that exhausted its retries is the
+                    # common case, but the same rule keeps any single-turn run
+                    # from prompting for input it can never use. A content
+                    # verdict is exempt because a fresh message can steer the
+                    # next attempt even when the budget is spent.
+                    has_turn_budget = _has_remaining_turn_budget(times, curr_count)
                     recoverable_error = _resolve_recoverable_turn_error(
                         e,
-                        allow_multi_turn_only=times != 1,
+                        allow_multi_turn_only=has_turn_budget,
                     )
                     if (
                         recoverable_error is None
+                        or not _may_abandon_turn(
+                            recoverable_error,
+                            has_turn_budget=has_turn_budget,
+                        )
                         or not interactive_enabled
                         or not thread_tool.is_main_thread()
                     ):
