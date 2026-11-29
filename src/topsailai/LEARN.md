@@ -1108,3 +1108,30 @@ project already bans. The negative control is what proves the fix: the two new s
 failed on pristine `066ae1a0` with `assert False is True` on `allow_back_to_chat` and pass
 after the change, while the pre-existing tests that pin `times=1` → no Back and `times=0`
 → Back kept passing throughout, which is why only a budget-varying scenario could expose it.
+
+## A log line that reports an outcome must name the cause, and a guard on the reporting path hides the cases that matter
+
+Trigger: the loop-exit record in `workspace/agent/agent_shell_base.py` was guarded by
+`if times == 0` and emitted only `current_count=[N]`. Four completely different endings —
+a spent turn budget, a human abort, a terminal failure, and a closed input channel — all
+produced the identical line, and every finite-turn run produced no line at all. The guard
+was there because the message was originally written to describe unlimited runs, so the
+one class of run that most needed a record was the one class that never got one.
+
+Action: record the reason at the exact decision point that breaks the loop, and emit the
+record unconditionally. Initialize `exit_reason = ""` before the loop so a break path that
+forgets to set it is visible as an empty value rather than silently reported as a normal
+exit, then log `reason`, `current_count` and `times` together.
+
+Why this prevents recurrence: a count alone cannot distinguish "finished its work" from
+"was killed", so the record answered a question nobody was asking while leaving the real
+question unanswerable. The guard made this worse rather than better, because it removed the
+record precisely from the runs that end by exhaustion or failure. Two details are worth
+keeping. First, the reason must be assigned at the exit site, not derived afterwards from
+the final state, because several exits leave the same state — a human abort and a spent
+budget both end with a normal-looking `answer`. Second, the pre-loop early return keeps its
+own separate message and must not be folded into the new record, because it returns before
+the loop starts and a test must pin that it is emitted exactly once rather than duplicated.
+The verification that matters is per-path: drive each exit and assert its own reason text,
+since a test that only checks "a record was emitted" passes for every path including the
+ones that still report the wrong cause.
