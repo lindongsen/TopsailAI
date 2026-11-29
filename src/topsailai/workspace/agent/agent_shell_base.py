@@ -914,7 +914,7 @@ class AgentChat(AgentChatBase):
                 self.interrupted = True
                 answer = ""
                 print_warning(f"Hard interrupt requested: {e}")
-                if times > 0 and curr_count >= times:
+                if not _has_remaining_turn_budget(times, curr_count):
                     self.interrupted = False
                     break
                 continue
@@ -1052,7 +1052,9 @@ class AgentChat(AgentChatBase):
                         print(answer)
                         answer_printed = True
 
-                    reached_times_limit = times > 0 and curr_count >= times
+                    reached_times_limit = not _has_remaining_turn_budget(
+                        times, curr_count
+                    )
                     if not reached_times_limit:
                         self.ctx_runtime_data.reset_messages()
                         if interactive_enabled:
@@ -1079,7 +1081,9 @@ class AgentChat(AgentChatBase):
                         # The answer is the turn's result even though it could
                         # not be stored, so it must remain the last message.
                         self.last_message = answer
-                    reached_times_limit = times > 0 and curr_count >= times
+                    reached_times_limit = not _has_remaining_turn_budget(
+                        times, curr_count
+                    )
 
                 # end time
                 end_time = int(time.time())
