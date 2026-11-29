@@ -20,7 +20,10 @@ const (
 	OperationFileList Operation = "file.list"
 	// OperationFileStat reports metadata of one path inside a scope.
 	OperationFileStat Operation = "file.stat"
-	// OperationCommandExec runs one allowlisted argv array inside a scope.
+	// OperationCommandExec runs one argv array inside a scope. There is no
+	// allowlist: the gate is the scope's exec grant, and the argv is signed by the
+	// node proof so the Server cannot substitute a command the caller did not ask
+	// for.
 	OperationCommandExec Operation = "command.exec"
 )
 

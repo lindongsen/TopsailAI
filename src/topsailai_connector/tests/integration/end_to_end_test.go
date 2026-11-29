@@ -4,10 +4,8 @@ package integration
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"topsailai_connector/internal/node"
 	"topsailai_connector/internal/protocol"
 	"topsailai_connector/internal/security"
 	"topsailai_connector/internal/server"
@@ -70,103 +67,13 @@ func newEndToEndFixture(t *testing.T) *endToEndFixture {
 		t.Fatalf("write the policy file: %v", err)
 	}
 
-	tunnelToken := security.Secret("tunnel-token-for-the-end-to-end-test")
-	clientCredential := mustCredential(t, "client-for-the-end-to-end-test")
-	logger := slog.New(slog.DiscardHandler)
-
-	registry := server.NewRegistry()
-	listener, err := server.NewListener(server.Config{
-		Listen:            "127.0.0.1:0",
-		TunnelToken:       tunnelToken,
-		ClientCredentials: mustCredentialSet(t, clientCredential),
-		RequestTimeout:    10 * time.Second,
-	}, registry, logger)
-	if err != nil {
-		t.Fatalf("build the listener: %v", err)
-	}
-
-	serverContext, stopServer := context.WithCancel(context.Background())
-	serverDone := make(chan error, 1)
-	go func() {
-		serverDone <- listener.Serve(serverContext)
-	}()
-	t.Cleanup(func() {
-		stopServer()
-		select {
-		case err := <-serverDone:
-			if err != nil {
-				t.Errorf("the server returned %v, want nil after a clean shutdown", err)
-			}
-		case <-time.After(15 * time.Second):
-			t.Error("the server did not stop")
-		}
-	})
-
-	address := waitForBind(t, listener)
-
-	// The config directory must exist before Open: Load creates it, but this test
-	// builds Config directly, so it owns that step.
-	configDir := filepath.Join(root, "node")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		t.Fatalf("create the node config directory: %v", err)
-	}
-
-	runtime, err := node.Open(node.Config{
-		ServerURL:   "ws://" + address + server.ChannelPath,
-		TunnelToken: tunnelToken,
-		ConfigDir:   configDir,
-		PolicyPath:  policyPath,
-	}, logger)
-	if err != nil {
-		t.Fatalf("open the node runtime: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := runtime.Close(); err != nil {
-			t.Errorf("close the node runtime: %v", err)
-		}
-	})
-
-	// The credential the Node generated on first start is the one a caller must
-	// present. It is read from the runtime rather than from the file, because the
-	// runtime is the component that decided which credential is in force.
-	generated := runtime.NewCredential()
-	if generated == nil {
-		t.Fatal("the node did not generate a credential on first start")
-	}
-
-	dispatcher, err := node.NewDispatcher(runtime.Authority(), runtime.IdentityHolder(), 0, 0, logger)
-	if err != nil {
-		t.Fatalf("build the dispatcher: %v", err)
-	}
-	dialer, err := node.NewDialerWithHolder(runtime.Config(), runtime.IdentityHolder(), dispatcher, logger)
-	if err != nil {
-		t.Fatalf("build the dialer: %v", err)
-	}
-
-	nodeContext, stopNode := context.WithCancel(context.Background())
-	nodeDone := make(chan error, 1)
-	go func() {
-		nodeDone <- dialer.Run(nodeContext)
-	}()
-	t.Cleanup(func() {
-		stopNode()
-		select {
-		case err := <-nodeDone:
-			if err != nil {
-				t.Errorf("the dialer returned %v, want nil after a clean shutdown", err)
-			}
-		case <-time.After(15 * time.Second):
-			t.Error("the dialer did not stop")
-		}
-	})
-
-	waitForRegistration(t, registry)
+	pair := newLivePair(t, root, policyPath)
 
 	return &endToEndFixture{
-		serverURL:        "http://" + address,
-		clientCredential: clientCredential,
-		nodeCredential:   *generated,
-		nodeID:           runtime.IdentityID(),
+		serverURL:        pair.serverURL,
+		clientCredential: pair.clientCredential,
+		nodeCredential:   pair.nodeCredential,
+		nodeID:           pair.nodeID,
 		scopeDir:         scopeDir,
 		fileName:         fileName,
 		fileContent:      content,
