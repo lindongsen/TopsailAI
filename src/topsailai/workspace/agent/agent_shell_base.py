@@ -677,6 +677,10 @@ class AgentChat(AgentChatBase):
         # up_time = int(time.time())
         answer = ""
         curr_count = 0
+        # Every loop exit records why it happened. An empty value at the final
+        # log line means a break path forgot to set it, which is visible rather
+        # than silently reported as a normal exit.
+        exit_reason = ""
 
 
         if message:
@@ -711,6 +715,7 @@ class AgentChat(AgentChatBase):
                     # arrive. End the session instead of reprinting the prompt
                     # without bound.
                     self._clear_interrupt_state()
+                    exit_reason = "input channel closed while resuming"
                     break
                 continue
             flag_abort = False
@@ -915,6 +920,7 @@ class AgentChat(AgentChatBase):
                     answer = "failed due to abort by Human"
                     if need_confirm_abort and not input_yes("Agent Session Continue [yes/no] "):
                         self.call_hooks_post_fail_run(KeyboardInterrupt())
+                        exit_reason = "human abort after an abandoned turn"
                         break
                 # An abandoned turn is not a completed scheduled turn. The loop
                 # naturally starts again with the fresh message; do not use a
@@ -926,6 +932,7 @@ class AgentChat(AgentChatBase):
                 print_warning(f"Hard interrupt requested: {e}")
                 if not _has_remaining_turn_budget(times, curr_count):
                     self.interrupted = False
+                    exit_reason = "hard interrupt with no turn budget left"
                     break
                 continue
             except agent_exception.AgentEndProcess:
@@ -944,12 +951,14 @@ class AgentChat(AgentChatBase):
                 if need_save_answer:
                     self.ctx_runtime_data.add_session_message(ROLE_ASSISTANT, answer)
                 self.call_hooks_post_fail_run(e)
+                exit_reason = f"terminal failure [{type(e).__name__}]"
                 break
             except (KeyboardInterrupt, EOFError):
                 flag_abort = True
                 answer = "failed due to abort by Human"
                 if need_confirm_abort and not input_yes("Agent Session Continue [yes/no] "):
                     self.call_hooks_post_fail_run(KeyboardInterrupt())
+                    exit_reason = "human abort"
                     break
             except Exception as e:
                 db_error = _resolve_db_io_failure(e)
@@ -986,6 +995,7 @@ class AgentChat(AgentChatBase):
                         # terminate the interpreter that owns a possibly usable
                         # interactive session.
                         _exit_after_db_io_failure(db_error)
+                    exit_reason = "database write failure terminated the run"
                     break
                 print_warning(
                     "Database write failed; this turn was not persisted: "
@@ -1015,6 +1025,7 @@ class AgentChat(AgentChatBase):
                     answer = "failed due to abort by Human"
                     if need_confirm_abort and not input_yes("Agent Session Continue [yes/no] "):
                         self.call_hooks_post_fail_run(KeyboardInterrupt())
+                        exit_reason = "human abort after a lost database write"
                         break
                 # An abandoned turn is not a completed scheduled turn, so the
                 # finite-turn budget is restored before the loop continues.
@@ -1159,6 +1170,7 @@ class AgentChat(AgentChatBase):
 
                 # check times after the completed-turn summary is emitted
                 if reached_times_limit:
+                    exit_reason = "turn budget spent"
                     break
 
                 # next time
@@ -1174,13 +1186,19 @@ class AgentChat(AgentChatBase):
                     # The input channel is closed, so no next message can
                     # arrive. End the session instead of reprinting the prompt
                     # without bound.
+                    exit_reason = "input channel closed"
                     break
 
         # hook answer
         self.hook_for_answer(answer)
 
-        # no limit times
-        if times == 0:
-            logger.info("agent loop run is exiting: current_count=[%s]", curr_count)
+        # Always report how the loop ended. The reason is recorded at the exact
+        # decision point that broke the loop, so the log distinguishes a spent
+        # turn budget from a human abort, a terminal failure, a closed input
+        # channel and a lost database write instead of showing one bare count.
+        logger.info(
+            "agent loop run is exiting: reason=[%s] current_count=[%s] times=[%s]",
+            exit_reason, curr_count, times,
+        )
 
         return answer
