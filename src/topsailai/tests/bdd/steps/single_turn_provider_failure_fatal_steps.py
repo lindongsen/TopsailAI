@@ -19,7 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pytest_bdd import given, then, when
 from sqlalchemy.exc import OperationalError
-from topsailai.ai_base.exception import LLMRetryExhaustedError
+from topsailai.ai_base.exception import HardInterruptError, LLMRetryExhaustedError
 from topsailai.ai_base.llm_control.exception import (
     LLMProviderTimeoutError,
     LLMRequestTimeoutError,
@@ -83,14 +83,22 @@ def bdd_chat():
     return chat
 
 
-def _run_patches(*, runtime_input=None):
-    """Return patches that isolate one AgentChat execution."""
+def _run_patches(*, runtime_input=None, input_message_mock=None):
+    """Return patches that isolate one AgentChat execution.
+
+    ``input_message_mock`` is injected rather than created here so a scenario can
+    assert how many times the loop asked for a message. A loop that ends because
+    its turn budget is spent must never prompt, and only the caller holds the
+    double that can prove it.
+    """
     env_values = {
         "TOPSAILAI_INTERACTIVE_MODE": True,
         "TOPSAILAI_NEED_SYMBOL_FOR_ANSWER": False,
         "TOPSAILAI_ENABLE_SESSION_LOCK": False,
         "TOPSAILAI_PRINT_TOOL_STAT": False,
     }
+    if input_message_mock is None:
+        input_message_mock = MagicMock(side_effect=EOFError())
     return (
         patch(
             "topsailai.workspace.agent.agent_shell_base.env_tool.EnvReaderInstance.check_bool",
@@ -125,7 +133,7 @@ def _run_patches(*, runtime_input=None):
         ),
         patch(
             "topsailai.workspace.agent.agent_shell_base.input_message",
-            side_effect=EOFError(),
+            input_message_mock,
         ),
     )
 
@@ -134,9 +142,15 @@ def _execute(chat, *, times, runtime_input):
     """Run one AgentChat turn with the isolated patch set applied.
 
     A fatal failure is captured rather than propagated so a scenario can assert
-    that the failure stayed fatal without aborting the test runner.
+    that the failure stayed fatal without aborting the test runner. The input
+    channel double is returned with the outcome because a scenario that ends the
+    loop must prove it never prompted for a message it could not use.
     """
-    patches = _run_patches(runtime_input=runtime_input)
+    input_message_mock = MagicMock(side_effect=EOFError())
+    patches = _run_patches(
+        runtime_input=runtime_input,
+        input_message_mock=input_message_mock,
+    )
     with (
         patches[0], patches[1], patches[2], patches[3],
         patches[4], patches[5], patches[6], patches[7],
@@ -152,7 +166,11 @@ def _execute(chat, *, times, runtime_input):
         except BaseException as error:  # noqa: BLE001 - the outcome is the assertion
             result = None
             raised = error
-    return {"result": result, "raised": raised}
+    return {
+        "result": result,
+        "raised": raised,
+        "input_message": input_message_mock,
+    }
 
 
 def _arm(chat, error, *, times):
@@ -289,4 +307,78 @@ def database_failure_stays_fatal(bdd_state):
     assert isinstance(outcome["raised"], OperationalError), (
         "unexpected fatal error type: "
         f"{type(outcome['raised']).__name__}"
+    )
+
+
+@given("a single-turn interactive session whose provider is hard interrupted")
+def single_turn_hard_interrupt(bdd_chat, bdd_state):
+    """Arm a hard interrupt on a single-turn interactive session."""
+    bdd_state["chat"] = bdd_chat
+    bdd_state["times"] = _arm(
+        bdd_chat,
+        HardInterruptError("Hard interrupt requested via control channel"),
+        times=1,
+    )
+
+
+@given("an unlimited-turn interactive session whose provider is hard interrupted")
+def unlimited_turn_hard_interrupt(bdd_chat, bdd_state):
+    """Arm a hard interrupt on an unlimited-turn interactive session."""
+    bdd_state["chat"] = bdd_chat
+    bdd_state["times"] = _arm(
+        bdd_chat,
+        HardInterruptError("Hard interrupt requested via control channel"),
+        times=0,
+    )
+
+
+@when("the hard interrupted turn is executed")
+def execute_hard_interrupted_turn(bdd_state):
+    """Execute one turn that the control channel hard interrupts."""
+    bdd_state["outcome"] = _execute(
+        bdd_state["chat"],
+        times=bdd_state["times"],
+        runtime_input=MagicMock(),
+    )
+
+
+@then("the loop ends without prompting for another message")
+def loop_ends_without_prompting(bdd_state):
+    """A spent turn budget must end the loop instead of asking for a message.
+
+    The interrupt is not a failure of the request, so it never raises. What
+    distinguishes a spent budget is that the loop has nowhere to return to: it
+    must break immediately and leave the input channel untouched. Prompting here
+    would ask the operator for a message the run can never use.
+    """
+    outcome = bdd_state["outcome"]
+    assert outcome["raised"] is None, (
+        "a hard interrupt must not propagate as an exception: "
+        f"{outcome['raised']!r}"
+    )
+    assert outcome["result"] == "", (
+        f"a hard interrupted turn has no answer, got {outcome['result']!r}"
+    )
+    assert outcome["input_message"].call_count == 0, (
+        "a spent turn budget must end the loop without prompting, but the input "
+        f"channel was read {outcome['input_message'].call_count} time(s)"
+    )
+
+
+@then("the loop resumes and prompts for another message")
+def loop_resumes_and_prompts(bdd_state):
+    """A remaining turn budget must hand control back to the input channel.
+
+    This is the negative control for the scenario above: the same interrupt with
+    a budget left must prompt, which proves the assertion observes the budget
+    rather than the interrupt itself.
+    """
+    outcome = bdd_state["outcome"]
+    assert outcome["raised"] is None, (
+        "a hard interrupt must not propagate as an exception: "
+        f"{outcome['raised']!r}"
+    )
+    assert outcome["input_message"].call_count == 1, (
+        "a remaining turn budget must prompt for the resume message, but the "
+        f"input channel was read {outcome['input_message'].call_count} time(s)"
     )

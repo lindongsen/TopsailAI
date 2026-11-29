@@ -38,3 +38,13 @@ Feature: A spent turn budget keeps a request failure fatal
     Given an unlimited-turn interactive session whose database write fails
     When the failing turn is executed
     Then the turn is abandoned and the input prompt returns
+
+  Scenario: A single-turn interactive session ends the loop on a hard interrupt
+    Given a single-turn interactive session whose provider is hard interrupted
+    When the hard interrupted turn is executed
+    Then the loop ends without prompting for another message
+
+  Scenario: A multi-turn interactive session resumes after a hard interrupt
+    Given an unlimited-turn interactive session whose provider is hard interrupted
+    When the hard interrupted turn is executed
+    Then the loop resumes and prompts for another message
