@@ -981,6 +981,14 @@ class AgentChat(AgentChatBase):
                     "Database write failed; this turn was not persisted: "
                     f"[{type(db_error).__name__}] {db_error}"
                 )
+                if not _has_remaining_turn_budget(times, curr_count):
+                    # A run with no turn budget left has no conversation to
+                    # return to, so a lost write stays fatal instead of
+                    # prompting for input that can never be used. The on-disk
+                    # scene is left untouched: the exception propagates, so the
+                    # metadata keeps its ``running`` state and the artifacts
+                    # stay exactly as the failure left them.
+                    raise
                 if answer:
                     # The answer was already produced, so show it before the
                     # turn is abandoned: a lost write must not lose the result.

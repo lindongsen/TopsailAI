@@ -177,7 +177,12 @@ def test_resolve_survives_a_cyclic_chain():
 # --------------------------------------------------------------------------
 
 def test_interactive_io_failure_abandons_turn_and_waits_for_next_message(agent_chat):
-    """An interactive database failure must keep the session alive."""
+    """An interactive database failure must keep the session alive.
+
+    The run uses ``times=0`` because abandoning a turn is only meaningful when
+    another turn can follow. A single-turn run has no conversation to return to,
+    so its database failure stays fatal and is covered separately.
+    """
     io_error = _sqlite_error(13, "database or disk is full")
     agent_chat.ai_agent.run.side_effect = [io_error, "recovered answer"]
     failure_hook = agent_chat.call_hooks_post_fail_run
@@ -190,13 +195,13 @@ def test_interactive_io_failure_abandons_turn_and_waits_for_next_message(agent_c
 
     patches = _run_patches(
         runtime_input=MagicMock(),
-        input_messages=("next request",),
+        input_messages=("next request", EOFError()),
     )
     result, input_mock = _run_with_patches(
         agent_chat,
         patches,
         message="failed request",
-        times=1,
+        times=0,
         need_interactive=True,
         func_build_message=build_message,
     )
@@ -209,11 +214,48 @@ def test_interactive_io_failure_abandons_turn_and_waits_for_next_message(agent_c
     ]
     # The abandoned turn must not consume the finite-turn budget.
     assert built_turns == [("failed request", 1), ("next request", 1)]
-    input_mock.assert_called_once_with(hook=agent_chat.hook_instruction)
+    # One read for the abandoned turn, one for the completed turn that then
+    # meets the closed input channel.
+    assert input_mock.call_count == 2
     failure_hook.assert_called_once_with(io_error)
     success_hook.assert_called_once_with()
     assert agent_chat.interrupted is False
     assert agent_chat.last_message == "recovered answer"
+
+
+def test_single_turn_io_failure_stays_fatal(agent_chat):
+    """A database failure with no turn budget left must not be swallowed.
+
+    ``times=1`` has no conversation to return to, so abandoning the turn would
+    prompt for input that can never be used and then exit gracefully on EOF.
+    The failure must propagate instead, leaving the on-disk scene untouched.
+    """
+    io_error = _sqlite_error(13, "database or disk is full")
+    agent_chat.ai_agent.run.side_effect = io_error
+    patches = _run_patches(
+        runtime_input=MagicMock(),
+        input_messages=(EOFError(),),
+    )
+    with (
+        patch("os._exit") as exit_mock,
+        patch(
+            "topsailai.workspace.agent.agent_shell_base.input_yes",
+            return_value=False,
+        ),
+    ):
+        with pytest.raises(Exception) as raised:
+            _run_with_patches(
+                agent_chat,
+                patches,
+                message="failed request",
+                times=1,
+                need_interactive=True,
+            )
+
+    assert _resolve_db_io_failure(raised.value) is not None
+    # The turn was never abandoned, so no second turn ran and no input was read.
+    assert agent_chat.ai_agent.run.call_count == 1
+    exit_mock.assert_not_called()
 
 
 def test_interactive_io_failure_does_not_terminate_the_process(agent_chat):
@@ -551,7 +593,7 @@ def test_interactive_disk_full_retains_meta_and_stdout_artifacts(
         ),
         patch(
             "topsailai.workspace.agent.agent_shell_base.input_message",
-            side_effect=("next request",),
+            side_effect=("next request", EOFError()),
         ) as input_mock,
         patch(
             "topsailai.workspace.agent.agent_shell_base.task_tool.ctxm_process_task",
@@ -574,12 +616,14 @@ def test_interactive_disk_full_retains_meta_and_stdout_artifacts(
         ),
     ):
         result = agent_chat.run(
-            message="failed request", times=1, need_interactive=True,
+            message="failed request", times=0, need_interactive=True,
         )
 
     # The session survived the failure and reached the next prompt.
     assert result == "recovered answer"
-    input_mock.assert_called_once_with(hook=agent_chat.hook_instruction)
+    # One read for the abandoned turn, one for the completed turn that then
+    # meets the closed input channel.
+    assert input_mock.call_count == 2
 
     # The metadata file is retained and finalized, not left ``running``.
     assert meta_path.exists()

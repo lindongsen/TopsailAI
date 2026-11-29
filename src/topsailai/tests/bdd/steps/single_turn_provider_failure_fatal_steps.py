@@ -13,10 +13,12 @@ exempt, because a fresh message can steer the next attempt even when the budget
 is spent.
 """
 
+import sqlite3
 from unittest.mock import MagicMock, patch
 
 import pytest
 from pytest_bdd import given, then, when
+from sqlalchemy.exc import OperationalError
 from topsailai.ai_base.exception import LLMRetryExhaustedError
 from topsailai.ai_base.llm_control.exception import (
     LLMProviderTimeoutError,
@@ -26,6 +28,13 @@ from topsailai.ai_base.llm_control.exception import (
 from topsailai.workspace.agent.agent_shell_base import AgentChat
 
 ABANDONED_ANSWER = "failed due to abort by Human"
+
+
+def _sqlite_error(code: int, message: str = "synthetic") -> OperationalError:
+    """Build an OperationalError carrying a real SQLite primary result code."""
+    orig = sqlite3.OperationalError(message)
+    orig.sqlite_errorcode = code
+    return OperationalError("stmt", {}, orig)
 
 
 @pytest.fixture
@@ -208,6 +217,28 @@ def single_turn_repetition(bdd_chat, bdd_state):
     )
 
 
+@given("a single-turn interactive session whose database write fails")
+def single_turn_database_failure(bdd_chat, bdd_state):
+    """Arm a real SQLite disk-full failure on a single-turn session."""
+    bdd_state["chat"] = bdd_chat
+    bdd_state["times"] = _arm(
+        bdd_chat,
+        _sqlite_error(13, "database or disk is full"),
+        times=1,
+    )
+
+
+@given("an unlimited-turn interactive session whose database write fails")
+def unlimited_turn_database_failure(bdd_chat, bdd_state):
+    """Arm a real SQLite disk-full failure on an unlimited-turn session."""
+    bdd_state["chat"] = bdd_chat
+    bdd_state["times"] = _arm(
+        bdd_chat,
+        _sqlite_error(13, "database or disk is full"),
+        times=0,
+    )
+
+
 @when("the failing turn is executed")
 def execute_failing_turn(bdd_state):
     """Execute one turn that fails at the provider boundary."""
@@ -245,3 +276,17 @@ def turn_abandoned(bdd_state):
         f"{outcome['raised']!r}"
     )
     assert outcome["result"] == ABANDONED_ANSWER
+
+
+@then("the database failure stays fatal for the turn boundary")
+def database_failure_stays_fatal(bdd_state):
+    """A spent turn budget must propagate a database failure instead of prompting."""
+    outcome = bdd_state["outcome"]
+    assert outcome["raised"] is not None, (
+        "a spent turn budget must keep the database failure fatal, but the turn "
+        f"returned {outcome['result']!r}"
+    )
+    assert isinstance(outcome["raised"], OperationalError), (
+        "unexpected fatal error type: "
+        f"{type(outcome['raised']).__name__}"
+    )

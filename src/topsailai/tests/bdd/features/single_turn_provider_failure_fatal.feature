@@ -28,3 +28,13 @@ Feature: A spent turn budget keeps a request failure fatal
     Given a single-turn interactive session whose response repeats severely
     When the failing turn is executed
     Then the turn is abandoned and the input prompt returns
+
+  Scenario: A single-turn interactive session keeps a database write failure fatal
+    Given a single-turn interactive session whose database write fails
+    When the failing turn is executed
+    Then the database failure stays fatal for the turn boundary
+
+  Scenario: A multi-turn interactive session abandons the turn on a database write failure
+    Given an unlimited-turn interactive session whose database write fails
+    When the failing turn is executed
+    Then the turn is abandoned and the input prompt returns
