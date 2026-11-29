@@ -653,12 +653,6 @@ class AgentChat(AgentChatBase):
         if not self.first_message:
             self.first_message = message
 
-        retry_policy = LLMRetryInteractionPolicy(
-            interactive_enabled=interactive_enabled,
-            allow_back_to_chat=interactive_enabled and times == 0,
-            input_func=get_agent_runtime_input() if interactive_enabled else None,
-        )
-
         if need_symbol_for_answer is None:
             need_symbol_for_answer = env_tool.EnvReaderInstance.check_bool("TOPSAILAI_NEED_SYMBOL_FOR_ANSWER", False)
 
@@ -726,6 +720,22 @@ class AgentChat(AgentChatBase):
             answer = ""
 
             curr_count += 1
+            # The retry policy is rebuilt for every turn because Back to chat
+            # depends on the turn budget, which only the current turn knows. A
+            # run with budget left may hand control back to the conversation; a
+            # run whose budget is spent has no conversation to return to, so the
+            # option must not be offered. Building it once before the loop would
+            # freeze the first turn's answer for the whole run.
+            retry_policy = LLMRetryInteractionPolicy(
+                interactive_enabled=interactive_enabled,
+                allow_back_to_chat=(
+                    interactive_enabled
+                    and _has_remaining_turn_budget(times, curr_count)
+                ),
+                input_func=(
+                    get_agent_runtime_input() if interactive_enabled else None
+                ),
+            )
             # build message
             if message and func_build_message:
                 message = func_build_message(

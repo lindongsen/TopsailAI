@@ -387,3 +387,121 @@ def test_terminal_retry_exhaustion_marks_session_error(agent_chat):
     agent_chat.call_hooks_post_succ_run.assert_not_called()
     agent_chat.call_hook_for_final_answer.assert_not_called()
     agent_chat.ctx_runtime_data.add_session_message.assert_not_called()
+
+
+def test_retry_policy_offers_back_while_a_finite_run_has_turn_budget(agent_chat):
+    """A finite interactive run with budget left may offer Back to chat.
+
+    The Human authorized this behaviour: in interactive mode, a run that still
+    has turn budget must let the user choose to end the turn and return to the
+    conversation. The budget is per turn, so the policy must be rebuilt for each
+    turn instead of being frozen from the first turn's answer.
+    """
+    captured_policies = []
+
+    def capture_step_call(*, kwargs, agent_type):
+        captured_policies.append(kwargs["llm_retry_policy"])
+        return MagicMock()
+
+    agent_chat.ai_agent.run.return_value = "answer"
+    runtime_input = MagicMock()
+    patches = _run_patches(
+        runtime_input=runtime_input,
+        input_messages=("second turn", "third turn"),
+    )
+    with (
+        patches[0], patches[1], patches[2], patches[3], patches[4],
+        patches[5], patches[6], patches[7],
+        patch(
+            "topsailai.workspace.agent.agent_shell_base.get_agent_step_call",
+            side_effect=capture_step_call,
+        ),
+    ):
+        agent_chat._run(
+            message="finite request",
+            times=3,
+            need_interactive=True,
+        )
+
+    # The first turn of a three-turn run still has budget, so Back is offered.
+    first_policy = captured_policies[0]
+    assert first_policy.interactive_enabled is True
+    assert first_policy.allow_back_to_chat is True
+    assert first_policy.input_func is runtime_input
+
+
+def test_retry_policy_withholds_back_on_the_last_finite_turn(agent_chat):
+    """The final turn of a finite run must not offer Back to chat.
+
+    A spent budget has no conversation to return to, so offering the option
+    would let the user pick an action that cannot be honoured. This is the
+    negative control for the test above: the same run shape must change its
+    answer as the budget is consumed.
+    """
+    captured_policies = []
+
+    def capture_step_call(*, kwargs, agent_type):
+        captured_policies.append(kwargs["llm_retry_policy"])
+        return MagicMock()
+
+    agent_chat.ai_agent.run.return_value = "answer"
+    runtime_input = MagicMock()
+    patches = _run_patches(
+        runtime_input=runtime_input,
+        input_messages=("second turn",),
+    )
+    with (
+        patches[0], patches[1], patches[2], patches[3], patches[4],
+        patches[5], patches[6], patches[7],
+        patch(
+            "topsailai.workspace.agent.agent_shell_base.get_agent_step_call",
+            side_effect=capture_step_call,
+        ),
+    ):
+        agent_chat._run(
+            message="finite request",
+            times=2,
+            need_interactive=True,
+        )
+
+    # Two turns: the first has budget, the second is the last one.
+    assert len(captured_policies) == 2
+    assert captured_policies[0].allow_back_to_chat is True
+    assert captured_policies[1].allow_back_to_chat is False
+
+
+def test_retry_policy_rebuilds_per_turn_instead_of_freezing_the_first(agent_chat):
+    """The policy must be rebuilt per turn, not reused from before the loop.
+
+    Building the policy once before the loop froze the first turn's budget
+    answer for the whole run, so a finite run either always offered Back or
+    never did. Distinct policy objects with distinct answers prove the rebuild.
+    """
+    captured_policies = []
+
+    def capture_step_call(*, kwargs, agent_type):
+        captured_policies.append(kwargs["llm_retry_policy"])
+        return MagicMock()
+
+    agent_chat.ai_agent.run.return_value = "answer"
+    runtime_input = MagicMock()
+    patches = _run_patches(
+        runtime_input=runtime_input,
+        input_messages=("second turn",),
+    )
+    with (
+        patches[0], patches[1], patches[2], patches[3], patches[4],
+        patches[5], patches[6], patches[7],
+        patch(
+            "topsailai.workspace.agent.agent_shell_base.get_agent_step_call",
+            side_effect=capture_step_call,
+        ),
+    ):
+        agent_chat._run(
+            message="finite request",
+            times=2,
+            need_interactive=True,
+        )
+
+    assert len(captured_policies) == 2
+    assert captured_policies[0] is not captured_policies[1]

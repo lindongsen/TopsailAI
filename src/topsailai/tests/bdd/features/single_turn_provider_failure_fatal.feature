@@ -48,3 +48,13 @@ Feature: A spent turn budget keeps a request failure fatal
     Given an unlimited-turn interactive session whose provider is hard interrupted
     When the hard interrupted turn is executed
     Then the loop resumes and prompts for another message
+
+  Scenario: A finite interactive session offers Back to chat while budget remains
+    Given a finite interactive session with turn budget remaining
+    When the interactive turns are executed
+    Then the exhaustion menu offers Back to chat while budget remains
+
+  Scenario: A finite interactive session omits Back to chat on the final turn
+    Given a finite interactive session on its final turn
+    When the interactive turns are executed
+    Then the exhaustion menu omits Back to chat on the final turn

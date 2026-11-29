@@ -382,3 +382,123 @@ def loop_resumes_and_prompts(bdd_state):
         "a remaining turn budget must prompt for the resume message, but the "
         f"input channel was read {outcome['input_message'].call_count} time(s)"
     )
+
+
+def _execute_capturing_policy(chat, *, times, runtime_input, input_messages):
+    """Run one AgentChat turn loop and capture every retry policy it builds.
+
+    The retry policy decides whether the exhaustion menu offers "Back to chat",
+    which is a user-visible choice. Capturing the policies proves what the
+    operator would actually be offered, instead of asserting on a helper.
+    """
+    captured_policies = []
+
+    def capture_step_call(*, kwargs, agent_type):
+        captured_policies.append(kwargs["llm_retry_policy"])
+        return MagicMock()
+
+    input_message_mock = MagicMock(side_effect=input_messages)
+    patches = _run_patches(
+        runtime_input=runtime_input,
+        input_message_mock=input_message_mock,
+    )
+    with (
+        patches[0], patches[1], patches[2], patches[3],
+        patches[4], patches[5], patches[6], patches[7],
+        patches[8],
+        patch(
+            "topsailai.workspace.agent.agent_shell_base.get_agent_step_call",
+            side_effect=capture_step_call,
+        ),
+    ):
+        try:
+            result = chat._run(
+                message="request the provider cannot serve",
+                times=times,
+                need_interactive=True,
+            )
+            raised = None
+        except BaseException as error:  # noqa: BLE001 - the outcome is the assertion
+            result = None
+            raised = error
+    return {
+        "result": result,
+        "raised": raised,
+        "input_message": input_message_mock,
+        "policies": captured_policies,
+    }
+
+
+@given("a finite interactive session with turn budget remaining")
+def finite_session_with_budget(bdd_chat, bdd_state):
+    """Arm a three-turn interactive run whose first turn still has budget."""
+    bdd_chat.ai_agent.run.return_value = "answer"
+    bdd_state["chat"] = bdd_chat
+    bdd_state["times"] = 3
+    bdd_state["runtime_input"] = MagicMock()
+    bdd_state["input_messages"] = ("second turn", "third turn")
+
+
+@given("a finite interactive session on its final turn")
+def finite_session_on_final_turn(bdd_chat, bdd_state):
+    """Arm a two-turn interactive run so the second turn has no budget left."""
+    bdd_chat.ai_agent.run.return_value = "answer"
+    bdd_state["chat"] = bdd_chat
+    bdd_state["times"] = 2
+    bdd_state["runtime_input"] = MagicMock()
+    bdd_state["input_messages"] = ("second turn",)
+
+
+@when("the interactive turns are executed")
+def execute_interactive_turns(bdd_state):
+    """Run the loop and record every retry policy it built."""
+    bdd_state["outcome"] = _execute_capturing_policy(
+        bdd_state["chat"],
+        times=bdd_state["times"],
+        runtime_input=bdd_state["runtime_input"],
+        input_messages=bdd_state["input_messages"],
+    )
+
+
+@then("the exhaustion menu offers Back to chat while budget remains")
+def menu_offers_back_with_budget(bdd_state):
+    """A turn with budget left must let the operator return to the conversation.
+
+    This is the behaviour the Human authorized: in interactive mode, a run that
+    still has turn budget may end the turn and go back to chat.
+    """
+    outcome = bdd_state["outcome"]
+    assert outcome["raised"] is None, (
+        f"a completed turn must not raise: {outcome['raised']!r}"
+    )
+    policies = outcome["policies"]
+    assert policies, "the loop never built a retry policy"
+    assert policies[0].allow_back_to_chat is True, (
+        "a turn with budget remaining must offer Back to chat, but the policy "
+        f"reported allow_back_to_chat={policies[0].allow_back_to_chat}"
+    )
+
+
+@then("the exhaustion menu omits Back to chat on the final turn")
+def menu_omits_back_on_final_turn(bdd_state):
+    """A spent budget must not offer a choice that cannot be honoured.
+
+    This is the negative control for the scenario above: the same run shape must
+    change its answer as the budget is consumed, which proves the assertion
+    observes the budget rather than the run shape.
+    """
+    outcome = bdd_state["outcome"]
+    assert outcome["raised"] is None, (
+        f"a completed turn must not raise: {outcome['raised']!r}"
+    )
+    policies = outcome["policies"]
+    assert len(policies) == 2, (
+        f"a two-turn run must build two policies, built {len(policies)}"
+    )
+    assert policies[0].allow_back_to_chat is True, (
+        "the first turn of a two-turn run still has budget and must offer Back"
+    )
+    assert policies[1].allow_back_to_chat is False, (
+        "the final turn has no budget left and must omit Back to chat, but the "
+        f"policy reported allow_back_to_chat={policies[1].allow_back_to_chat}"
+    )
