@@ -1081,3 +1081,30 @@ soften the guard. Only the scenario's own `times` value revealed that the fixtur
 product, carried the defect. A subset run cannot prove a suite-wide claim — the same
 lesson already recorded for shared fixtures — and the turn-ending decision is exactly the
 kind of change whose blast radius spans every scenario that drives `AgentChat._run`.
+
+## A frozen policy built before the loop cannot depend on per-turn state
+
+Trigger: `allow_back_to_chat` was computed as `interactive_enabled and times == 0` at
+line 656, before the loop at 705 and before `curr_count = 0` at 685. Because
+`LLMRetryInteractionPolicy` is a frozen dataclass constructed once and reused every turn,
+a finite run either always offered Back to chat or never did, regardless of how much turn
+budget remained. The Human authorized the correct behaviour: in interactive mode, a run
+that still has budget may end the turn and return to the conversation.
+
+Action: rebuild the policy inside the loop immediately after `curr_count += 1`, deriving
+`allow_back_to_chat` from `_has_remaining_turn_budget(times, curr_count)` — the same
+predicate the other four turn-ending sites use. Verify the per-turn inputs are cheap before
+moving construction into the loop: `get_agent_runtime_input()` is a thread-local read
+(`utils/thread_local_tool.py:236`), so rebuilding adds no meaningful cost.
+
+Why this prevents recurrence: a value that depends on loop state cannot be computed before
+the loop, and a frozen object makes that mistake permanent rather than transient — the
+first turn's answer is silently applied to every later turn. The defect is invisible in a
+single-turn test, because the first turn's answer is the only answer that test can observe.
+Two further signals identify this shape before it ships: the construction site sits above
+the loop that consumes it, and the expression uses a budget variable (`times == 0`) as a
+proxy for a state question ("has budget left"), which is the parameter-abuse pattern the
+project already bans. The negative control is what proves the fix: the two new scenarios
+failed on pristine `066ae1a0` with `assert False is True` on `allow_back_to_chat` and pass
+after the change, while the pre-existing tests that pin `times=1` → no Back and `times=0`
+→ Back kept passing throughout, which is why only a budget-varying scenario could expose it.
