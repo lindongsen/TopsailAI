@@ -183,13 +183,19 @@ def worker_thread_session_with_failing_write(bdd_chat, bdd_state):
 
 @when("the turn is abandoned")
 def abandon_one_turn(bdd_state):
-    """Execute one turn that cannot persist its result."""
+    """Execute one turn that cannot persist its result.
+
+    ``times=0`` expresses the scenario's own intent: an interactive session that
+    keeps waiting for the next message is by definition a conversation with a
+    turn budget left. A ``times=1`` run has no next turn, so a lost write there
+    stays fatal and the session cannot "keep waiting" for anything.
+    """
     chat = bdd_state["chat"]
     interactive = "input_mock" in bdd_state
     bdd_state["outcome"] = _execute(
         chat,
         need_interactive=interactive,
-        times=1,
+        times=0,
         runtime_input=bdd_state.get("input_mock"),
     )
 
