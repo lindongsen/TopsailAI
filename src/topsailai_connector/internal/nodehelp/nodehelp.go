@@ -313,6 +313,19 @@ ENVIRONMENT
         refuses new proofs rather than evicting a live nonce, because evicting one
         would re-open the replay window it exists to close.
 
+    CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS
+        How long one command.exec may run before the Node kills it together with
+        every process it started. Default 30. At least 1, at most 3600. A command
+        that exceeds the bound is reported as timed_out, and the whole process group
+        is killed, so a wrapper such as "sh -c 'sleep 100'" does not leave the real
+        work running after the caller was told the request timed out.
+
+    CONNECTOR_NODE_EXEC_OUTPUT_BYTES
+        The combined stdout and stderr cap for one command.exec. Default 262144
+        (256 KiB). At least 1024, at most 4194304 (4 MiB). Output past the cap is
+        truncated and the result says so, because a command that prints without end
+        would otherwise grow the Node's memory by an amount nobody measured.
+
   id, regenerate and the credential subcommands read only
   CONNECTOR_NODE_CONFIG_DIR. They never dial, so they never need a dial target or a
   tunnel token.
@@ -538,6 +551,8 @@ ENVIRONMENT
   CONNECTOR_NODE_POLICY_FILE             default: <config>/policy.yaml
   CONNECTOR_NODE_REPLAY_WINDOW_SECONDS   default: 60
   CONNECTOR_NODE_REPLAY_CAPACITY         default: 65536
+  CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS    default: 30; 1 to 3600
+  CONNECTOR_NODE_EXEC_OUTPUT_BYTES       default: 262144; 1024 to 4194304
   CONNECTOR_NODE_STATELESS               default: unset; 1 runs without writing
   CONNECTOR_NODE_ENV_FILE                default: unset; absolute path to a dotenv file
 

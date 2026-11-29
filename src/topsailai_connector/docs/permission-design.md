@@ -1382,22 +1382,78 @@ configuration is the defect the strict decoder exists to prevent.
 The scope-opening rules live in one function shared by both paths, so the fence
 cannot be configured differently depending on how the policy arrived.
 
-## First version scope
+## Operation scope
 
-The first version is read-only. This is a deliberate risk decision, not a
-scheduling shortcut.
+The first version was read-only. `command.exec` was then required by the human and is
+now implemented, so the table below records what each operation costs rather than what
+is scheduled.
 
-| Version | Operations | Reason |
+| Operation | State | Risk |
 |---|---|---|
-| First | `file.list`, `file.stat`, `file.read` | Read-only cannot corrupt data; the path fence is the only risk to get right |
-| Second | `file.write` | Adds size limits, atomic replace and a backup before overwrite |
-| Third | `command.exec` | Only if a real need appears; the risk surface is an order of magnitude larger |
+| `file.list`, `file.stat`, `file.read` | Implemented | Read-only cannot corrupt data; the path fence is the only risk to get right |
+| `file.write` | Not implemented | Adds size limits, atomic replace and a backup before overwrite |
+| `command.exec` | Implemented | Arbitrary code execution as the Node's user; see below |
 
-`command.exec` is excluded from the first version because a command allowlist is
-not a sandbox. `find -exec`, `git -c core.pager=...`, `tar --to-command` and
-`less` shell escapes all reach an interpreter through a program that looks
-harmless. Getting the file fence right first is worth more than adding a second
-escape surface early.
+### `command.exec` is not contained by the fence
+
+The path fence bounds path resolution inside the Node's own process. A child process
+is a different process: it runs with the Node user's privileges and can read, write and
+traverse anything that user can. `os.Root` has no influence on it.
+
+So a scope that grants `exec` is not a fenced area. It is permission to run a program
+as the Node's user, and the program decides what it touches. This is not a defect to
+fix; it is what the operation is. Three consequences follow and each is a rule:
+
+1. **`exec` is a separate permission, never implied by `read`.** A policy that grants
+   `read` grants nothing about running a program.
+2. **The containment claim is stated wherever `exec` is offered.** The Node skill, the
+   CLI help and this document all say that a grant of `exec` is a grant of the Node
+   user's whole authority, because an operator who reads "scope" and assumes "fenced"
+   would grant far more than they intended.
+3. **The command is inside the signature.** The node proof binds the argv, so the
+   Server cannot substitute a command the caller did not ask for. Without that binding
+   the Server would be an authority for what runs, which the model forbids.
+
+### Why the argv is an array and not a shell string
+
+The request carries `argv []string` and the Node executes it directly, with no shell,
+on every platform. A shell string is not portable: `sh -c` does not exist on Windows,
+`cmd /c` does not exist on POSIX, and the quoting rules differ in every shell. An argv
+array is the only definition that means the same thing on Linux, macOS and Windows.
+
+A caller who wants shell semantics passes `sh -c ...` on POSIX or `cmd /c ...` on
+Windows explicitly. That choice is the caller's, and the Node does not make it on their
+behalf.
+
+### What the Node adds around the child
+
+The fence cannot contain the child, so the Node bounds what it can: the child
+environment, the run time and the output size.
+
+- **The child environment is the parent environment minus every `CONNECTOR_*`
+  variable.** The Node's own environment holds `CONNECTOR_NODE_TUNNEL_TOKEN`, a
+  Server-wide credential; a child that inherited it would hand that secret to any
+  command a caller runs. The prefix is the project's own namespace, so a future
+  `CONNECTOR_*` secret is covered without a second rule.
+- **A run time is bounded** by `CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS`, default 30
+  seconds. A command that exceeds it is killed and reported as `timed_out`. Without a
+  bound one request would hold an admission slot forever, which is a denial of service
+  reachable with a valid credential.
+- **The whole process group is killed, not the direct child.** A wrapper such as
+  `sh -c 'sleep 100'` leaves the real work as an orphan when only the direct child is
+  killed, and the orphan keeps burning CPU after the caller was told the request timed
+  out. POSIX starts the child in its own process group and signals the group; Windows
+  uses `taskkill /T /F`.
+- **Output is capped** by `CONNECTOR_NODE_EXEC_OUTPUT_BYTES`, default 256 KiB. A
+  command that prints without end would otherwise exhaust the Node's memory.
+- **A non-zero exit status is a successful execution.** The payload carries
+  `exit_code`, and `code` stays 0. `grep` exits 1 to mean "no match"; reporting that as
+  a Node failure would make ordinary use look broken and would leave a caller unable to
+  tell "the command ran and said no" from "the command never ran".
+- **The working directory is the scope root or a validated subdirectory.** An empty
+  `path` means the root. A non-empty value must pass the path grammar, resolve inside
+  the root, and be a directory. Starting a command in a directory the policy never
+  named would be a second, unvalidated scope.
 
 ## Residual risks
 
@@ -1419,7 +1475,7 @@ These are accepted for the first version and must be stated rather than hidden.
 | Windows path comparison is case-insensitive | A deny-list entry for `config.yaml` is bypassed by `CONFIG.YAML` | Compare deny-list paths case-insensitively on Windows |
 | A hard link inside a scope to a file outside it | The link is a legitimate directory entry, so the fence allows it | Accepted; a hard link cannot be created without write access to the target, so it is not a remote escalation |
 | The CLI holds both credentials at once | A compromised CLI host yields both secrets | The node credential is per caller and removable on the Node; the client credential is per caller and removable on the Server, so one compromised workstation does not require rotating every caller |
-| The replay cache is memory only | A proof captured before a restart can be replayed within its window after the restart | Accepted for read-only operations. It must be revisited before `file.write` or `command.exec`, where a replay has a durable effect |
+| The replay cache is memory only | A proof captured before a restart can be replayed within its window after the restart | Accepted for `file.read`, `file.list` and `file.stat`, where a replay reads the same bytes again. It is **not** accepted for `command.exec`, where a replay runs the command a second time and the side effect is durable. The window is bounded by `CONNECTOR_NODE_REPLAY_WINDOW_SECONDS` and the cache is sized by `CONNECTOR_NODE_REPLAY_CAPACITY`; an operator who grants `exec` must keep the window short and the capacity large enough that a full cache never evicts an unexpired nonce. A restart-safe deduplication scheme is not implemented and is recorded as an open risk rather than a solved one |
 | The Server sees both proofs on the CLI path | A compromised Server can replay the node proof within its window | The Server receives no secret at all; the client proof is verified and dropped, the node proof is forwarded and released, and the Node's nonce cache refuses a second use |
 | Rotation is a coordinated change | Removing a credential breaks every caller using that `key_id` | Accepted; each caller has its own `key_id`, so the blast radius is one caller rather than every CLI. The procedure is documented rather than improvised |
 
@@ -1439,7 +1495,7 @@ later change has to argue against it rather than silently reverse it.
 | Where do `tunnel_token` and the client credentials live? | Server environment and a Server-side credential file | The human specified environment variables for the Server's own secrets. The credential file exists because several client credentials must be expressible, which one environment variable cannot do. Both are read once at startup, never logged, and an empty value is a startup failure rather than an "authentication disabled" mode. |
 | Is there a grace period during rotation? | No built-in grace period | A verifier accepts exactly the credentials in its file. Rotation is non-destructive because the operator adds the new credential before removing the old one, so the overlap is the operator's procedure rather than a second valid credential the verifier keeps on purpose. |
 | Let the Node issue a credential over the channel? | No | It would make the Server a courier for a Node secret, which is exactly what the hard constraint forbids. The credential is generated locally on the Node. |
-| Include `command.exec` in the first version? | No | See "First version scope". A command allowlist is not a sandbox. |
+| Include `command.exec` in the first version? | It was excluded, then required | The original exclusion reasoned that a command allowlist is not a sandbox, which is correct. The human then required arbitrary command execution, so the operation is implemented with the containment limitation stated rather than implied: the fence does not contain a child process, the argv is inside the signature, the child environment is scrubbed of `CONNECTOR_*`, and the run time and output are bounded. `exec` remains a separate permission, so a policy that grants `read` grants nothing about running a program |
 | Support Windows in the first version? | Yes | The human required it. The fence is implemented with `os.Root`, which is standard library and enforces the boundary on Windows as well as on POSIX, so the platform cost is a set of path rules rather than a second fence implementation. |
 | Does the CLI carry two credentials? | Yes | The CLI presents a client proof and a node proof together. The Server verifies the client proof to prove the caller may use the Server, forwards the node proof unchanged, and the Node verifies it to decide whether the operation happens. Each side checks only the credential it owns. |
 | Does the Server keep the client proof after verifying it? | No, beyond the request | It is verified per request and released when the response is written. It is never cached between requests, so a retry re-reads it from the caller. |
@@ -1577,8 +1633,28 @@ request path.
       outside `a-z0-9`, is refused rather than repaired.
 - [ ] The `node-id` in the URL is compared with the `node-id` signed inside the
       node proof, and a mismatch is refused by the Node.
-- [ ] `file.write` and `command.exec` are refused at dispatch even when a caller
-      sends one, so the refusal does not depend on the advertisement.
+- [ ] `file.write` is refused at dispatch even when a caller sends one, so the
+      refusal does not depend on the advertisement.
+- [ ] `command.exec` requires the `exec` permission on the scope, and a scope that
+      grants `read` does not thereby grant `exec`.
+- [ ] The node proof binds the argv of a `command.exec`, so a valid proof cannot be
+      paired with a substituted command. A proof built for one argv must fail to
+      verify for another.
+- [ ] The canonical form of `file.read`, `file.list` and `file.stat` is unchanged by
+      the argv binding, so a CLI built before the feature still authenticates.
+- [ ] The child environment contains no `CONNECTOR_*` variable, so a command cannot
+      read `CONNECTOR_NODE_TUNNEL_TOKEN` out of its own environment.
+- [ ] A `command.exec` that exceeds `CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS` is killed
+      with its whole process group, and no descendant survives the refusal.
+- [ ] Output past `CONNECTOR_NODE_EXEC_OUTPUT_BYTES` is discarded and reported as
+      truncated, so a command that prints without end cannot exhaust the Node.
+- [ ] A non-zero exit status is a successful execution carrying `exit_code`, and only
+      a failure to start, a timeout or an internal error produces a non-zero `code`.
+- [ ] The working directory of a `command.exec` is the scope root or a validated
+      subdirectory, never a directory the policy did not name.
+- [ ] The containment limitation is stated wherever `exec` is offered: the fence does
+      not contain a child process, so a grant of `exec` is a grant of the Node user's
+      whole authority.
 - [ ] `connector-node regenerate` changes the node id within one poll interval and
       leaves the credentials untouched, so an exposed address can be changed
       without reissuing every caller's secret.

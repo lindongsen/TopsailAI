@@ -426,8 +426,12 @@ func TestAuthorityAuthorizeOperationMapsPermissions(t *testing.T) {
 
 // TestAuthorityAuthorizeOperationRefusesUnimplemented checks that an operation
 // declared by the wire contract but not implemented in this version is refused at
-// dispatch, so the read-only promise does not depend on the Server honouring what
-// the Node advertised.
+// dispatch, so the promise does not depend on the Server honouring what the Node
+// advertised.
+//
+// `command.exec` is implemented, so it is not in this list: its gate is the
+// scope's `exec` grant, which the fixture below grants, and the operation must
+// therefore be authorized. `file.write` remains unimplemented.
 func TestAuthorityAuthorizeOperationRefusesUnimplemented(t *testing.T) {
 	fixture := newAuthorityFixture(t)
 
@@ -444,7 +448,7 @@ func TestAuthorityAuthorizeOperationRefusesUnimplemented(t *testing.T) {
 
 	permissive := fixture.load(t, nil)
 
-	for _, operation := range []protocol.Operation{protocol.OperationFileWrite, protocol.OperationCommandExec} {
+	for _, operation := range []protocol.Operation{protocol.OperationFileWrite} {
 		t.Run(string(operation), func(t *testing.T) {
 			if permissive.Allows(security.Scope("project"), security.PermissionWrite) != true {
 				t.Fatal("Allows(project, write) = false, want true; the fixture must grant it")
@@ -461,6 +465,18 @@ func TestAuthorityAuthorizeOperationRefusesUnimplemented(t *testing.T) {
 			}
 		})
 	}
+
+	// The implemented operation is authorized on the same permissive policy, so the
+	// refusal above is the version gate rather than a blanket refusal.
+	t.Run(string(protocol.OperationCommandExec), func(t *testing.T) {
+		scope, err := permissive.AuthorizeOperation(protocol.OperationCommandExec, security.Scope("project"))
+		if err != nil {
+			t.Fatalf("AuthorizeOperation(command.exec) = %v, want nil on a granted scope", err)
+		}
+		if scope == nil {
+			t.Fatal("AuthorizeOperation(command.exec) = nil scope, want the open scope")
+		}
+	})
 }
 
 // TestAuthorityAuthorizeOperationRejectsUnknownOperation checks that a name

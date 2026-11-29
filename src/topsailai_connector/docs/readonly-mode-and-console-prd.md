@@ -249,7 +249,7 @@ happen to run.
 | FR-CFG-12 | `make package-stateless` builds one executable that carries the Server URL, the policy, the `tunnel_token`, the node id, the credential and stateless mode, so the recipient runs it with no file and no environment variable. |
 | FR-CFG-13 | The scope set of that target is chosen by `PACKAGE_GOOS`: Linux gets one scope rooted at `/`, Windows gets one scope per drive letter `a=A:\` through `z=Z:\`. A policy naming both cannot start, because `filepath.IsAbs` is platform-specific and a relative path is a startup failure rather than a tolerated absence. |
 | FR-CFG-14 | The target sets `allow_filesystem_root: true`, because every default scope is a filesystem root. The artifact therefore exposes the whole machine, and the deny list is what keeps the Node's own config directory and the running executable unreadable. |
-| FR-CFG-15 | The target grants every permission, but only `read`, `list` and `stat` are dispatched. `file.write` and `command.exec` are refused before the policy is consulted, so the grant promises more than the binary delivers and the packaging summary says so. |
+| FR-CFG-15 | The target grants every permission, but `file.write` is refused before the policy is consulted, so the grant promises more than the binary delivers and the packaging summary says so. `command.exec` is dispatched, so a grant of `exec` in that artifact runs commands as the Node's user. |
 | FR-CFG-16 | The node id, the key id and the secret are generated during packaging, compiled in as seeds, and written to an env file beside the artifact at mode `0600`, so the operator can configure the CLI without asking the recipient for anything. |
 | FR-CFG-17 | `PACKAGE_EMBED_STATELESS` compiles stateless mode in as the default, so the artifact runs without the recipient exporting anything. An explicit `CONNECTOR_NODE_STATELESS=0` wins, so the same file can be run file-backed for a debugging session. |
 | FR-CFG-18 | `PACKAGE_PERMISSIONS` defaults to `read list stat` and refuses a word outside the vocabulary, a duplicate, and an empty list. |
@@ -441,7 +441,8 @@ happen, while the console's are about state that must change.
   `CONNECTOR_NODE_SERVER_URL` all unset, prints `mode : stateless` and
   `policy : embedded in this binary`, and reaches `connector-node ready`.
 - **AC-CFG-12** That executable serves `file.read`, `file.list` and `file.stat`
-  through the CLI, and refuses `file.write` and `command.exec` with exit status 2.
+  through the CLI, refuses `file.write` with exit status 2, and runs
+  `command.exec` on a scope whose grant names `exec`.
 - **AC-CFG-13** That executable refuses to serve itself: `file.read` on its own
   path returns `denied`, because the build carries a `tunnel_token`.
 - **AC-CFG-14** `make package-stateless-windows` produces a policy with 26 scopes

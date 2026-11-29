@@ -1,7 +1,7 @@
 ---
 name: connector-node-setup
-description: Use when a user needs to install, configure, start, or move a TopsailAI Connector Node to a new node id on their own computer, i.e. when they ask how to get their node id, what the policy file looks like, which environment variables the Node needs, how to run it on Windows or Linux, how to change what a scope exposes, how to list the scope names the policy defines so a caller knows what to pass as --scope, how to start a Node from a zip they were handed, how to add or remove a caller credential, how to revoke a leaked credential, how to find the node id, key id and secret after starting the Node, how to run the Node on a machine whose filesystem is read-only so it writes no file at all, or how to read the configuration and change the node id or a credential from an interactive console without editing a file, how to read the Node's settings from a dotenv file instead of the environment, or how to override one setting for a single launch with --set, or how to point a running Node at a different Server from the console without a rebuild and without a restart. Covers the first-run order, the startup summary printed on every start, the policy file schema and its startup failures, scope path rules, the scope list command, the ready-to-run bundle, credential management, regeneration, stateless mode, the interactive console, repointing the Server from the console, and the four configuration sources with their precedence.
-version: 1.10.0
+description: Use when a user needs to install, configure, start, or move a TopsailAI Connector Node to a new node id on their own computer, i.e. when they ask how to get their node id, what the policy file looks like, which environment variables the Node needs, how to run it on Windows or Linux, how to change what a scope exposes, how to grant or refuse the ability to run a program on the machine, how to list the scope names the policy defines so a caller knows what to pass as --scope, how to start a Node from a zip they were handed, how to add or remove a caller credential, how to revoke a leaked credential, how to find the node id, key id and secret after starting the Node, how to run the Node on a machine whose filesystem is read-only so it writes no file at all, or how to read the configuration and change the node id or a credential from an interactive console without editing a file, how to read the Node's settings from a dotenv file instead of the environment, or how to override one setting for a single launch with --set, or how to point a running Node at a different Server from the console without a rebuild and without a restart. Covers the first-run order, the startup summary printed on every start, the policy file schema and its startup failures, scope path rules, the exec grant and what a command can reach, the scope list command, the ready-to-run bundle, credential management, regeneration, stateless mode, the interactive console, repointing the Server from the console, and the four configuration sources with their precedence.
+version: 1.11.0
 author: DawsonLin
 license: MIT
 metadata:
@@ -675,9 +675,19 @@ policy does not leak the filesystem layout.
 
 ### What the first version supports
 
-Only `file.list`, `file.stat` and `file.read` exist. `file.write` and
-`command.exec` are refused at dispatch even if a grant names them, so a policy that
-grants `write` does not enable writing.
+`file.list`, `file.stat`, `file.read` and `command.exec` exist. `file.write` is
+refused at dispatch even if a grant names `write`, so a policy that grants `write`
+does not enable writing.
+
+`command.exec` is gated by the `exec` permission, which is never implied by `read`.
+A scope granted only `read`, `list` and `stat` answers `denied` to a command, and the
+answer does not reveal whether the program exists. Add `exec` to the grant when the
+caller must run a program.
+
+A command runs with the Node user's privileges, so it can touch anything that user
+can. The path fence bounds the paths the Node itself resolves, not what a child does
+after it starts. The Node does remove every `CONNECTOR_*` variable from the child's
+environment, so a command cannot read the Node's own configuration out of it.
 
 ### Every validation failure is a startup failure
 
@@ -958,10 +968,15 @@ defined, keeps its grant, and answers `not_found` until the volume appears and t
 Node restarts. That is what makes one file usable on a machine whose drive letters
 differ from the build host's.
 
-Every scope is granted `read`, `write`, `list`, `stat` and `exec`. Only `read`,
-`list` and `stat` do anything in this version: `file.write` and `command.exec` are
-refused before the policy is consulted, so the grant promises more than the binary
-delivers. Do not read the grant list as a statement of what you can do.
+Every scope is granted `read`, `write`, `list`, `stat` and `exec`. `file.write` is
+refused before the policy is consulted, so the `write` grant promises more than the
+binary delivers. Do not read the grant list as a statement of what you can do.
+
+`command.exec` is delivered: the `exec` grant is what enables it, and a command runs
+with the Node user's privileges. On a stateless build the default scopes cover the
+whole machine, so `exec` there means any program the Node user can run, anywhere on
+that machine. That is the blast radius of the default, and it is why the grant list
+is worth reading before handing the binary to someone.
 
 The Node's own config directory is refused by the deny list, and so is the running
 executable, because the file carries the `tunnel_token`. Everything else on the

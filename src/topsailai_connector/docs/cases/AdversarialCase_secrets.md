@@ -241,7 +241,13 @@ expects a refusal, and the change is the point of the credential work.
 
 **Residual limitation:** the replay cache is in memory, so a Server restart inside
 the window forgets the nonce and the copy would be accepted. That is accepted for
-read-only operations and must be revisited before `file.write` or `command.exec`.
+`file.read`, `file.list` and `file.stat`, where a replay reads the same bytes again.
+It is **not** accepted for `command.exec`, where a replay runs the command a second
+time and the side effect is durable: an operator who grants `exec` must keep
+`CONNECTOR_NODE_REPLAY_WINDOW_SECONDS` short and `CONNECTOR_NODE_REPLAY_CAPACITY`
+large enough that a full cache never evicts an unexpired nonce. A restart-safe
+deduplication scheme is not implemented and is recorded as an open risk rather than a
+solved one.
 
 ### AC-SEC-25: Replaying a captured request at the Node
 

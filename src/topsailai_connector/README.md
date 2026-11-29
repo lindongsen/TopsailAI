@@ -75,9 +75,15 @@ The permission model is recorded in `docs/permission-design.md`, the CLI interfa
 in `docs/API.md`, the configuration surface in `docs/Environment_Variables.md`, and
 the test cases in `docs/cases/`.
 
-The first version is read-only: `file.list`, `file.stat` and `file.read`.
-`file.write` and `command.exec` are refused at dispatch, so the refusal does not
-depend on what a Node advertises.
+The first version is read-only for files: `file.list`, `file.stat` and `file.read`.
+`file.write` is refused at dispatch, so the refusal does not depend on what a Node
+advertises.
+
+`command.exec` runs one command line inside a scope. It is authorized by the `exec`
+permission, which is a separate grant rather than part of `read`, because a child
+process runs with the Node user's privileges and is not contained by the path fence.
+The command is an argv array with no shell, so the same request means the same thing
+on Linux, macOS and Windows.
 
 ## Supported platforms
 

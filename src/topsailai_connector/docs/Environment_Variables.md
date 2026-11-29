@@ -235,6 +235,8 @@ it does not hold the secret that produced it.
 | `CONNECTOR_NODE_REPLAY_CAPACITY` | `65536` | `run` | Number of unexpired node nonces the Node records. A full cache refuses new proofs rather than evicting a live nonce |
 | `CONNECTOR_NODE_STATELESS` | unset | `run`, `scope list`, `id`, `regenerate`, `credential` | `1` runs the Node without creating any directory or file. `0` or empty leaves the file-backed behaviour unchanged. Any other value is a startup failure |
 | `CONNECTOR_NODE_ENV_FILE` | unset | `run` | Absolute path to a dotenv file holding `KEY=VALUE` pairs. There is deliberately no default location. A named file that does not exist is an error. The `--env-file` flag names the same file and wins over this variable |
+| `CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS` | `30` | `run` | How long one `command.exec` may run before the Node kills its whole process group and answers `node_timeout`. A whole number of seconds, at least 1 and at most 3600. A timeout measured in hours is a bound nobody can reason about |
+| `CONNECTOR_NODE_EXEC_OUTPUT_BYTES` | `262144` | `run` | The combined stdout and stderr cap for one `command.exec`. At least 1024 and at most 4194304. When the cap is reached the child's later writes are discarded rather than failing, so the command is not killed by a broken pipe, and the result reports `truncated` |
 
 `id`, `regenerate`, the `credential` subcommands and `scope list` read only
 `CONNECTOR_NODE_CONFIG_DIR`, and `scope list` also reads the policy file. They never

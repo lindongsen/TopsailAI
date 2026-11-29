@@ -48,6 +48,14 @@ func signNodeRequest(t *testing.T, request protocol.Request, credential security
 		t.Fatalf("NewNonce() = %v, want nil", err)
 	}
 	timestamp := time.Now().UnixMilli()
+	// The command is bound into the proof only for `command.exec`, which is the same
+	// rule the Node applies. A helper that always appended argv would produce a proof
+	// the Node refuses for every read operation, and a helper that never appended it
+	// would produce a proof that verifies for a different command.
+	var argv []string
+	if request.Operation == protocol.OperationCommandExec {
+		argv = request.Argv
+	}
 	canonical := security.CanonicalNodeOperation(
 		request.NodeID,
 		credential.KeyID,
@@ -59,6 +67,7 @@ func signNodeRequest(t *testing.T, request protocol.Request, credential security
 		request.RequestID,
 		timestamp,
 		nonce,
+		argv...,
 	)
 	request.NodeAuth = security.Proof{
 		Scheme:      security.SchemeNode,

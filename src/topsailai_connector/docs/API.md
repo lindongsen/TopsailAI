@@ -243,20 +243,27 @@ cannot disagree about a missing field.
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `operation` | string | yes | One of `file.list`, `file.stat`, `file.read` |
+| `operation` | string | yes | One of `file.list`, `file.stat`, `file.read`, `command.exec` |
 | `scope` | string | yes | A scope name the Node's policy defines |
-| `path` | string | depends | Relative path inside the scope. Required for `file.stat` and `file.read`, optional for `file.list` |
+| `path` | string | depends | Relative path inside the scope. Required for `file.stat` and `file.read`; optional for `file.list`; for `command.exec` it is the working directory and an empty value means the scope root |
 | `offset` | int64 | no | Byte offset for `file.read`. Default `0` |
 | `length` | int64 | no | Byte count for `file.read`. `0` means up to the response cap |
 | `data` | base64 | no | Reserved for `file.write`. Refused in the first version |
-| `argv` | string array | no | Reserved for `command.exec`. Refused in the first version |
+| `argv` | string array | depends | The command line for `command.exec`: the first element is the program and each later element is one argument. Required for `command.exec` and refused for every other operation |
 
-`file.write` and `command.exec` are refused with `unsupported_operation` even
-though the wire contract declares them. The refusal is at dispatch, not at
-advertisement, so it does not depend on the Server honouring what the Node
-advertised. An operation name outside the vocabulary gets the same
-`unsupported_operation` code, so a caller cannot enumerate the vocabulary by
-comparing the two answers.
+`file.write` is refused with `unsupported_operation` even though the wire contract
+declares it. The refusal is at dispatch, not at advertisement, so it does not
+depend on the Server honouring what the Node advertised. An operation name outside
+the vocabulary gets the same `unsupported_operation` code, so a caller cannot
+enumerate the vocabulary by comparing the two answers.
+
+`command.exec` is enabled. It is authorized by the `exec` permission on the scope,
+so a scope whose grant omits `exec` answers `denied` and the answer does not
+disclose whether the program exists. The command is executed as an argv array with
+no shell, so a pipe, a redirect or a glob is literal text; a caller who wants shell
+semantics passes `sh -c ...` or `cmd /c ...` explicitly. The child is not contained
+by the path fence: it runs with the Node user's privileges, which is why the
+permission is a separate grant rather than part of `read`.
 
 ### Response
 
@@ -286,6 +293,14 @@ carries no envelope fields of its own:
 | `file.list` | `entries`: array of `{name, type, size, mode, modified_at, is_symlink, link_target}` |
 | `file.stat` | `type`, `size`, `mode`, `modified_at`, `is_symlink`, `link_target` |
 | `file.read` | `content` (base64), `size`, `truncated` |
+| `command.exec` | `stdout` (base64), `stderr` (base64), `exit_code`, `truncated` |
+
+`command.exec` reports the program's own exit status in `exit_code`. A non-zero
+value is a successful execution, not a Node failure: `grep` exits 1 to mean "no
+match", so the envelope's `code` stays `0` and the caller reads `exit_code` to
+branch. `truncated` reports that the combined output of both streams reached the
+Node's output cap, in which case the child's later writes were discarded rather
+than failing, so the command was not killed by a broken pipe.
 
 `truncated` reports whether the content was cut off, not whether the response
 reached the cap. A file whose size is exactly the cap is returned in full and

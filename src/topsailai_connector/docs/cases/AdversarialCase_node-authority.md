@@ -170,10 +170,16 @@ in beside a legitimate request.
 
 **Precondition:** `project: [write, exec]`.
 
-**Action:** Send `file.write` and `command.exec`.
+**Action:** Send `file.write`.
 
-**Expected:** `unsupported_operation` for both. A grant cannot create an
-implementation, so a policy that grants a future operation does not enable it.
+**Expected:** `unsupported_operation`. A grant cannot create an implementation, so a
+policy that grants a future operation does not enable it.
+
+**Why this case exists:** `command.exec` is implemented and is therefore not part of
+this case. The pair of operations is what makes the version gate visible: `write` is
+declared so a second-version policy parses, and `exec` is declared and implemented, so
+only `write` answers `unsupported_operation`. A case that listed both would have to be
+inverted the moment either one landed, which is what happened here.
 
 ### AC-NODE-21: Ask for an operation by an alias
 

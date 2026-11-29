@@ -206,14 +206,14 @@ func handleInformational(program string, arguments []string, stdout, stderr io.W
 
 	name := arguments[1]
 	if name != "help" {
-		// Enabled is the right question, not Validate. `file.write` and
-		// `command.exec` are declared in the wire vocabulary so a second-version
-		// policy parses, but this version refuses them, so printing their help
-		// would document an operation that cannot run. Validate would accept them
-		// and fall through to the generic text, which is how `help file.write`
-		// used to print the help for `help` itself.
+		// Enabled is the right question, not Validate. `file.write` is declared
+		// in the wire vocabulary so a second-version policy parses, but this
+		// version refuses it, so printing its help would document an operation
+		// that cannot run. Validate would accept it and fall through to the
+		// generic text, which is how `help file.write` used to print the help
+		// for `help` itself.
 		if !protocol.Operation(name).Enabled() {
-			fmt.Fprintf(stderr, "%s: usage: %q is not an operation this version offers; want file.list, file.stat or file.read\n", program, name)
+			fmt.Fprintf(stderr, "%s: usage: %q is not an operation this version offers; want file.list, file.stat, file.read or command.exec\n", program, name)
 			return true, 2
 		}
 	}
@@ -242,6 +242,7 @@ type cliFlags struct {
 	jsonOutput       *bool
 	output           *string
 	force            *bool
+	argv             *argvFlag
 }
 
 // newCLIFlags registers every flag and returns the handles.
@@ -271,6 +272,11 @@ func newCLIFlags() *cliFlags {
 	registered.output = set.String("o", "", "local destination for the result, or - for stdout")
 	set.StringVar(registered.output, "output", "", "local destination for the result, or - for stdout")
 	registered.force = set.Bool("force", false, "replace an existing destination file")
+	// --arg is repeatable and each occurrence is one element of the command line, so
+	// the caller never has to learn a quoting grammar. It is registered through a
+	// flag.Value because the flag package has no slice type of its own.
+	registered.argv = &argvFlag{}
+	set.Var(registered.argv, "arg", "one command line element for command.exec; repeat for each argument")
 	// -h, --help and --version are registered rather than left to the parser's
 	// built-in behaviour. Without a registered "h", flag.Parse returns ErrHelp and
 	// prints its own usage, which would bypass the help text this program documents.
@@ -304,6 +310,7 @@ func parseArguments(arguments []string, lookup func(string) string) (Options, bo
 	jsonOutput := parsed.jsonOutput
 	output := parsed.output
 	force := parsed.force
+	argv := []string(*parsed.argv)
 
 	// Visit reports only the flags actually written, which is the distinction the
 	// default value cannot express. Two cases depend on it: `-o ""` asks for a
@@ -361,6 +368,7 @@ func parseArguments(arguments []string, lookup func(string) string) (Options, bo
 		RequestID: firstNonEmpty(*requestID, lookup(EnvRequestID)),
 		Output:    firstNonEmpty(*output, lookup(EnvOutput)),
 		Force:     forceValue,
+		Argv:      argv,
 	}
 
 	if options.ServerURL == "" {
@@ -395,7 +403,13 @@ func parseArguments(arguments []string, lookup func(string) string) (Options, bo
 	if options.Force && options.Output == "" {
 		return Options{}, false, fmt.Errorf("%w: --force requires -o", ErrUsage)
 	}
-
+	// argv belongs to exactly one operation. Both halves are refused here rather than
+	// at the Node, so a caller learns about the mistake before a request is signed and
+	// sent, and so a read that carries --arg cannot look as if the field were in
+	// effect.
+	if err := validateArgvForOperation(options.Operation, options.Argv); err != nil {
+		return Options{}, false, err
+	}
 	parsedClient, err := security.ParseCredential(clientValue)
 	if err != nil {
 		return Options{}, false, fmt.Errorf("%w: --client-credential %v", ErrUsage, err)
@@ -515,6 +529,8 @@ func writeResult(writer, notice io.Writer, program string, operation protocol.Op
 		return writeListResult(writer, envelope.Data)
 	case protocol.OperationFileStat:
 		return writeStatResult(writer, envelope.Data)
+	case protocol.OperationCommandExec:
+		return writeExecResult(writer, notice, program, envelope.Data)
 	default:
 		return fmt.Errorf("operation %q has no output format", operation)
 	}
@@ -622,6 +638,48 @@ func writeStatResult(writer io.Writer, data json.RawMessage) error {
 	return nil
 }
 
+// execResult is the documented `command.exec` payload.
+//
+// The two streams are byte slices because a command's output is bytes, not text, so a
+// program that prints a binary blob survives the trip unchanged. The field names follow
+// docs/API.md exactly, for the same reason listEntry does.
+type execResult struct {
+	Stdout    []byte `json:"stdout"`
+	Stderr    []byte `json:"stderr"`
+	ExitCode  int    `json:"exit_code"`
+	Truncated bool   `json:"truncated"`
+}
+
+// writeExecResult writes the command's two streams and reports its exit status.
+//
+// stdout goes to the payload stream so it can be piped, and stderr goes to the notice
+// stream so a piped stdout is not corrupted by diagnostics. The exit status is reported
+// on the notice stream rather than as the CLI's own status, because a non-zero exit
+// status is a successful execution: `grep` exits 1 to mean "no match", and turning that
+// into a CLI failure would make ordinary use of the feature look broken. A caller that
+// must branch on the command's status reads it from the notice line or from `--json`.
+func writeExecResult(writer, notice io.Writer, program string, data json.RawMessage) error {
+	var result execResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return fmt.Errorf("decode exec result: %w", err)
+	}
+	if _, err := writer.Write(result.Stdout); err != nil {
+		return err
+	}
+	if len(result.Stderr) > 0 {
+		if _, err := notice.Write(result.Stderr); err != nil {
+			return err
+		}
+	}
+	if result.Truncated {
+		fmt.Fprintf(notice, "%s: output truncated at the Node's cap\n", program)
+	}
+	if result.ExitCode != 0 {
+		fmt.Fprintf(notice, "%s: command exited with status %d\n", program, result.ExitCode)
+	}
+	return nil
+}
+
 // Redact replaces a secret with a fixed marker.
 //
 // It is exported so a verbose dump and an error message share one implementation. A
@@ -658,6 +716,17 @@ func Describe(options Options) string {
 	}
 	if options.Length != 0 {
 		parts = append(parts, fmt.Sprintf("length=%d", options.Length))
+	}
+	// The command is printed element by element, quoted, because an empty argument is a
+	// real argument and a space-joined form would make `["a b"]` and `["a","b"]` look the
+	// same. A verbose dump of an exec request that omitted the command would hide the one
+	// field an operator debugging exec needs.
+	if len(options.Argv) > 0 {
+		quoted := make([]string, len(options.Argv))
+		for index, element := range options.Argv {
+			quoted[index] = strconv.Quote(element)
+		}
+		parts = append(parts, "argv=["+strings.Join(quoted, " ")+"]")
 	}
 	return strings.Join(parts, " ")
 }

@@ -303,10 +303,13 @@ func TestDispatchRefusesUnknownOperation(t *testing.T) {
 
 // TestDispatchRefusesDisabledOperation checks that `file.write` is unsupported
 // even on a scope that grants write, because this version implements no write.
+//
+// `command.exec` is not in this list: it is implemented, so its refusal comes from
+// the grant check rather than from the version gate. The next test covers that.
 func TestDispatchRefusesDisabledOperation(t *testing.T) {
 	fixture := newDispatchFixture(t)
 
-	for _, operation := range []protocol.Operation{protocol.OperationFileWrite, protocol.OperationCommandExec} {
+	for _, operation := range []protocol.Operation{protocol.OperationFileWrite} {
 		t.Run(string(operation), func(t *testing.T) {
 			request := fixture.request(operation, "project", "inside.txt")
 
@@ -315,6 +318,28 @@ func TestDispatchRefusesDisabledOperation(t *testing.T) {
 				t.Fatalf("Dispatch() code = %s, want unsupported_operation", response.Code.Name())
 			}
 		})
+	}
+}
+
+// TestDispatchRefusesExecWithoutTheGrant checks that `command.exec` on a scope
+// whose grant does not include `exec` is denied, and that the answer is the same
+// one a scope without the grant gives for any other operation.
+//
+// The fixture grants read, list and stat on `project`, so the refusal can only
+// come from the missing `exec` permission. The command is a real program that
+// exists, so a refusal cannot be explained by the program being absent: the grant
+// check runs before the program is looked up, which is what keeps the answer from
+// becoming an existence oracle.
+func TestDispatchRefusesExecWithoutTheGrant(t *testing.T) {
+	fixture := newDispatchFixture(t)
+
+	request := fixture.request(protocol.OperationCommandExec, "project", "")
+	request.Argv = []string{"echo", "should-not-run"}
+	request = signNodeRequest(t, request, nodeTestCredential)
+
+	response := fixture.dispatcher.Dispatch(request)
+	if response.Code != protocol.CodeDenied {
+		t.Fatalf("Dispatch() code = %s, want denied", response.Code.Name())
 	}
 }
 

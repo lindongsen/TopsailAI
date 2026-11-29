@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"topsailai_connector/internal/security"
 )
@@ -303,5 +304,112 @@ func TestResolveConfigDirRejectsBadValues(t *testing.T) {
 func TestResolveConfigDirRejectsANilLookup(t *testing.T) {
 	if _, err := ResolveConfigDir(nil); err == nil {
 		t.Fatal("ResolveConfigDir(nil) = nil error, want a refusal")
+	}
+}
+
+// TestResolveExecTimeoutAcceptsTheDocumentedRange checks that an unset value is the
+// default and that every value inside the range is accepted.
+func TestResolveExecTimeoutAcceptsTheDocumentedRange(t *testing.T) {
+	cases := map[string]time.Duration{
+		"":     DefaultExecTimeout,
+		"1":    time.Second,
+		"30":   30 * time.Second,
+		"3600": time.Hour,
+	}
+
+	for value, want := range cases {
+		t.Run(value, func(t *testing.T) {
+			got, err := resolveExecTimeout(value)
+			if err != nil {
+				t.Fatalf("resolveExecTimeout(%q) = %v, want nil", value, err)
+			}
+			if got != want {
+				t.Fatalf("resolveExecTimeout(%q) = %s, want %s", value, got, want)
+			}
+		})
+	}
+}
+
+// TestResolveExecTimeoutRefusesUnusableValues checks that a value outside the range is
+// refused rather than clamped.
+//
+// A clamped timeout would silently bound a command the operator meant to leave
+// unbounded, and an unbounded command holds an admission slot forever.
+func TestResolveExecTimeoutRefusesUnusableValues(t *testing.T) {
+	for _, value := range []string{"0", "-1", "3601", "abc", "1.5", " 30"} {
+		t.Run(value, func(t *testing.T) {
+			if _, err := resolveExecTimeout(value); err == nil {
+				t.Fatalf("resolveExecTimeout(%q) = nil error, want a refusal", value)
+			}
+		})
+	}
+}
+
+// TestResolveExecOutputBytesAcceptsTheDocumentedRange checks the output cap bounds.
+func TestResolveExecOutputBytesAcceptsTheDocumentedRange(t *testing.T) {
+	cases := map[string]int{
+		"":        DefaultExecOutputBytes,
+		"1024":    MinExecOutputBytes,
+		"262144":  DefaultExecOutputBytes,
+		"4194304": MaxExecOutputBytes,
+	}
+
+	for value, want := range cases {
+		t.Run(value, func(t *testing.T) {
+			got, err := resolveExecOutputBytes(value)
+			if err != nil {
+				t.Fatalf("resolveExecOutputBytes(%q) = %v, want nil", value, err)
+			}
+			if got != want {
+				t.Fatalf("resolveExecOutputBytes(%q) = %d, want %d", value, got, want)
+			}
+		})
+	}
+}
+
+// TestResolveExecOutputBytesRefusesUnusableValues checks that a cap outside the range is
+// refused, because a cap larger than the maximum lets one response grow the Node's
+// memory by an amount the operator did not measure.
+func TestResolveExecOutputBytesRefusesUnusableValues(t *testing.T) {
+	for _, value := range []string{"0", "1023", "4194305", "abc", "-1"} {
+		t.Run(value, func(t *testing.T) {
+			if _, err := resolveExecOutputBytes(value); err == nil {
+				t.Fatalf("resolveExecOutputBytes(%q) = nil error, want a refusal", value)
+			}
+		})
+	}
+}
+
+// TestLoadConfigReadsTheExecBounds checks that the two values reach the configuration,
+// so the bound the dispatcher enforces is the bound the operator configured.
+func TestLoadConfigReadsTheExecBounds(t *testing.T) {
+	environment := validEnvironment(t)
+	environment["CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS"] = "45"
+	environment["CONNECTOR_NODE_EXEC_OUTPUT_BYTES"] = "2048"
+
+	config, err := LoadConfig(lookupFrom(environment))
+	if err != nil {
+		t.Fatalf("LoadConfig() = %v, want nil", err)
+	}
+	if config.ExecTimeout != 45*time.Second {
+		t.Errorf("ExecTimeout = %s, want 45s", config.ExecTimeout)
+	}
+	if config.ExecOutputBytes != 2048 {
+		t.Errorf("ExecOutputBytes = %d, want 2048", config.ExecOutputBytes)
+	}
+}
+
+// TestLoadConfigDefaultsTheExecBounds checks that an environment without the two values
+// still yields usable bounds, so a Node starts without tuning.
+func TestLoadConfigDefaultsTheExecBounds(t *testing.T) {
+	config, err := LoadConfig(lookupFrom(validEnvironment(t)))
+	if err != nil {
+		t.Fatalf("LoadConfig() = %v, want nil", err)
+	}
+	if config.ExecTimeout != DefaultExecTimeout {
+		t.Errorf("ExecTimeout = %s, want %s", config.ExecTimeout, DefaultExecTimeout)
+	}
+	if config.ExecOutputBytes != DefaultExecOutputBytes {
+		t.Errorf("ExecOutputBytes = %d, want %d", config.ExecOutputBytes, DefaultExecOutputBytes)
 	}
 }

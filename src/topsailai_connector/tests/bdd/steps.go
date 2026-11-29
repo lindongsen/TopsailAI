@@ -228,6 +228,7 @@ func steps() *registry {
 	})
 
 	authSteps(registered)
+	execSteps(registered)
 
 	return registered
 }

@@ -370,7 +370,8 @@ func serveNodeWithConsole(ctx context.Context, runtime *node.Runtime, logger *sl
 	holder := runtime.IdentityHolder()
 	config := runtime.Config()
 
-	dispatcher, err := node.NewDispatcher(runtime.Authority(), holder, config.ReplayWindow, config.ReplayCapacity, logger)
+	dispatcher, err := node.NewDispatcher(runtime.Authority(), holder, config.ReplayWindow, config.ReplayCapacity, logger,
+		node.ExecLimits{Timeout: config.ExecTimeout, OutputBytes: config.ExecOutputBytes})
 	if err != nil {
 		return err
 	}

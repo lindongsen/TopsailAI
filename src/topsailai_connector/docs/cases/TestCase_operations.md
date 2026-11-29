@@ -270,14 +270,26 @@ refused by name rather than by a missing permission.
 maps it to a permission, which means a dispatch that trusts the declaration would
 accept it. The case pins the refusal.
 
-### TC-OP-32: `command.exec` is refused in the first version
+### TC-OP-32: `command.exec` runs one command line
 
-**Action:** Send `command.exec`.
+**Action:** Send `command.exec` with `argv: ["echo", "hello"]` on a scope whose
+grant includes `exec`.
 
-**Expected:** `unsupported_operation`.
+**Expected:** `code 0`, `data.stdout` decodes to `hello`, `data.exit_code` is `0`,
+`data.truncated` is `false`.
 
-**Why this case exists:** a command allowlist is not a sandbox, so the operation is
-excluded rather than restricted. The case pins the exclusion.
+**Why this case exists:** the operation is enabled, so the case pins the result
+shape rather than a refusal. A non-zero `exit_code` is still `code 0`, which is the
+property a caller branches on.
+
+### TC-OP-32b: `command.exec` without a grant is refused
+
+**Action:** Send `command.exec` on a scope whose grant omits `exec`.
+
+**Expected:** `denied`, and the answer does not disclose whether the program exists.
+
+**Why this case exists:** the permission is the gate, not the operation name. A
+scope that grants only `read` must not run a command.
 
 ### TC-OP-33: An unknown operation is refused
 

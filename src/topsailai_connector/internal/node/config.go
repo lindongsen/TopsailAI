@@ -48,6 +48,16 @@ type Config struct {
 	ReplayWindow time.Duration
 	// ReplayCapacity bounds the number of unexpired nonces the Node records.
 	ReplayCapacity int
+	// ExecTimeout bounds one `command.exec`. A command that exceeds it is killed with
+	// its whole process group and reported as node_timeout.
+	//
+	// The bound exists because a command that never exits would hold an admission slot
+	// forever, which is a denial of service reachable with a valid credential.
+	ExecTimeout time.Duration
+	// ExecOutputBytes caps the combined stdout and stderr of one command. Output past
+	// the cap is discarded and reported as truncated, so a command that prints without
+	// end cannot exhaust the Node's memory.
+	ExecOutputBytes int
 	// Stateless reports that this Node must not create a directory or a file. The
 	// identity and the credentials are then held in memory only, and ConfigDir and
 	// CredentialsPath are empty because there is nothing to name.
@@ -134,6 +144,16 @@ func LoadConfig(lookup func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
+	execTimeout, err := resolveExecTimeout(lookup("CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS"))
+	if err != nil {
+		return Config{}, err
+	}
+
+	execOutputBytes, err := resolveExecOutputBytes(lookup("CONNECTOR_NODE_EXEC_OUTPUT_BYTES"))
+	if err != nil {
+		return Config{}, err
+	}
+
 	policyPath, policyBytes, err := resolvePolicySource(lookup, configDir)
 	if err != nil {
 		return Config{}, err
@@ -148,6 +168,8 @@ func LoadConfig(lookup func(string) string) (Config, error) {
 		PolicyBytes:     policyBytes,
 		ReplayWindow:    window,
 		ReplayCapacity:  capacity,
+		ExecTimeout:     execTimeout,
+		ExecOutputBytes: execOutputBytes,
 		Stateless:       stateless,
 	}, nil
 }
@@ -357,6 +379,50 @@ func resolveReplayCapacity(value string) (int, error) {
 		return 0, fmt.Errorf("CONNECTOR_NODE_REPLAY_CAPACITY is %d, want at least 1", capacity)
 	}
 	return capacity, nil
+}
+
+// resolveExecTimeout parses the `command.exec` timeout in seconds.
+//
+// A zero or negative value is refused rather than clamped, because a clamped timeout
+// would silently bound a command the operator meant to leave unbounded, and an
+// unbounded command holds an admission slot forever. The upper bound is refused for the
+// same reason in the other direction: a timeout measured in hours does not bound
+// anything.
+func resolveExecTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return DefaultExecTimeout, nil
+	}
+	seconds, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS %q is not a whole number of seconds", value)
+	}
+	if seconds < 1 {
+		return 0, fmt.Errorf("CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS is %d, want at least 1", seconds)
+	}
+	timeout := time.Duration(seconds) * time.Second
+	if timeout > MaxExecTimeout {
+		return 0, fmt.Errorf("CONNECTOR_NODE_EXEC_TIMEOUT_SECONDS is %d, want at most %d", seconds, int(MaxExecTimeout/time.Second))
+	}
+	return timeout, nil
+}
+
+// resolveExecOutputBytes parses the `command.exec` output cap.
+//
+// The value is validated against both bounds rather than only the lower one, because a
+// cap larger than the maximum is a cap that lets one response grow the Node's memory by
+// an amount the operator did not measure.
+func resolveExecOutputBytes(value string) (int, error) {
+	if value == "" {
+		return DefaultExecOutputBytes, nil
+	}
+	bytes, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("CONNECTOR_NODE_EXEC_OUTPUT_BYTES %q is not a whole number", value)
+	}
+	if bytes < MinExecOutputBytes || bytes > MaxExecOutputBytes {
+		return 0, fmt.Errorf("CONNECTOR_NODE_EXEC_OUTPUT_BYTES is %d, want between %d and %d", bytes, MinExecOutputBytes, MaxExecOutputBytes)
+	}
+	return bytes, nil
 }
 
 // Redacted renders the configuration for a log line.

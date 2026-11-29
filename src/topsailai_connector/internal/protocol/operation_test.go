@@ -44,9 +44,11 @@ func TestOperationPermissionUnknown(t *testing.T) {
 	}
 }
 
-// TestOperationEnabled checks that only the read-only operations are enabled in
-// this version. `file.write` and `command.exec` are declared so a second-version
-// policy parses, but a declared operation must not be a callable one.
+// TestOperationEnabled checks which operations are callable in this version.
+// `file.write` is declared so a second-version policy parses, but a declared
+// operation must not be a callable one. `command.exec` is enabled because the
+// Node implements it; the gate is the scope's `exec` grant, not the operation
+// name.
 func TestOperationEnabled(t *testing.T) {
 	cases := []struct {
 		operation Operation
@@ -56,7 +58,7 @@ func TestOperationEnabled(t *testing.T) {
 		{operation: OperationFileList, enabled: true},
 		{operation: OperationFileStat, enabled: true},
 		{operation: OperationFileWrite, enabled: false},
-		{operation: OperationCommandExec, enabled: false},
+		{operation: OperationCommandExec, enabled: true},
 	}
 
 	for _, testCase := range cases {

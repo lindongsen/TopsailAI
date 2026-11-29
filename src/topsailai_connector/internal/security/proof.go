@@ -290,8 +290,22 @@ func CanonicalClientRequest(method string, requestTarget string, bodyDigest stri
 // serialization, so the proof signs the logical operation instead of raw bytes. Every
 // field occupies one line, including an empty path and zero numeric values, so the
 // CLI and the Node cannot disagree about a missing field.
-func CanonicalNodeOperation(nodeID string, keyID string, operation string, scope string, path string, offset int64, length int64, requestID string, timestampMS int64, nonce string) string {
-	return strings.Join([]string{
+//
+// argv is variadic so the canonical form of every operation that carries no command is
+// byte-identical to the form this function produced before `command.exec` existed. An
+// empty argv appends nothing, which is what keeps a CLI built before the feature
+// authenticating against a Node built after it. A non-empty argv appends the element
+// count and then each element, one per line, so the command is inside the signature:
+// without that binding a party that can alter the forwarded request could substitute
+// the command while the signature still verified, and the Node's whole gate is
+// "verify what the caller asked for".
+//
+// The count is signed before the elements so two different argv arrays cannot produce
+// the same canonical text. Without it, `["a", "b"]` and a single element containing a
+// newline and `b` would collide, and a collision in a signed input is a signature that
+// covers less than it appears to.
+func CanonicalNodeOperation(nodeID string, keyID string, operation string, scope string, path string, offset int64, length int64, requestID string, timestampMS int64, nonce string, argv ...string) string {
+	fields := []string{
 		SchemeNode,
 		strconv.Itoa(ProofVersion),
 		nodeID,
@@ -304,7 +318,12 @@ func CanonicalNodeOperation(nodeID string, keyID string, operation string, scope
 		requestID,
 		strconv.FormatInt(timestampMS, 10),
 		nonce,
-	}, "\n")
+	}
+	if len(argv) > 0 {
+		fields = append(fields, strconv.Itoa(len(argv)))
+		fields = append(fields, argv...)
+	}
+	return strings.Join(fields, "\n")
 }
 
 // Sign returns the lowercase hexadecimal HMAC-SHA256 of a canonical input.

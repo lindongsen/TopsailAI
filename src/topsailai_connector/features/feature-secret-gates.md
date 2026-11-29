@@ -91,5 +91,8 @@ and holding them is what lets the Server be the authority for the channel.
   window bounds that race; it does not remove it.
 - It does not survive a restart of the replay cache. A proof replayed after the
   verifier restarts is accepted again if it is still inside the timestamp window.
-  This is accepted for read-only operations and must be revisited before
-  `file.write` or `command.exec`.
+  This is accepted for `file.read`, `file.list` and `file.stat`, where a replay
+  reads the same bytes again. It is not accepted for `command.exec`, where a replay
+  runs the command a second time: an operator who grants `exec` must keep the
+  window short and the cache large enough that a full cache never evicts an
+  unexpired nonce.

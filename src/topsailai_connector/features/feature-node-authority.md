@@ -22,7 +22,8 @@ configuration never expands what a Node serves.
   refused, because it would let a caller address a directory the policy never
   named.
 - A permission is an action inside a scope: `read`, `list`, `stat`, `write`,
-  `exec`. The first version implements the first three.
+  `exec`. `read`, `list`, `stat` and `exec` are implemented; `write` is declared
+  and refused.
 - A grant is one scope plus the permissions allowed on it. A grant naming a scope
   the policy does not define is a startup failure, because it is a permission
   nobody can use and a mistake nobody would notice.
@@ -51,10 +52,14 @@ channel authority and the operation authority would collapse into one authority.
 
 ## What this feature does not do
 
-- It does not implement `write` or `exec`. Both are declared so a policy naming
-  them is refused at startup rather than silently ignored, but neither is
-  dispatchable in the first version.
-- It does not sandbox a command. `exec` is excluded from the first version
-  because a command allowlist is not a sandbox: `find -exec`, `git -c
+- It does not implement `write`. It is declared so a policy naming it is refused
+  at startup rather than silently ignored, but it is not dispatchable.
+- It does not sandbox a command. `command.exec` is implemented, and the fence does
+  not contain a child process: a child runs with the Node user's privileges and can
+  touch anything that user can. What the Node bounds is the child environment (no
+  `CONNECTOR_*` variable), the run time and the output size. A command allowlist
+  was rejected as a sandbox because it is not one: `find -exec`, `git -c
   core.pager=...`, `tar --to-command` and `less` shell escapes all reach an
-  interpreter through a program that looks harmless.
+  interpreter through a program that looks harmless. The gate is therefore the
+  scope's `exec` grant, which is a grant of the Node user's authority, and the
+  operator is told so wherever `exec` is offered.

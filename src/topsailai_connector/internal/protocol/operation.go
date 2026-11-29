@@ -47,14 +47,17 @@ func (o Operation) Permission() (security.Permission, bool) {
 // Enabled reports whether this version implements the operation.
 //
 // A declared operation and an implemented operation are different things. The
-// wire contract declares `file.write` and `command.exec` so a second-version
-// policy parses and a second-version client can be written against a stable
-// vocabulary, but this version refuses them. The refusal is at dispatch rather
-// than at advertisement, so it does not depend on the Server honouring what the
-// Node advertised.
+// wire contract declares `file.write` so a second-version policy parses and a
+// second-version client can be written against a stable vocabulary, but this
+// version refuses it. The refusal is at dispatch rather than at advertisement, so
+// it does not depend on the Server honouring what the Node advertised.
+//
+// `command.exec` is implemented. It is enabled here and gated by the `exec`
+// permission on the scope, which is the Node's own authority: a policy that grants
+// `read` grants nothing about running a program.
 func (o Operation) Enabled() bool {
 	switch o {
-	case OperationFileRead, OperationFileList, OperationFileStat:
+	case OperationFileRead, OperationFileList, OperationFileStat, OperationCommandExec:
 		return true
 	default:
 		return false

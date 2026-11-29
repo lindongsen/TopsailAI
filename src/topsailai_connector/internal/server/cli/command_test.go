@@ -536,3 +536,151 @@ func TestParseRefusalsExitTwo(t *testing.T) {
 		})
 	}
 }
+
+// execEnvelope is a success answer for command.exec.
+const execEnvelope = `{"code":0,"message":"success","data":{"stdout":"aGVsbG8K","stderr":"","exit_code":0,"truncated":false},"request_id":"req_6","timestamp":1700000000000}`
+
+// execArguments returns an exec invocation that passes every local check.
+//
+// The operation name is last because Go's flag package stops parsing at the first
+// positional argument, so a flag written after it becomes a positional argument.
+func execArguments(t *testing.T, extra ...string) []string {
+	t.Helper()
+	arguments := []string{
+		"--client-credential", testClientCredential().String(),
+		"--node-credential", testNodeCredential().String(),
+		"--node-id", testNodeID(t),
+		"--scope", "project",
+	}
+	arguments = append(arguments, extra...)
+	return append(arguments, "command.exec")
+}
+
+// TestRunWritesExecStdoutToThePayloadStream proves stdout is pipeable.
+//
+// stdout goes to the payload stream and stderr to the notice stream, so a caller who
+// pipes stdout receives the command's output and not a mixture of output and
+// diagnostics. A test that only checked "the output appeared" would pass with both
+// streams on stdout, which is the defect this asserts against.
+func TestRunWritesExecStdoutToThePayloadStream(t *testing.T) {
+	result := runCLI(t, http.StatusOK, execEnvelope, execArguments(t, "--arg", "echo", "--arg", "hello"), nil)
+
+	if result.status != 0 {
+		t.Fatalf("status = %d, stderr = %q", result.status, result.stderr)
+	}
+	if result.stdout != "hello\n" {
+		t.Errorf("stdout = %q, want %q", result.stdout, "hello\n")
+	}
+	if result.stderr != "" {
+		t.Errorf("stderr = %q, want empty for a clean exit", result.stderr)
+	}
+}
+
+// TestRunWritesExecStderrToTheNoticeStream proves diagnostics do not corrupt a piped
+// payload.
+func TestRunWritesExecStderrToTheNoticeStream(t *testing.T) {
+	envelope := `{"code":0,"message":"success","data":{"stdout":"aGVsbG8K","stderr":"d2FybmluZwo=","exit_code":0,"truncated":false},"request_id":"req_7","timestamp":1700000000000}`
+
+	result := runCLI(t, http.StatusOK, envelope, execArguments(t, "--arg", "echo", "--arg", "hello"), nil)
+
+	if result.status != 0 {
+		t.Fatalf("status = %d, stderr = %q", result.status, result.stderr)
+	}
+	if result.stdout != "hello\n" {
+		t.Errorf("stdout = %q, want only the command's stdout", result.stdout)
+	}
+	if result.stderr != "warning\n" {
+		t.Errorf("stderr = %q, want %q", result.stderr, "warning\n")
+	}
+}
+
+// TestRunReportsANonZeroExitStatusWithoutFailing proves a non-zero exit is a successful
+// execution.
+//
+// `grep` exits 1 to mean "no match". Reporting that as a CLI failure would make ordinary
+// use of the feature look broken, and a caller could not tell "the command ran and said
+// no" from "the command never ran". The status is therefore reported on the notice
+// stream and the CLI's own status stays 0.
+func TestRunReportsANonZeroExitStatusWithoutFailing(t *testing.T) {
+	envelope := `{"code":0,"message":"success","data":{"stdout":"","stderr":"","exit_code":1,"truncated":false},"request_id":"req_8","timestamp":1700000000000}`
+
+	result := runCLI(t, http.StatusOK, envelope, execArguments(t, "--arg", "grep", "--arg", "x"), nil)
+
+	if result.status != 0 {
+		t.Fatalf("status = %d, want 0 because a non-zero exit is a successful execution; stderr = %q", result.status, result.stderr)
+	}
+	if !strings.Contains(result.stderr, "command exited with status 1") {
+		t.Errorf("stderr = %q, want the exit status reported", result.stderr)
+	}
+}
+
+// TestRunReportsExecTruncation proves a capped command is noticed.
+//
+// A caller who received a truncated command output without being told would treat a
+// partial result as a complete one.
+func TestRunReportsExecTruncation(t *testing.T) {
+	envelope := `{"code":0,"message":"success","data":{"stdout":"aGVsbG8K","stderr":"","exit_code":0,"truncated":true},"request_id":"req_9","timestamp":1700000000000}`
+
+	result := runCLI(t, http.StatusOK, envelope, execArguments(t, "--arg", "yes"), nil)
+
+	if result.status != 0 {
+		t.Fatalf("status = %d, stderr = %q", result.status, result.stderr)
+	}
+	if result.stdout != "hello\n" {
+		t.Errorf("stdout = %q, want the truncated payload with no notice mixed in", result.stdout)
+	}
+	if !strings.Contains(result.stderr, "truncated") {
+		t.Errorf("stderr = %q, want a truncation notice", result.stderr)
+	}
+}
+
+// TestRunReportsAMalformedExecPayload proves a decode failure is reported rather than
+// read as an empty result.
+//
+// An empty result would look like a command that printed nothing and exited 0, which is
+// a plausible answer and therefore the wrong one to invent.
+func TestRunReportsAMalformedExecPayload(t *testing.T) {
+	envelope := `{"code":0,"message":"success","data":{"stdout":42},"request_id":"req_10","timestamp":1700000000000}`
+
+	result := runCLI(t, http.StatusOK, envelope, execArguments(t, "--arg", "echo"), nil)
+
+	if result.status == 0 {
+		t.Fatalf("status = 0, want a non-zero status for a malformed payload")
+	}
+	if !strings.Contains(result.stderr, "decode exec result") {
+		t.Errorf("stderr = %q, want a decode failure naming the exec result", result.stderr)
+	}
+}
+
+// TestRunRefusesExecWithoutAnArg proves the CLI refuses before signing.
+//
+// The Node refuses the same case, so this is the earlier of two refusals rather than the
+// only one. Reporting it locally means the caller learns about the mistake without a
+// round trip, and no request is signed for a command that does not exist.
+func TestRunRefusesExecWithoutAnArg(t *testing.T) {
+	result := runCLI(t, http.StatusOK, execEnvelope, execArguments(t), nil)
+
+	if result.status != 2 {
+		t.Fatalf("status = %d, want 2 for a usage error; stderr = %q", result.status, result.stderr)
+	}
+	if !strings.Contains(result.stderr, "--arg") {
+		t.Errorf("stderr = %q, want a message naming --arg", result.stderr)
+	}
+}
+
+// TestRunRefusesArgOnARead proves a read carrying --arg is refused before signing.
+//
+// The Node would ignore the field, so a caller who believed it was in effect would be
+// wrong about what they asked for.
+func TestRunRefusesArgOnARead(t *testing.T) {
+	arguments := append(validArguments(t)[:len(validArguments(t))-1], "--arg", "ls", "file.read")
+
+	result := runCLI(t, http.StatusOK, readEnvelope, arguments, nil)
+
+	if result.status != 2 {
+		t.Fatalf("status = %d, want 2 for a usage error; stderr = %q", result.status, result.stderr)
+	}
+	if !strings.Contains(result.stderr, "file.read") {
+		t.Errorf("stderr = %q, want a message naming the operation", result.stderr)
+	}
+}

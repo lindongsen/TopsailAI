@@ -67,9 +67,16 @@ OPERATIONS
                piped. A single response is capped at 256 KiB; pass -o to read
                the whole file, or use --offset and --length to page through it.
 
-  file.write and command.exec are refused by the Node in this version. They are
-  not listed as operations because a help text that offers them would be
-  offering something that cannot work.
+  command.exec Run one command line inside a scope.
+               The command is an argv array, never a shell string: pass the
+               program as the first --arg and each argument as another --arg.
+               stdout goes to stdout, stderr to stderr, and the exit status is
+               reported on stderr. A non-zero exit status is a successful
+               execution, so this program still exits 0.
+
+  file.write is refused by the Node in this version. It is not listed as an
+  operation because a help text that offered it would be offering something that
+  cannot work.
 
 FLAGS
   --server URL
@@ -125,6 +132,19 @@ FLAGS
         Correlation id signed by both proofs. An empty value lets the program
         generate one, which is the ordinary case.
         Environment: CONNECTOR_CLI_REQUEST_ID
+
+  --arg VALUE
+        One element of the command line for command.exec. Repeatable, and the
+        first --arg is the program. The value is passed to the child exactly as
+        written, so an empty --arg is an empty argument rather than a missing
+        one. No shell is involved: a pipe, a redirect or a glob is not
+        interpreted, so pass "sh -c ..." or "cmd /c ..." when shell semantics
+        are wanted.
+
+        --arg is refused for every other operation, and command.exec is refused
+        without at least one --arg. There is no environment variable for it,
+        because a command line is a list and an environment value would need a
+        second grammar to split it.
 
   -o PATH, --output PATH
         Write the result to a local file instead of stdout. The path is local,
@@ -286,6 +306,14 @@ EXAMPLES
 
     {{program}} help file.read
 
+  Run a command in a scope, with no shell involved:
+
+    {{program}} --scope project --arg git --arg status command.exec
+
+  Run a shell pipeline, by asking for the shell explicitly:
+
+    {{program}} --scope project --arg sh --arg -c --arg "ls | wc -l" command.exec
+
 SEE ALSO
   docs/API.md in the Connector repository describes the HTTP API this program
   calls, including both proof headers and the response envelope.
@@ -431,6 +459,74 @@ EXAMPLE
   {{program}} --scope project --path big.log --offset 0 --length 65536 file.read
   {{program}} --scope project --path notes.md -o - file.read
 `)
+	case "command.exec":
+		return replaceProgram(program, `NAME
+  {{program}} command.exec - run one command line inside a scope
+
+SYNOPSIS
+  {{program}} [FLAGS] --scope NAME --arg PROGRAM [--arg ARG ...] command.exec
+  {{program}} [FLAGS] --scope NAME --path DIR --arg PROGRAM [--arg ARG ...] command.exec
+
+DESCRIPTION
+  Runs one command and returns its output and its exit status.
+
+  The command is an argv array, never a shell string. The first --arg is the
+  program and every later --arg is one argument, passed to the child exactly as
+  written. No shell is involved, so a pipe, a redirect, a glob, a variable
+  reference or a quote is not interpreted: it reaches the program as literal
+  text. That is what makes the same request mean the same thing on Linux, macOS
+  and Windows, where the shells disagree about every one of those characters.
+
+  When shell semantics are wanted, ask for the shell explicitly:
+
+    --arg sh --arg -c --arg "ls | wc -l"        on Linux and macOS
+    --arg cmd --arg /c --arg "dir | find /c /v \"\""   on Windows
+
+  The working directory is the scope root unless --path names a directory
+  inside the scope. A --path that is not a directory, or that leaves the scope,
+  is refused before anything is started.
+
+  stdout is written to stdout as raw bytes, so it can be piped. stderr is
+  written to stderr. The exit status is reported on stderr as a notice line, and
+  this program still exits 0, because a non-zero exit status is a successful
+  execution: grep exits 1 to mean "no match", and treating that as a failure
+  would make ordinary use of the feature look broken. A script that must branch
+  on the command's own status reads it from the notice line or from --json.
+
+  Output is capped at 256 KiB across both streams together. When the cap is
+  reached the child's writes are discarded rather than failing, so the command
+  is not killed by a broken pipe, and a notice on stderr says the output was
+  truncated. The cap is a Node setting, not a request field.
+
+  The command is bounded in time. A command that does not finish within the
+  Node's configured timeout is killed together with its whole process group, so
+  a wrapper such as sh -c 'sleep 100' does not leave the real work running as an
+  orphan, and the request fails with node_timeout.
+
+  The child does not inherit the Node's CONNECTOR_* variables, so a command
+  cannot read the Node's own configuration out of its environment. It does run
+  with the Node user's privileges, and it is not contained by the path fence: a
+  child process can touch anything that user can. The fence bounds the paths the
+  Node itself resolves, not what a program does after it starts. Grant exec only
+  on a scope where that is acceptable.
+
+  Requires the exec permission on the scope. A scope without it answers denied,
+  and the answer does not disclose whether the program exists.
+
+EXIT STATUS
+  0   The command ran. Its own exit status is on the notice line, and a
+      non-zero value is still this program's success.
+  1   The request failed: a refusal from the Server or the Node, a transport
+      failure, or a local write failure.
+  2   The command line was rejected.
+
+EXAMPLE
+  {{program}} --scope project --arg git --arg status command.exec
+  {{program}} --scope project --arg ls --arg -la command.exec
+  {{program}} --scope project --path sub --arg make --arg test command.exec
+  {{program}} --scope project --arg sh --arg -c --arg "ls | wc -l" command.exec
+  {{program}} --scope project --arg git --arg status --json command.exec
+`)
 	default:
 		return replaceProgram(program, `NAME
   {{program}} help - print help for this program or for one operation
@@ -446,7 +542,8 @@ DESCRIPTION
 
   With an operation name, prints the help for that operation only.
 
-  The accepted operation names are file.list, file.stat and file.read.
+  The accepted operation names are file.list, file.stat, file.read and
+  command.exec.
 
 EXIT STATUS
   0   The help was printed.

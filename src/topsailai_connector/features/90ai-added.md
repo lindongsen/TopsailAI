@@ -200,9 +200,10 @@ node id, the key id and the secret are generated during packaging, compiled in a
 seeds and written to an env file beside the artifact at mode `0600`, so the operator
 can configure the CLI without asking the recipient for anything. `PACKAGE_PERMISSIONS`
 defaults to `read list stat` and refuses a word outside the vocabulary, a duplicate
-and an empty list; the target grants all five, but `file.write` and `command.exec`
-are refused at dispatch, so the grant promises more than the binary delivers and the
-packaging summary says so. `PACKAGE_EMBED_STATELESS` compiles the mode in as a
+and an empty list; the target grants all five, but `file.write` is refused at
+dispatch, so the grant promises more than the binary delivers and the packaging
+summary says so. `command.exec` is dispatched, so the `exec` grant in that artifact
+runs commands as the Node's user. `PACKAGE_EMBED_STATELESS` compiles the mode in as a
 default rather than an authority, so `CONNECTOR_NODE_STATELESS=0` still runs the same
 file file-backed.
 

@@ -329,12 +329,17 @@ and the operation is refused because it is not implemented.
 implements it". A policy that grants `write` on a read-only binary must not make
 `write` work.
 
-### TC-POL-40: `exec` is a known permission but grants nothing in the first version
+### TC-POL-40: `exec` is a known permission and grants `command.exec`
 
-**Action:** Grant `exec` on `project`, then send `command.exec`.
+**Action:** Grant `exec` on `project`, then send `command.exec` with
+`argv: ["echo", "hello"]`.
 
-**Expected:** Startup succeeds, and the operation is refused with
-`unsupported_operation`.
+**Expected:** Startup succeeds, and the operation runs.
+
+**Why this case exists:** it separates "the policy allows it" from "the binary
+implements it". `write` is still refused by the version gate (TC-POL-39), while `exec`
+is implemented, so the grant is the only gate. A policy that names `exec` is a policy
+that runs commands, and the operator who wrote it must know that.
 
 ## Reload
 

@@ -162,8 +162,8 @@ func TestSendRefusesInvalidOptions(t *testing.T) {
 		"disabled operation": func(o *Options) {
 			o.Operation = protocol.OperationFileWrite
 		},
-		"disabled exec": func(o *Options) { o.Operation = protocol.OperationCommandExec },
-		"empty scope":   func(o *Options) { o.Scope = "" },
+		"exec without argv": func(o *Options) { o.Operation = protocol.OperationCommandExec; o.Argv = nil },
+		"empty scope":       func(o *Options) { o.Scope = "" },
 		"scope with space": func(o *Options) {
 			o.Scope = security.Scope("a b")
 		},

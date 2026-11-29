@@ -70,6 +70,14 @@ type Options struct {
 	Offset int64
 	// Length is the byte count for file.read; zero means up to the cap.
 	Length int64
+	// Argv is the command line for command.exec. It is an array rather than a shell
+	// string because a shell string is not portable: `sh -c` does not exist on Windows
+	// and `cmd /c` does not exist on POSIX. A caller who wants shell semantics passes
+	// the shell explicitly as argv[0].
+	//
+	// The array is signed by the node proof, so the Server cannot substitute a command
+	// the caller did not ask for.
+	Argv []string
 	// RequestID is an optional correlation id. An empty value lets the CLI generate
 	// one, which is the ordinary case: the id is signed by both proofs, so it must be
 	// known before the proofs are built.
@@ -115,11 +123,12 @@ func (e Envelope) Succeeded() bool {
 // credential. The Server refuses unknown fields, so a body carrying either would be
 // refused rather than silently ignored.
 type requestBody struct {
-	Operation string `json:"operation"`
-	Scope     string `json:"scope"`
-	Path      string `json:"path,omitempty"`
-	Offset    int64  `json:"offset,omitempty"`
-	Length    int64  `json:"length,omitempty"`
+	Operation string   `json:"operation"`
+	Scope     string   `json:"scope"`
+	Path      string   `json:"path,omitempty"`
+	Offset    int64    `json:"offset,omitempty"`
+	Length    int64    `json:"length,omitempty"`
+	Argv      []string `json:"argv,omitempty"`
 }
 
 // Client sends one operation and returns the Server's envelope.
@@ -329,6 +338,13 @@ func (c *Client) buildRequest(options Options, raw bool) (*http.Request, error) 
 	if err := security.ValidateScopeName(options.Scope); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUsage, err)
 	}
+	// The argv rule is checked here rather than only in the command path, because
+	// Send is the single place a request is built. A caller that reached Send
+	// directly would otherwise sign an exec with nothing to run, and the Node would
+	// refuse it after the request had already been sent.
+	if err := validateArgvForOperation(options.Operation, options.Argv); err != nil {
+		return nil, err
+	}
 
 	requestID := options.RequestID
 	if requestID == "" {
@@ -346,13 +362,13 @@ func (c *Client) buildRequest(options Options, raw bool) (*http.Request, error) 
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUsage, err)
 	}
-
 	body, err := json.Marshal(requestBody{
 		Operation: string(options.Operation),
 		Scope:     string(options.Scope),
 		Path:      options.Path,
 		Offset:    options.Offset,
 		Length:    options.Length,
+		Argv:      options.Argv,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
@@ -374,6 +390,13 @@ func (c *Client) buildRequest(options Options, raw bool) (*http.Request, error) 
 		TimestampMS: nowMS,
 		Nonce:       nodeNonce,
 	}
+	// The argv is bound only for `command.exec`, matching the Node's rule exactly. A
+	// CLI that appended it for every operation would produce a canonical form the Node
+	// does not reproduce, and every read would fail with "signature does not verify".
+	var argv []string
+	if options.Operation == protocol.OperationCommandExec {
+		argv = options.Argv
+	}
 	nodeCanonical := security.CanonicalNodeOperation(
 		options.NodeID,
 		nodeProof.KeyID,
@@ -385,6 +408,7 @@ func (c *Client) buildRequest(options Options, raw bool) (*http.Request, error) 
 		requestID,
 		nodeProof.TimestampMS,
 		nodeProof.Nonce,
+		argv...,
 	)
 	nodeProof.Signature = security.Sign(options.NodeCredential.Secret, nodeCanonical)
 	nodeAuthHeader := security.FormatProof(nodeProof)

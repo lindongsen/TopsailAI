@@ -538,6 +538,7 @@ func (d *Dialer) advertisedOperations() []string {
 		protocol.OperationFileRead,
 		protocol.OperationFileList,
 		protocol.OperationFileStat,
+		protocol.OperationCommandExec,
 	}
 	operations := make([]string, 0, len(candidates))
 	for _, operation := range candidates {

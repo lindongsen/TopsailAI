@@ -1,11 +1,11 @@
 ---
 name: connector-client
-description: Use when a user wants to read files on a remote machine through the TopsailAI Connector, i.e. when they ask to list a directory, inspect a file, copy a file down to their own machine, or read a file on a Node they can address, or when they hit an error code such as unauthenticated, denied, not_found or node_offline and need to know what it means and what to do next, or when they do not know which scope name to pass as --scope. Covers the connector-server cli command, its flags including -o for a whole-file copy, the client and node credentials, the three read-only operations, calling a Node that was distributed as a ready-to-run zip, and every error code.
-version: 2.3.0
+description: Use when a user wants to read files or run a command on a remote machine through the TopsailAI Connector, i.e. when they ask to list a directory, inspect a file, copy a file down to their own machine, read a file on a Node they can address, or run a program such as git, make or a shell one-liner on that machine, or when they hit an error code such as unauthenticated, denied, not_found, node_offline or node_timeout and need to know what it means and what to do next, or when they do not know which scope name to pass as --scope. Covers the connector-server cli command, its flags including -o for a whole-file copy and --arg for a command line, the client and node credentials, the three read operations plus command.exec, calling a Node that was distributed as a ready-to-run zip, and every error code.
+version: 2.4.0
 author: DawsonLin
 license: MIT
 metadata:
-  tags: [connector, cli, remote-file-access, read-only, troubleshooting]
+  tags: [connector, cli, remote-file-access, remote-command, troubleshooting]
   related_skills: [connector-server-operations, connector-node-setup]
 ---
 
@@ -13,10 +13,10 @@ metadata:
 
 ## Overview
 
-You are helping a user read files on a remote machine through the TopsailAI
-Connector. The remote machine runs a **Node**. A **Server** in the cloud relays
-your request to that Node. You talk to the Server with the `cli` subcommand of the
-`connector-server` binary.
+You are helping a user read files and run commands on a remote machine through the
+TopsailAI Connector. The remote machine runs a **Node**. A **Server** in the cloud
+relays your request to that Node. You talk to the Server with the `cli` subcommand
+of the `connector-server` binary.
 
 Three things are true about this system and they explain almost every error a user
 will hit:
@@ -28,14 +28,18 @@ will hit:
    proves you may use the Server; the Server checks it. A **node credential**
    proves you may talk to that one Node; the Node checks it. Each credential signs
    the request, so the secret itself never travels.
-3. **The first version is read-only.** Only `file.list`, `file.stat` and
-   `file.read` exist. Writing and running commands are refused by design.
+3. **Files are read-only, and commands are a separate grant.** `file.list`,
+   `file.stat` and `file.read` read; `file.write` is refused. `command.exec` runs a
+   program, and it needs the `exec` permission on the scope, which is never implied
+   by `read`.
 
 ## When to Use
 
 Use this skill when the user asks to:
 
 - List, inspect or read a file on a remote machine they reach through the Connector.
+- Run a program on that machine, such as `git status`, `make test` or a shell
+  one-liner.
 - Work out why a Connector request failed, from an error code or a message.
 - Set up a script that calls the Connector repeatedly.
 - Understand what a client credential and a node credential are and where to get
@@ -196,6 +200,7 @@ positional argument and refuses it. This is the single most common usage mistake
 | `--json` | none | no | Print the whole response envelope instead of the payload |
 | `-o`, `--output` | none | no | Where the result goes: `-` for stdout, or a local file path |
 | `--force` | none | no | Replace an existing local file named by `-o` |
+| `--arg` | none | no | One element of the command line for `command.exec`; repeat for each element |
 
 **No API lists scope names.** `--scope` is required, and neither the Server nor the
 Node will tell you which names exist. A request naming a scope the policy does not
@@ -221,10 +226,79 @@ recorded in the residual risks of `docs/permission-design.md`.
 | `file.list` | no; empty lists the scope root | one line per entry: name, type, size |
 | `file.stat` | yes | one `key<TAB>value` line per field |
 | `file.read` | yes | the file content, as raw bytes |
+| `command.exec` | no; empty runs in the scope root | the command's stdout, its stderr, and its exit status |
 
 `file.stat` reports a symlink **without following it**, so `is_symlink` and
 `link_target` describe the link itself. That is deliberate: following a link is
 exactly the operation the Node's path fence refuses.
+
+## Running a command
+
+`command.exec` runs one program on the Node. The command line is a list of
+arguments, one `--arg` per element, and **no shell is involved**:
+
+```
+connector-server cli ... --scope project --arg git --arg status command.exec
+```
+
+That runs `git` with the single argument `status`. A pipe, a redirect, a glob, a
+variable reference or a quote is **not** interpreted, because there is no shell to
+interpret it: `--arg "a | b"` passes the literal text `a | b` to the program.
+
+When you want shell behaviour, ask for the shell explicitly:
+
+```
+# Linux and macOS
+connector-server cli ... --scope project --arg sh --arg -c --arg "ls | wc -l" command.exec
+
+# Windows
+connector-server cli ... --scope project --arg cmd --arg /c --arg "dir /b" command.exec
+```
+
+That is the whole portability story: the Node never guesses which shell you meant,
+so the same request means the same thing on Linux, macOS and Windows.
+
+**The working directory is the scope root** unless `--path` names a directory
+inside the scope. A `--path` that is not a directory, or that leaves the scope, is
+refused before anything starts.
+
+**stdout goes to stdout and stderr goes to stderr**, so a pipeline works:
+
+```
+connector-server cli ... --scope project --arg git --arg log --arg --oneline command.exec | head -5
+```
+
+**A non-zero exit status is not a CLI failure.** The CLI still exits `0` and prints
+a notice on stderr:
+
+```
+connector-server cli: command exited with status 1
+```
+
+That is deliberate: `grep` exits 1 to mean "no match", and turning that into a CLI
+failure would make ordinary use look broken. A script that must branch on the
+command's own status reads the notice line or uses `--json`, where `exit_code` is a
+field.
+
+**Output is capped at 256 KiB across both streams together.** Past the cap the
+child's writes are discarded rather than failing, so the command is not killed by a
+broken pipe, and a notice says the output was truncated. The cap is a Node setting,
+not a flag.
+
+**The command is bounded in time.** A command that does not finish within the
+Node's timeout is killed together with its whole process group, so a wrapper such as
+`sh -c 'sleep 100'` does not leave the real work running, and the request fails with
+`node_timeout`.
+
+**The command needs the `exec` permission on the scope.** A scope that grants only
+`read` answers `denied`, and the answer does not tell you whether the program
+exists. Ask the Node's operator to add `exec` to the grant.
+
+**The command is not contained by the path fence.** It runs with the Node user's
+privileges and can touch anything that user can. The fence bounds the paths the Node
+itself resolves, not what a program does after it starts. The Node does remove every
+`CONNECTOR_*` variable from the child's environment, so a command cannot read the
+Node's own configuration out of it.
 
 ## Reading a whole file
 
@@ -445,8 +519,9 @@ answer from a credential that is actually correct.
 - **Reporting a secret.** Never print the secret half of either credential in a
   message, a log or a ticket. The `key_id` half and the node id are public and are
   fine to show.
-- **Expecting a write.** `file.write` and `command.exec` are refused in this
-  version. Do not offer them as an option.
+- **Expecting a write.** `file.write` is refused in this version. Do not offer it
+  as an option. `command.exec` is available, but only on a scope whose grant names
+  `exec`.
 - **Assuming `file.read > out.bin` copies a whole file.** It copies one capped
   response, at most 256 KiB. Use `-o out.bin` when the file may be larger, and
   treat a redirect as correct only for a file you know is small.

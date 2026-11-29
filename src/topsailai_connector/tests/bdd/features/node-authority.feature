@@ -47,18 +47,16 @@ Feature: The Node controls every permission
   # docs/API.md requires an unknown operation name and a declared-but-disabled
   # name to return the same code, so a caller cannot enumerate the vocabulary by
   # comparing the two answers. Answering `denied` here would make the two
-  # distinguishable. The property under test is unchanged: a read-only Node
-  # refuses the operation even when the policy grants the permission.
+  # distinguishable. The property under test is unchanged: a Node refuses an
+  # operation it does not implement even when the policy grants the permission.
+  #
+  # `file.write` is the only operation left in that state. `command.exec` used to
+  # be asserted here and is now implemented, so its authority coverage moved to
+  # command-exec.feature, which asserts both the granted path and the refusal for
+  # a scope without the grant. The property did not change; the operation did.
   Scenario: A write is refused even when the policy grants it
     Given a policy that grants write on scope "project"
     When the node loads the policy
     Then the node starts
     When the caller writes "note.txt" on scope "project"
-    Then the caller receives the code "unsupported_operation"
-
-  Scenario: A command is refused even when the policy grants it
-    Given a policy that grants exec on scope "project"
-    When the node loads the policy
-    Then the node starts
-    When the caller runs a command on scope "project"
     Then the caller receives the code "unsupported_operation"

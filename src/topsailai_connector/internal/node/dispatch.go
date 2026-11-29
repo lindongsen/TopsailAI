@@ -46,6 +46,7 @@ type Dispatcher struct {
 	holder    *IdentityHolder
 	replay    *security.ReplayCache
 	window    time.Duration
+	exec      ExecLimits
 	logger    *slog.Logger
 	now       func() time.Time
 }
@@ -63,7 +64,12 @@ type Dispatcher struct {
 // capacity that is unusable refuses construction instead of falling back to a
 // default, because a verifier that silently substituted a default would be a verifier
 // whose operator cannot state what it enforces.
-func NewDispatcher(authority *Authority, holder *IdentityHolder, window time.Duration, capacity int, logger *slog.Logger) (*Dispatcher, error) {
+//
+// limits is variadic so every existing call site keeps compiling, and so a caller that
+// does not care about the `command.exec` bounds gets the defaults rather than a zero
+// timeout that would kill every command immediately. The production path passes the
+// configured pair.
+func NewDispatcher(authority *Authority, holder *IdentityHolder, window time.Duration, capacity int, logger *slog.Logger, limits ...ExecLimits) (*Dispatcher, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -77,11 +83,16 @@ func NewDispatcher(authority *Authority, holder *IdentityHolder, window time.Dur
 	if err != nil {
 		return nil, fmt.Errorf("build the node replay cache: %w", err)
 	}
+	execLimits := ExecLimits{}
+	if len(limits) > 0 {
+		execLimits = limits[0]
+	}
 	return &Dispatcher{
 		authority: authority,
 		holder:    holder,
 		replay:    replay,
 		window:    window,
+		exec:      execLimits.resolved(),
 		logger:    logger,
 		now:       time.Now,
 	}, nil
@@ -121,8 +132,19 @@ func (d *Dispatcher) authorize(request protocol.Request) (*Scope, protocol.Respo
 		return nil, d.refuse(request, protocol.CodeUnauthenticated, "node proof does not verify"), false
 	}
 
-	if len(request.Data) > 0 || len(request.Argv) > 0 {
-		return nil, d.refuse(request, protocol.CodeInvalidArgument, "request carries a field no enabled operation uses"), false
+	// A field that only another operation uses is refused, so a request cannot carry a
+	// command beside a read and have the command silently ignored. The rule is
+	// operation-aware rather than a blanket refusal: `argv` belongs to `command.exec`
+	// and `data` belongs to `file.write`, which this version does not implement.
+	//
+	// The check runs before authorization so a malformed request is refused as
+	// malformed rather than as denied, which keeps a shape error from looking like a
+	// policy decision.
+	if len(request.Data) > 0 {
+		return nil, d.refuse(request, protocol.CodeInvalidArgument, "request carries a data field, which no enabled operation uses"), false
+	}
+	if len(request.Argv) > 0 && request.Operation != protocol.OperationCommandExec {
+		return nil, d.refuse(request, protocol.CodeInvalidArgument, "request carries an argv field, which only command.exec uses"), false
 	}
 	if request.Operation == "" {
 		return nil, d.refuse(request, protocol.CodeInvalidArgument, "request names no operation"), false
@@ -240,6 +262,18 @@ func (d *Dispatcher) verifyNodeProof(request protocol.Request, nodeID string, cr
 		return security.ErrProofMismatch
 	}
 
+	// The argv is bound only for `command.exec`, so the canonical form of every other
+	// operation is byte-identical to the form this Node produced before the operation
+	// existed. That is what keeps a CLI built before the feature authenticating.
+	//
+	// Binding the command is what stops a party that can alter the forwarded request
+	// from substituting it while the signature still verifies. The Server is not
+	// trusted to authorize, but it is trusted to forward faithfully, and the Node's
+	// gate is "verify what the caller asked for".
+	var argv []string
+	if request.Operation == protocol.OperationCommandExec {
+		argv = request.Argv
+	}
 	canonical := security.CanonicalNodeOperation(
 		nodeID,
 		proof.KeyID,
@@ -251,6 +285,7 @@ func (d *Dispatcher) verifyNodeProof(request protocol.Request, nodeID string, cr
 		request.RequestID,
 		proof.TimestampMS,
 		proof.Nonce,
+		argv...,
 	)
 	if err := security.VerifySignature(secret, canonical, proof.Signature); err != nil {
 		d.logger.Warn("connector-node refused a node proof", "node_id", nodeID, "node_key_id", proof.KeyID, "reason", "signature does not verify")
@@ -278,6 +313,8 @@ func (d *Dispatcher) perform(scope *Scope, request protocol.Request) ([]byte, er
 		return listPayload(scope, request)
 	case protocol.OperationFileStat:
 		return statPayload(scope, request)
+	case protocol.OperationCommandExec:
+		return execPayload(scope, request, d.exec.Timeout, d.exec.OutputBytes)
 	default:
 		return nil, newError(protocol.CodeInternal, "operation %q passed authorization but has no handler", request.Operation)
 	}

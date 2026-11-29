@@ -181,13 +181,33 @@ a modification time leak information a read of a known file does not.
 policy parses, and the operation is refused because the binary does not implement
 it. The grant cannot create an implementation.
 
-### TC-NODE-20: `exec` granted does not enable `command.exec` in the first version
+### TC-NODE-20: `exec` granted enables `command.exec`
 
 **Precondition:** `project: [exec]`.
 
-**Action:** Send `command.exec`.
+**Action:** Send `command.exec` with `argv: ["echo", "hello"]`.
 
-**Expected:** `unsupported_operation`.
+**Expected:** `code 0`, and the payload carries the command's output and its exit
+status. The grant is what enables the operation, so a policy that names `exec` is a
+policy that runs commands.
+
+**Why this case exists:** it separates "the policy allows it" from "the binary
+implements it". `file.write` is still refused by the version gate (TC-NODE-19), while
+`command.exec` is implemented and gated only by the grant. The pair of cases is what
+makes the difference visible.
+
+### TC-NODE-20b: `exec` not granted refuses `command.exec`
+
+**Precondition:** `project: [read, list, stat]`.
+
+**Action:** Send `command.exec` with `argv: ["echo", "hello"]`.
+
+**Expected:** `denied`, and the answer does not disclose whether the program exists.
+
+**Why this case exists:** `exec` is a separate permission, never implied by `read`. A
+scope that grants only file reading must not run a program, and the refusal must come
+from the grant check rather than from the program lookup, or the answer becomes an
+existence oracle.
 
 ### TC-NODE-21: An unknown permission in a request is refused
 

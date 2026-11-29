@@ -115,7 +115,7 @@ func TestHandleInformationalPrintsHelpForTheHelpSubcommand(t *testing.T) {
 // generic text and print the help for `help` itself with status 0, which
 // documented an operation that cannot run.
 func TestHandleInformationalRefusesAnUnimplementedOperation(t *testing.T) {
-	for _, operation := range []string{"file.write", "command.exec"} {
+	for _, operation := range []string{"file.write"} {
 		t.Run(operation, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			handled, status := handleInformational("connector-cli", []string{"help", operation}, &stdout, &stderr)
@@ -132,6 +132,30 @@ func TestHandleInformationalRefusesAnUnimplementedOperation(t *testing.T) {
 				t.Fatalf("a refusal wrote to stdout: %q", stdout.String())
 			}
 		})
+	}
+}
+
+// TestHandleInformationalPrintsTheExecPage checks that `help command.exec` prints
+// the exec page with status 0.
+//
+// The operation is enabled in this version, so a refusal here would document the
+// feature as unavailable while the binary accepts it. The assertions name the
+// argv grammar and the exit-status rule, because those are the two properties a
+// caller cannot infer from the other operations' pages.
+func TestHandleInformationalPrintsTheExecPage(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	handled, status := handleInformational("connector-cli", []string{"help", "command.exec"}, &stdout, &stderr)
+	if !handled || status != 0 {
+		t.Fatalf("handled = %v, status = %d, want true and 0", handled, status)
+	}
+	page := stdout.String()
+	for _, want := range []string{"command.exec - run one command line", "--arg PROGRAM", "never a shell string", "still exits 0"} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("the exec page does not contain %q", want)
+		}
+	}
+	if stderr.String() != "" {
+		t.Fatalf("a successful help wrote to stderr: %q", stderr.String())
 	}
 }
 
