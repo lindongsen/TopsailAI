@@ -1059,3 +1059,25 @@ to relax the expectation, which converts a real gap into a permanent blind spot.
 input keeps the assertion strict and makes the scenario discriminating: after the rewrite the
 pristine control reported 7 failures instead of 6, and the extra failure is the CJK scenario
 that had been silently passing.
+
+## A guard that changes a turn-ending decision must be verified against the full BDD suite
+
+Trigger: adding `if not _has_remaining_turn_budget(times, curr_count): raise` to the
+database I/O branch in `workspace/agent/agent_shell_base.py` broke a pre-existing BDD
+scenario, `test_db_io_failure_interactive_survival.py::test_an_interactive_session_keeps_waiting_for_the_next_message`,
+with `sqlalchemy.exc.OperationalError: database or disk is full` escaping the run. I had
+run four BDD feature files and reported "BDD green"; this file was not among them.
+
+Action: when a change alters which failures end a turn, run the whole BDD suite
+(`-m "not slow and not packaged" tests/bdd`) before claiming it is green, and treat any
+scenario whose `When` step passes `times=1` while its `Then` steps assert "the session
+returns to the input prompt" as encoding the old contract. Here the fixture itself was
+wrong: a single-turn run has no next turn, so "keeps waiting" cannot hold. The repair was
+`times=0` in the step, not a weaker guard.
+
+Why this prevents recurrence: the guard is correct and the scenario was asserting a
+contradiction, so the failure looked like a product regression and the tempting fix was to
+soften the guard. Only the scenario's own `times` value revealed that the fixture, not the
+product, carried the defect. A subset run cannot prove a suite-wide claim — the same
+lesson already recorded for shared fixtures — and the turn-ending decision is exactly the
+kind of change whose blast radius spans every scenario that drives `AgentChat._run`.
