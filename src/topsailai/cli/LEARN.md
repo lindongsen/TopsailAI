@@ -1483,3 +1483,71 @@ correct. Before trusting a probe's verdict, read `/proc/<pid>/fd` and confirm th
 exact descriptors the product's evidence chain looks for are present; when a
 probe fails, suspect the probe before the product, and say which of the two the
 evidence supports.
+
+## A guard that prevents a duplicate stdout descriptor is protected only by a behavioural assertion
+
+### Trigger
+
+Reviewing whether `runtime stop -p` could refuse a live agent, a constructed
+process that held both `{session}.{pid}.session.stdout` and
+`{session}.{pid}.task.stdout` produced two candidates and
+`multiple_live_instances`. The first conclusion was that the guard preventing
+this had no test, because a search for `not isinstance(sys.stdout, TeeOutput)`
+found only the production line.
+
+### Root cause
+
+The guard is real and effective: `ctxm_process_task` wraps the task body in
+`TeeOutput(task.stdout)`, which assigns `sys.stdout`, so `agent_shell` sees a
+`TeeOutput` already installed and deliberately skips opening the session stdout.
+The search was wrong, not the code — the protection is asserted behaviourally,
+not by naming the guard.
+
+### Detection gap
+
+Searching for a guard's literal text answers "is this line referenced", not "is
+this behaviour protected". A behavioural test that asserts one file appears
+covers the guard without ever naming it, so a text search reports a false gap.
+The existing coverage was also indirect: `test_nested_initialization_reuses_outer_capture`
+mocks `_get_agent_chat_impl` and installs an arbitrary `TeeOutput`, so it never
+drives the real `ctxm_process_task` nesting that the guard exists for.
+
+### Prevention rule
+
+Before claiming a guard is untested, run the negative control: remove the guard
+and observe whether any test fails. Removing it made three tests red, and the
+descriptor probe reported two open stdout files for one process, so the defect is
+reachable and the guard is the only thing preventing it. Keep the behavioural
+assertion, and add an end-to-end case that drives the real `ctxm_process_task`
+path, because a mocked nesting proves the guard's intent and not its effect.
+
+## A fast mock hides a descriptor defect that a held response exposes
+
+### Trigger
+
+A probe that started a real subagent against a mock LLM server reported one open
+stdout descriptor, and the same probe reported one descriptor again after the tee
+guard was deleted. The conclusion drawn was that the defect was unreachable even
+without the guard.
+
+### Root cause
+
+The mock answered immediately, so `_get_agent_chat_impl` returned before the
+observation point and the startup tee had already closed its file. The probe
+therefore measured a state that no longer existed, and both the guarded and the
+unguarded implementation looked identical.
+
+### Detection gap
+
+The probe asserted a descriptor count without controlling when the count was
+taken. A descriptor is only held while its owner is inside the context that
+opened it, so an observation after the context exits cannot distinguish an
+implementation that opened a second file from one that never did.
+
+### Prevention rule
+
+Hold the mock response so the agent stays inside the call while the descriptor is
+inspected, and take the measurement from inside the running body rather than
+after it returns. Re-run the negative control under that condition: with the
+guard removed, the same probe then reported both `task.stdout` and
+`session.stdout` open at once, which is the evidence the first probe lacked.

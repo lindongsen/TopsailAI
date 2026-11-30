@@ -765,18 +765,22 @@ The document is always JSON, so `--json` is accepted and changes nothing. `info`
 
 Every failure prints one JSON object with `session_id`, `error_code` and `message`, never a text line, so a machine consumer always receives a parseable document. Exit `0` is success, `1` is `session_not_found` or `lookup_failed`, `2` is `usage_error`, and `3` is `target_not_found` or `target_mismatch`. Without `--json` a usage error prints a text line on stderr with empty stdout, which is the same behaviour every other runtime subcommand has.
 
-### Stop one agent
+### Stop agents
 
 ```bash
 topsailai runtime stop -s SESSION -p PID
 topsailai runtime stop -s SESSION -p PID --json
 topsailai runtime stop -s SESSION -p PID --graceful
 topsailai runtime stop -s SESSION -p PID --graceful --json
+topsailai runtime stop -s SESSION --all
+topsailai runtime stop -s SESSION --all --json
+topsailai runtime stop -s SESSION --all --graceful
+topsailai runtime stop -s SESSION --all --graceful --json
 ```
 
-`stop` sends `SIGTERM` to one exact verified agent process. It performs the same termination `topsailai workspace kill` performs, but selects the target with the two selectors the runtime scope already uses instead of a process generation, so a caller who already knows the PID does not have to look up the generation first.
+`stop` sends `SIGTERM` to verified agent processes of one session. It performs the same termination `topsailai workspace kill` performs, but selects the target with the two selectors the runtime scope already uses instead of a process generation, so a caller who already knows the PID does not have to look up the generation first.
 
-Both selectors are mandatory. One session may run several agents, so a session identity alone does not name the process to stop, and a PID alone does not prove which session the caller meant. Omitting either one is `usage_error` with exit `2`.
+Two selection modes exist and they are mutually exclusive. `-p PID` stops exactly one process and requires both selectors, because one session may run several agents, so a session identity alone does not name the process to stop, and a PID alone does not prove which session the caller meant. `--all` stops every verified process of the session and requires only the session identity. Passing `-p` together with `--all` is `usage_error` with exit `2`, because a caller who named one process did not ask for the whole session and silently widening the scope would signal processes that were never named. Omitting both is also `usage_error` with exit `2`.
 
 The evidence chain is shared with `workspace kill`, not reimplemented. Candidate collection, the filename ownership rule, the process start-token probe, the "still holds its own stdout file" probe and the pidfd binding all come from the same module, so the two commands cannot disagree about which process is authorized or how a signal is delivered. A PID is signalled only when all of the following hold:
 
@@ -785,14 +789,19 @@ The evidence chain is shared with `workspace kill`, not reimplemented. Candidate
 - the process still holds the exact stdout file that row names.
 
 Both stdout kinds are accepted, because the row's own filename is the ownership evidence. A session process writes `{session}.{pid}.session.stdout` and a task agent writes `{session}.{pid}[.{task_id}].task.stdout`, so a member agent is reachable through the same selector as its manager. `--is-task` is rejected rather than ignored, because the PID already names one process and the flag would suggest a second selection rule.
+A PID selector is not merely a convenience over a generation. The generation is the process start time in clock ticks, so processes started within the same tick share one generation; a manager and the members it spawns in the same instant therefore collide, and `workspace kill -g` refuses that set as `multiple_live_instances`. A PID names exactly one process, so `stop -p` remains able to terminate a single agent in that case.
 
 A PID that belongs to another session is `target_not_alive`, and a PID that no live instance of the requested session carries is `pid_mismatch`; both exit `3`. The caller's own PID is never a signal-eligible target. A process whose identity cannot be proven is `target_identity_unavailable`, and one that changed between resolution and delivery is `target_changed`; both exit `3`. A platform that cannot signal a verified instance safely is `safe_signal_unsupported` with exit `5`, and an operating-system failure during delivery is `signal_failed` with exit `4`.
 
-`stop` accepts only the two selectors plus `--graceful`. Message, stdin, payload, instruction, line-count, follow, `--is-task` and `--timeout` options are rejected with exit `2`, because a caller who passed one of them expected a different operation.
+`stop` accepts only the selectors, `--all` and `--graceful`. Message, stdin, payload, instruction, line-count, follow, `--is-task` and `--timeout` options are rejected with exit `2`, because a caller who passed one of them expected a different operation. `--is-task` is rejected even with `--all`, because the stdout kind is decided by the authorizing row itself and a global override would point at a different file than the evidence.
 
 Success means the signal was submitted, not that the process exited. The receipt reports `delivery_state: signal_sent` with `response.exit_confirmed: false`, and `response.binding` names the guarantee actually obtained: `pidfd` when the signal was bound to the exact process instance, or `identity_recheck` when the identity was re-verified immediately before `os.kill` and a residual PID-reuse race remains. The receipt also carries `response.signal`, `response.signal_number` and `response.generation`.
 
-`stop` does not stop a whole team. Each agent is one process, so stopping a manager leaves its members running, because a member runs in its own session and is not a child of the manager's process group. Stop each member by its own PID.
+`--all` stops every verified process of the session in one invocation. The candidate set is the same one the single-target path and `workspace kill` use, so a batch can never authorize a process the single-target form would refuse; each target still has to satisfy the filename, liveness and stdout-holding conditions above. Task agents are stopped before session processes, because a task agent holds the session lock and releasing it first lets a following manager pass the graceful gate. A session with no verified process is `target_not_found` with exit `3`.
+
+A batch reports one receipt for the whole invocation. `delivery_state` is `signal_sent` or `pipe_written` when every target succeeded, `partial` when some did, and `not_delivered` when none did. `response` carries `all`, `graceful`, `total`, `stopped`, `failed`, `unverified` and a `targets` array holding each target's own `pid`, `filename`, `generation`, `ok`, `exit_code`, `delivery_state`, `error_code`, `message` and delivery detail. The exit code is the most severe failure among the targets, so a capability gap reported as `5` is never masked by a refusal reported as `3`, and a partial success never exits `0`. `error_code` is the first target's code when every target failed, and `partial_failure` when only some did.
+
+`--all` is not a process-group kill. A member runs in its own session and is not a child of the manager's process group, so the batch works by enumerating verified rows rather than by signalling a group, and a process that left no discoverable stdout file is not a candidate.
 
 #### Graceful stop
 
