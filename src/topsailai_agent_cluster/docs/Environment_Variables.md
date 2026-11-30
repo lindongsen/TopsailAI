@@ -156,6 +156,8 @@ the exported value, and no warning is printed, because the name is not read at a
 | `AGENT_CLUSTER_ENDPOINT_CHANNEL_LISTEN_ADDR` | `--endpoint-channel-listen-addr` | empty | mTLS listen address the Endpoint accepts the Server on in the `server-initiated` and `bidirectional` directions |
 | `AGENT_CLUSTER_ENDPOINT_HEARTBEAT_ACK_TIMEOUT` | `--heartbeat-ack-timeout` | `3s` | Positive duration one heartbeat waits for the Server's acknowledgement; a heartbeat that is not acknowledged within this bound counts as one failure |
 | `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW` | `--unhealthy-window` | `30s` | Positive duration of consecutive unacknowledged heartbeats after which the Endpoint declares the Server unhealthy and closes the connection so the ordered address list is walked again |
+| `AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT` | `--channel-write-timeout` | `10s` | Positive duration one channel write may block before it fails. It must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a longer bound would let the Server expire the peer before the write could fail, so the reconnect path would never run first |
+| `AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD` | `--channel-slow-write-threshold` | `2s` | Duration above which a completed channel write is logged with its measured duration and frame type; `0` disables the report, and a negative value is rejected |
 | `AGENT_CLUSTER_ENDPOINT_ADAPTERS` | none | empty | JSON array of adapter bindings |
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_ALLOWLIST_FILE` | `--command-allowlist-file` | empty | Endpoint-global command allowlist file |
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_DIR` | `--command-dir` | empty | Endpoint-local working directory for a `command.exec` request that carries no session target; empty disables the endpoint-scope form |
@@ -196,6 +198,43 @@ lost acknowledgement does not move a healthy Endpoint off a working Server.
 Both values must be positive. A zero or negative value is rejected at startup rather
 than silently disabling the rule, because a disabled rule is indistinguishable from
 a healthy Server.
+
+### `AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT` and `AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD`
+
+These two values bound and observe one channel write. They exist because a write
+had no bound at all, and that produced a failure which looked like a network fault
+while the Endpoint process was healthy.
+
+The observed case: `ac.gd-dev` left the fleet view as offline at 17:38 and returned
+by itself at 17:46:55, with no operator action. Its process never restarted and its
+pid never changed. The Endpoint was inside a single write call to an unreachable
+path, so no heartbeat was sent, and the Server's liveness window expired the peer.
+The kernel eventually reported `write: no route to host`, the write returned, and
+the existing reconnect path ran within a second. Nothing in the Endpoint log
+explained the sixteen minutes, because writing a log line travels the same blocked
+path.
+
+`AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT` bounds one write. When the bound is
+reached the write fails, and the reconnect path that already exists takes over. The
+bound must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`: a
+bound at or above that window would let the Server decide the Endpoint is silent
+before the write could fail, so the reconnect path would never run first and the
+original defect would remain. A non-positive value is rejected at startup rather
+than treated as "no bound", because "no bound" is exactly the defect.
+
+`AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD` reports a write that
+succeeded but took longer than the threshold. It logs `endpoint channel write was
+slow` with the frame type and the measured duration. The frame type is included
+because a heartbeat and a large inventory report have very different expected
+durations, so the number is only interpretable with the type beside it. A failed
+write is reported by its caller, so this report is about duration alone and never
+duplicates a failure. `0` disables the report; a negative value is rejected,
+because it would report every write as slow and turn the diagnostic into noise on a
+healthy link.
+
+The bound is safe to implement with a child context because the websocket library
+clears its own write deadline when a write completes, so cancelling the child
+context after a successful write cannot close the connection.
 
 ### `AGENT_CLUSTER_ENDPOINT_REPLACE_REQUEST_FILE`
 

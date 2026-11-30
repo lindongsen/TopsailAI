@@ -2439,3 +2439,60 @@ reason is what makes the classification reviewable instead of copied from the ne
 deliberate-break evidence matters here too: removing `--is-task` from one builder, removing `-p` from
 another, removing the `ctl` append, and registering an unclassified operation each failed a different
 assertion, which proves the guard discriminates rather than merely passing.
+
+## A bound must be shorter than the window it protects, or it never fires first
+
+Trigger: the channel write had no bound at all, so a write to an unreachable path blocked until the
+kernel gave up. `ac.gd-dev` spent sixteen minutes inside one write, sent no heartbeat during it, and
+the Server's 30-second liveness window expired the peer. The process was healthy the whole time and
+its log was empty, because writing a log line travels the same blocked path.
+
+Action: when adding a bound whose purpose is to fail before some other timeout decides the outcome,
+state the ordering as a validated constraint rather than a comment. Here the write bound must be
+strictly shorter than the unhealthy window, so `Validate` rejects a value at or above it, and the
+default is chosen to satisfy the same ordering. A bound that is merely positive is not enough: a
+positive bound longer than the window leaves the original defect in place while looking fixed.
+
+Why this prevents recurrence: the two values live in different places, one in the channel client and
+one in the liveness rule, so nothing in either one names the other. A reviewer sees a positive
+duration and a positive window and both look correct. Only the comparison between them decides
+whether the bound can ever run first, and that comparison is invisible unless it is written as a
+check. The same trap applies to any retry budget shorter than a request deadline, any flush interval
+shorter than a batch window, and any lease renewal shorter than the lease itself.
+
+## A write bound is safe only when the library clears its own deadline
+
+Trigger: bounding a channel write with a child context looked like it risked the recorded failure
+where a loop context expiring made the websocket library close the connection. That earlier lesson
+was about a context that reached a write and then expired while the connection was still in use.
+
+Action: before bounding a write with a child context, read the library's write path and confirm it
+clears its own deadline when the write returns. `coder/websocket` `write.go` calls
+`setupWriteTimeout(ctx)` and then `defer c.clearWriteTimeout()`, so the `context.AfterFunc` that
+closes the connection is removed as soon as the write completes. Cancelling the child context after a
+successful write therefore cannot close a healthy connection. Record that reasoning at the call site,
+because the next reader will otherwise re-derive the same doubt.
+
+Why this prevents recurrence: the two situations look identical from the call site, since both pass a
+context into a write. The difference is entirely inside the library, and it is the difference between
+a safe bound and a connection that closes itself. Without reading the write path, the safe change
+looks like the recorded hazard, so it is either not made or made with a hand-rolled deadline that
+duplicates what the library already does.
+
+## A test for a bound must assert when it failed, not only that it failed
+
+Trigger: the write-bound test asserted that a write to a stalled peer returns an error. That
+assertion is satisfied by an unbounded write too, because the kernel eventually gives up. The test
+would have passed for the defect it was written to prevent.
+
+Action: when the property under test is a bound, assert the elapsed time as well as the error, and
+choose an upper limit far below the unbounded behaviour. Here the write is given a 300 ms bound and
+the test fails if it takes more than 5 seconds, which is still far below the kernel's own timeout.
+Prove the assertion has teeth by removing the bound: the test then hangs until the Go test timeout,
+which is the original defect reproduced rather than a mismatch.
+
+Why this prevents recurrence: an error-only assertion answers "did it fail", and the defect is "when
+did it fail". Both the fixed and the broken implementation fail eventually, so the test cannot tell
+them apart, and it certifies the fix without exercising it. The same trap applies to any timeout,
+retry limit, or deadline: the observable that distinguishes the two implementations is the duration,
+not the outcome.

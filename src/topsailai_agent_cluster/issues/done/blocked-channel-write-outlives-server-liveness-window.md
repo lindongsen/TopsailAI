@@ -83,3 +83,41 @@ from the log alone rather than from a send-q inspection.
 Reproduce by making the Server bridge address unreachable while the Endpoint is connected, then
 confirm the Endpoint reconnects within the write deadline instead of waiting for the kernel. Prove the
 bound has teeth by removing it and observing the original multi-minute silence.
+
+## Resolution
+
+Both halves of the suggested direction are implemented.
+
+`EndpointClient.boundedWrite` (`internal/channel/endpoint.go`) wraps every channel
+write in a child context bounded by `WriteTimeout`, and both `SendFrame` and
+`SendHeartbeat` go through it. The bound defaults to 10 seconds, which is strictly
+shorter than the 30-second unhealthy window, so a blocked write fails and the
+existing reconnect path runs before the Server can expire the peer. The child
+context is safe because the websocket library clears its own write deadline when a
+write completes, so cancelling it after a successful write cannot close the
+connection.
+
+`SlowWriteThreshold` and `OnSlowWrite` report a write that succeeded but took
+longer than the threshold. The Endpoint logs `endpoint channel write was slow` with
+the frame type and the measured duration, so the next occurrence is explainable
+from the log alone instead of from a send-queue inspection.
+
+Configuration is `AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT` /
+`--channel-write-timeout` and `AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD` /
+`--channel-slow-write-threshold`. Validation rejects a non-positive write bound and
+a bound at or above the unhealthy window, because either value would leave the
+defect in place.
+
+Verification: `internal/channel/write_timeout_test.go` drives a Server that keeps
+its socket open and stops reading, which is the shape that produces no error
+without a bound. Removing the bound makes the test hang until the Go test timeout,
+which is the original defect reproduced. Disabling the slow-write callback fails
+the report test with `reports = 0, want 1`, and removing the threshold comparison
+fails the silence test with `reports = 1, want 0`. `internal/config/config_test.go`
+pins the defaults, the flag-over-environment precedence, and every rejected value.
+
+Scope: this fixes the Endpoint side only. The Server's own writes
+(`internal/channel/server.go` heartbeat acknowledgement and command dispatch, and
+the `detail.go` / `history.go` / `launch.go` query replies) still have no bound and
+carry the same defect in the opposite direction. That is recorded as a separate
+follow-up rather than silently included here.

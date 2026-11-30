@@ -74,6 +74,22 @@ type EndpointClient struct {
 	// rather than a count so the rule reads as the operator's own statement: a
 	// Server that stops answering for this long is offline.
 	UnhealthyWindow time.Duration
+	// WriteTimeout bounds one channel write. Without it a write to an
+	// unreachable peer blocks until the kernel gives up on the path, which can
+	// take minutes; during that block no heartbeat is sent, so the Server's
+	// liveness window expires the peer while the Endpoint is still inside a
+	// single write call. A bounded write fails instead, and the existing
+	// reconnect path then runs.
+	WriteTimeout time.Duration
+	// SlowWriteThreshold is the duration above which a completed write is
+	// reported through OnSlowWrite. It exists because a write that eventually
+	// succeeds leaves no trace: the operator sees a gap in the log and cannot
+	// tell a slow path from a stalled process. Zero disables the report.
+	SlowWriteThreshold time.Duration
+	// OnSlowWrite is called once per write that took at least
+	// SlowWriteThreshold, with the measured duration and the frame type. It is
+	// a report, not a failure: the write already succeeded.
+	OnSlowWrite func(frameType string, elapsed time.Duration)
 	// heartbeatAck receives one value per acknowledged heartbeat. It is buffered
 	// so the channel loop never blocks on it, and it is drained before each send
 	// so a stale acknowledgement cannot satisfy the next wait.
@@ -111,6 +127,21 @@ const defaultHeartbeatAckTimeout = 3 * time.Second
 // than one heartbeat: a Server under load can answer late, and tearing the link
 // down on a single late reply would turn ordinary load into a re-home.
 const defaultUnhealthyWindow = 30 * time.Second
+
+// defaultWriteTimeout bounds one channel write.
+//
+// It is deliberately shorter than the Server's liveness window, because the
+// point of the bound is to fail the write and let the reconnect path run before
+// the Server decides the Endpoint is silent. A bound longer than the window
+// would leave the original defect in place: the Server would still expire the
+// peer while the Endpoint was inside one write.
+const defaultWriteTimeout = 10 * time.Second
+
+// defaultSlowWriteThreshold is the duration above which a completed write is
+// reported. It is well below the write timeout so a slow-but-successful write is
+// visible before it becomes a failure, and it is well above an ordinary write so
+// a healthy link never produces a report.
+const defaultSlowWriteThreshold = 2 * time.Second
 
 // DialAll tries every configured address in order and returns the first success.
 //
@@ -302,6 +333,40 @@ func (c *EndpointClient) Reconnect(ctx context.Context) error {
 	return c.Dial(ctx, address)
 }
 
+// boundedWrite writes one frame under the configured write bound.
+//
+// The bound is what makes a blocked write fail instead of waiting for the
+// kernel's own timeout. Without it a write to an unreachable peer can block for
+// minutes, and because the heartbeat is written through the same path, the
+// Server's liveness window expires the peer while the Endpoint is still inside a
+// single write call. The Endpoint then looks offline while its process is
+// healthy, and nothing in its log explains the gap.
+//
+// The child context is cancelled after the write returns, which is safe because
+// the websocket library clears its own write deadline when the write completes
+// (`coder/websocket` `write.go`: `setupWriteTimeout(ctx)` followed by
+// `defer c.clearWriteTimeout()`). A cancelled child context therefore cannot
+// close a connection whose write already succeeded.
+func (c *EndpointClient) boundedWrite(ctx context.Context, conn *websocket.Conn, frame Frame) error {
+	timeout := c.WriteTimeout
+	if timeout <= 0 {
+		timeout = defaultWriteTimeout
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	started := time.Now()
+	err := wsjson.Write(writeCtx, conn, frame)
+	elapsed := time.Since(started)
+	// A slow write is reported even when it succeeded, because a successful slow
+	// write is otherwise invisible: the operator sees a gap in the log and cannot
+	// tell a slow path from a stalled process. A failed write is reported by the
+	// caller, so this callback is only about duration.
+	if err == nil && c.SlowWriteThreshold > 0 && elapsed >= c.SlowWriteThreshold && c.OnSlowWrite != nil {
+		c.OnSlowWrite(frame.Type, elapsed)
+	}
+	return err
+}
+
 // SendFrame writes one protocol frame on the active connection.
 func (c *EndpointClient) SendFrame(ctx context.Context, frame Frame) error {
 	c.mu.Lock()
@@ -314,7 +379,7 @@ func (c *EndpointClient) SendFrame(ctx context.Context, frame Frame) error {
 	if frame.ConnectionGeneration == "" {
 		frame.ConnectionGeneration = strconv.FormatInt(generation, 10)
 	}
-	return wsjson.Write(ctx, conn, frame)
+	return c.boundedWrite(ctx, conn, frame)
 }
 
 // SendHeartbeat sends a bounded liveness frame on the active connection.
@@ -325,7 +390,7 @@ func (c *EndpointClient) SendHeartbeat(ctx context.Context) error {
 	if conn == nil {
 		return ErrOffline
 	}
-	return wsjson.Write(ctx, conn, Frame{Type: FrameHeartbeat, ProtocolVersion: ProtocolVersion, ConnectionGeneration: strconv.FormatInt(generation, 10)})
+	return c.boundedWrite(ctx, conn, Frame{Type: FrameHeartbeat, ProtocolVersion: ProtocolVersion, ConnectionGeneration: strconv.FormatInt(generation, 10)})
 }
 
 // Read reads one server frame and rejects a generation change.

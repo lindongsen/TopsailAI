@@ -122,6 +122,19 @@ type Config struct {
 	// connection. Closing makes the read fail, which lets the existing reconnect
 	// path walk the configured address list from the first entry.
 	UnhealthyWindow time.Duration
+	// ChannelWriteTimeout bounds one Endpoint channel write. It exists because a
+	// write to an unreachable peer otherwise blocks until the kernel gives up on
+	// the path, which can take minutes; during that block no heartbeat is sent,
+	// so the Server's liveness window expires the peer while the Endpoint is
+	// still inside one write call. The bound must stay below UnhealthyWindow,
+	// because a longer bound would let the Server expire the peer before the
+	// write fails.
+	ChannelWriteTimeout time.Duration
+	// ChannelSlowWriteThreshold is the duration above which a completed channel
+	// write is logged with its measured duration. It makes a slow-but-successful
+	// write visible, so the next occurrence is explainable from the log alone
+	// instead of from a send-queue inspection. Zero disables the report.
+	ChannelSlowWriteThreshold time.Duration
 	// TLSSharedCertificate means every Endpoint presents the same Server
 	// certificate, so the certificate no longer proves which Endpoint is
 	// connecting. It is opt-in because that binding is a real security property.
@@ -192,7 +205,7 @@ func Defaults(role string) Config {
 	// authentication mode is HMAC, which cannot use a bare secret. A default
 	// token without a key_id would make the default mode unusable, so a Server
 	// started with no configuration would exit at startup instead of serving.
-	return Config{Role: role, LogOutput: "stderr", LogMaxSize: 100, LogBackups: 10, LogMaxAge: 30, APIListenAddress: ":8080", ChannelListenAddress: ":8443", DatabasePath: databasePath, AuthToken: "development.key", EndpointExpiry: 24 * time.Hour, CommandRetention: 720 * time.Hour, EndpointDegradedRetention: 720 * time.Hour, FollowTimeout: followTimeout, WriteLivenessBudget: 2 * time.Minute, WriteLivenessInterval: 5 * time.Second, InstanceID: "default", ChannelDirection: DirectionEndpointInitiated, ServerName: "agent-cluster-server", HeartbeatAckTimeout: 3 * time.Second, UnhealthyWindow: 30 * time.Second, AuthMode: string(security.DefaultAuthMode), SignatureWindow: security.DefaultSignatureWindow}
+	return Config{Role: role, LogOutput: "stderr", LogMaxSize: 100, LogBackups: 10, LogMaxAge: 30, APIListenAddress: ":8080", ChannelListenAddress: ":8443", DatabasePath: databasePath, AuthToken: "development.key", EndpointExpiry: 24 * time.Hour, CommandRetention: 720 * time.Hour, EndpointDegradedRetention: 720 * time.Hour, FollowTimeout: followTimeout, WriteLivenessBudget: 2 * time.Minute, WriteLivenessInterval: 5 * time.Second, InstanceID: "default", ChannelDirection: DirectionEndpointInitiated, ServerName: "agent-cluster-server", HeartbeatAckTimeout: 3 * time.Second, UnhealthyWindow: 30 * time.Second, ChannelWriteTimeout: 10 * time.Second, ChannelSlowWriteThreshold: 2 * time.Second, AuthMode: string(security.DefaultAuthMode), SignatureWindow: security.DefaultSignatureWindow}
 }
 
 // Load parses command-line flags and applies environment configuration.
@@ -324,6 +337,20 @@ func Load(args []string, role string) (Config, error) {
 				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW: %w", err)
 			}
 			cfg.UnhealthyWindow = parsed
+		}
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT: %w", err)
+			}
+			cfg.ChannelWriteTimeout = parsed
+		}
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD: %w", err)
+			}
+			cfg.ChannelSlowWriteThreshold = parsed
 		}
 		// The Endpoint verifies the endpoint-token, so it owns its own mode and
 		// window. The two roles are separate processes, so one field pair serves
@@ -482,6 +509,8 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 		flags.StringVar(&cfg.EndpointChannelListen, "endpoint-channel-listen-addr", cfg.EndpointChannelListen, "Endpoint mTLS channel listen address for server-initiated connections")
 		flags.DurationVar(&cfg.HeartbeatAckTimeout, "heartbeat-ack-timeout", cfg.HeartbeatAckTimeout, "how long one Endpoint heartbeat waits for the Server acknowledgement")
 		flags.DurationVar(&cfg.UnhealthyWindow, "unhealthy-window", cfg.UnhealthyWindow, "how long consecutive unacknowledged heartbeats accumulate before the Server is declared unhealthy")
+		flags.DurationVar(&cfg.ChannelWriteTimeout, "channel-write-timeout", cfg.ChannelWriteTimeout, "how long one Endpoint channel write may block before it fails and the reconnect path runs")
+		flags.DurationVar(&cfg.ChannelSlowWriteThreshold, "channel-slow-write-threshold", cfg.ChannelSlowWriteThreshold, "duration above which a completed channel write is logged with its measured duration; zero disables the report")
 		flags.StringVar(&cfg.EndpointID, "endpoint-id", cfg.EndpointID, "Endpoint identity")
 		flags.StringVar(&cfg.InstanceID, "instance-id", cfg.InstanceID, "Endpoint instance identity")
 		flags.IntVar(&cfg.DetailMaxBytes, "detail-max-bytes", cfg.DetailMaxBytes, "maximum accepted size of one provider detail document in bytes; zero uses the protocol default")
@@ -667,6 +696,25 @@ func (c Config) Validate() error {
 	}
 	if c.UnhealthyWindow <= 0 {
 		return fmt.Errorf("unhealthy window must be positive")
+	}
+	// A non-positive channel write bound would restore the original defect: a
+	// blocked write would wait for the kernel's own timeout, so no heartbeat
+	// would be sent and the Server would expire the peer while the Endpoint was
+	// still inside one write call. A bound at or above the unhealthy window is
+	// equally wrong, because the Server would decide the Endpoint is silent
+	// before the write could fail, so the reconnect path would never run first.
+	if c.ChannelWriteTimeout <= 0 {
+		return fmt.Errorf("channel write timeout must be positive")
+	}
+	if c.ChannelWriteTimeout >= c.UnhealthyWindow {
+		return fmt.Errorf("channel write timeout must be shorter than the unhealthy window, so a blocked write fails before the Server expires the peer")
+	}
+	// A negative slow-write threshold is a configuration mistake, not a request
+	// to disable the report: zero is the documented way to disable it. Accepting
+	// a negative value would report every write as slow, which turns a diagnostic
+	// into noise on a healthy link.
+	if c.ChannelSlowWriteThreshold < 0 {
+		return fmt.Errorf("channel slow write threshold must not be negative")
 	}
 	// A negative write-liveness budget is a configuration mistake, not a request to
 	// disable the watchdog: zero is the documented way to disable it. Accepting a

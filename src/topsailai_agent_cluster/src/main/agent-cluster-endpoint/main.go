@@ -127,7 +127,14 @@ func main() {
 	if hostnameErr != nil {
 		logger.Warn("resolve endpoint hostname", "error", hostnameErr)
 	}
-	client := &channel.EndpointClient{EndpointID: cfg.EndpointID, InstanceID: cfg.InstanceID, Hostname: hostname, TLSConfig: clientTLS, Address: cfg.ChannelAddress, Addresses: dialAddresses, Bidirectional: bidirectional, HeartbeatAckTimeout: cfg.HeartbeatAckTimeout, UnhealthyWindow: cfg.UnhealthyWindow, OnAttemptFailure: func(address string, attemptErr error) {
+	client := &channel.EndpointClient{EndpointID: cfg.EndpointID, InstanceID: cfg.InstanceID, Hostname: hostname, TLSConfig: clientTLS, Address: cfg.ChannelAddress, Addresses: dialAddresses, Bidirectional: bidirectional, HeartbeatAckTimeout: cfg.HeartbeatAckTimeout, UnhealthyWindow: cfg.UnhealthyWindow, WriteTimeout: cfg.ChannelWriteTimeout, SlowWriteThreshold: cfg.ChannelSlowWriteThreshold, OnSlowWrite: func(frameType string, elapsed time.Duration) {
+		// A slow write that eventually succeeded is logged because it is otherwise
+		// invisible: the operator sees a gap in the log and cannot tell a slow path
+		// from a stalled process. The frame type is included because a heartbeat
+		// and a large inventory report have very different expected durations, so
+		// the type is what makes the number interpretable.
+		logger.Warn("endpoint channel write was slow", "frame_type", frameType, "elapsed", elapsed.String(), "threshold", cfg.ChannelSlowWriteThreshold.String())
+	}, OnAttemptFailure: func(address string, attemptErr error) {
 		// A failed attempt is logged even when a later address succeeds, because a
 		// silent walk leaves the operator unable to tell "the first Server is down"
 		// from "the first Server was never configured". The walk continues, so this

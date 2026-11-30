@@ -347,3 +347,76 @@ func TestValidateRejectsInvalidDetailBound(t *testing.T) {
 		t.Fatalf("Validate rejected the ceiling itself: %v", err)
 	}
 }
+
+func TestEndpointChannelWriteBoundConfiguration(t *testing.T) {
+	// The write bound exists so a blocked write fails before the Server's
+	// liveness window expires the peer. The defaults therefore have to satisfy
+	// that ordering, not merely be positive: a default at or above the unhealthy
+	// window would restore the original defect on every deployment that never
+	// configures the value.
+	defaults := Defaults("agent-cluster-endpoint")
+	if defaults.ChannelWriteTimeout != 10*time.Second {
+		t.Fatalf("default channel write timeout = %s, want 10s", defaults.ChannelWriteTimeout)
+	}
+	if defaults.ChannelSlowWriteThreshold != 2*time.Second {
+		t.Fatalf("default channel slow write threshold = %s, want 2s", defaults.ChannelSlowWriteThreshold)
+	}
+	if defaults.ChannelWriteTimeout >= defaults.UnhealthyWindow {
+		t.Fatalf("default write timeout %s is not shorter than the unhealthy window %s", defaults.ChannelWriteTimeout, defaults.UnhealthyWindow)
+	}
+	t.Setenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT", "8s")
+	t.Setenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD", "1500ms")
+	cfg, err := Load([]string{"--channel-write-timeout", "5s", "--channel-slow-write-threshold", "500ms"}, "agent-cluster-endpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The flag must win over the environment, because the flag is the more
+	// specific declaration and that precedence is shared with every setting.
+	if cfg.ChannelWriteTimeout != 5*time.Second {
+		t.Fatalf("flag did not override the channel write timeout: %s", cfg.ChannelWriteTimeout)
+	}
+	if cfg.ChannelSlowWriteThreshold != 500*time.Millisecond {
+		t.Fatalf("flag did not override the channel slow write threshold: %s", cfg.ChannelSlowWriteThreshold)
+	}
+}
+
+func TestEndpointChannelWriteBoundRejectsUnsafeValues(t *testing.T) {
+	// Each case is a value that would leave the defect in place or make the
+	// diagnostic useless, so each must be refused at startup rather than
+	// silently accepted.
+	base := Defaults("agent-cluster-endpoint")
+	zero := base
+	zero.ChannelWriteTimeout = 0
+	if err := zero.Validate(); err == nil {
+		t.Fatal("Validate accepted a zero channel write timeout, which restores the unbounded write")
+	}
+	negative := base
+	negative.ChannelWriteTimeout = -time.Second
+	if err := negative.Validate(); err == nil {
+		t.Fatal("Validate accepted a negative channel write timeout")
+	}
+	// Equal to the unhealthy window is refused as well as greater, because the
+	// Server would decide the Endpoint is silent at the same moment the write
+	// fails, so the reconnect path would not run first.
+	equal := base
+	equal.ChannelWriteTimeout = equal.UnhealthyWindow
+	if err := equal.Validate(); err == nil {
+		t.Fatal("Validate accepted a write timeout equal to the unhealthy window")
+	}
+	above := base
+	above.ChannelWriteTimeout = above.UnhealthyWindow + time.Second
+	if err := above.Validate(); err == nil {
+		t.Fatal("Validate accepted a write timeout above the unhealthy window")
+	}
+	negativeThreshold := base
+	negativeThreshold.ChannelSlowWriteThreshold = -time.Millisecond
+	if err := negativeThreshold.Validate(); err == nil {
+		t.Fatal("Validate accepted a negative slow write threshold, which would report every write as slow")
+	}
+	// Zero is the documented way to disable the report, so it must be accepted.
+	disabled := base
+	disabled.ChannelSlowWriteThreshold = 0
+	if err := disabled.Validate(); err != nil {
+		t.Fatalf("Validate rejected a zero slow write threshold, which is the documented way to disable the report: %v", err)
+	}
+}
