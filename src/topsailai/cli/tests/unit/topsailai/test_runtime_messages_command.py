@@ -82,7 +82,21 @@ class TestRuntimeMessagesDispatch(RuntimeStateMixin):
                 "/messages", "/task", [], "s1", "/task/s1.1.session.stdout",
                 default_pid=1, default_session_pid=1,
             )
-        handler.assert_called_once_with("/messages", "/task", "s1", 1)
+        handler.assert_called_once_with(
+            "/messages", "/task", "s1", 1, is_task=False
+        )
+
+    def test_dispatch_marks_a_task_log_as_task(self):
+        """A task stdout log is dispatched with the task kind."""
+        with patch("cli_topsailai.streaming._handle_stream_messages") as handler:
+            _handle_stream_command(
+                "/messages", "/task", [], "s1",
+                "/task/s1.1.topsailai.9.1.task.stdout",
+                default_pid=1, default_session_pid=1,
+            )
+        handler.assert_called_once_with(
+            "/messages", "/task", "s1", 1, is_task=True
+        )
 
     def test_dispatch_does_not_fall_through_to_yaml_commands(self):
         """The built-in handler wins over any YAML command matching."""

@@ -207,25 +207,25 @@ def _file_session_id(session_id: Optional[str]) -> str:
 
 
 def _row_session_pid(row: Dict[str, Any]) -> int:
-    """Return the session-process PID that owns the row's control socket.
+    """Return the PID that owns the row's control socket.
 
-    A task row is owned by its parent session process, so its own PID is never
-    used. An ambiguous parent fails closed instead of guessing.
+    Every agent process starts its own control server keyed by its own PID, so
+    a task row's own PID owns ``{session}.{task_pid}.session.sock`` exactly as a
+    session row owns its own. The row's own PID is therefore the only owner: a
+    row describes the process that wrote its log file, and substituting the
+    parent would answer with another agent's history under this row's identity.
+
+    The parent session PID is a fallback only when the row's own PID is
+    unusable, which keeps a legacy row without a parsed PID resolvable instead
+    of failing closed on a value the row never carried.
     """
-    if row.get("is_task"):
-        pid = row.get("session_pid")
-        if type(pid) is not int or pid <= 0:
-            raise ControlHistoryError(
-                "unsupported_row",
-                "task row has no unambiguous parent session PID",
-            )
-        return pid
-    pid = row.get("session_pid")
-    if type(pid) is not int or pid <= 0:
-        pid = row.get("pid")
-    if type(pid) is not int or pid <= 0:
-        raise ControlHistoryError("unsupported_row", "row has no usable session PID")
-    return pid
+    own_pid = row.get("pid")
+    if type(own_pid) is int and own_pid > 0:
+        return own_pid
+    parent_pid = row.get("session_pid")
+    if type(parent_pid) is int and parent_pid > 0:
+        return parent_pid
+    raise ControlHistoryError("unsupported_row", "row has no usable session PID")
 
 
 def _is_socket(path: str) -> bool:

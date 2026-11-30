@@ -1320,3 +1320,94 @@ silently change what the command prints, and the library keeps the behavior its
 other callers rely on. Also check the empty-value case explicitly: `setdefault`
 treats a present empty string as configured, which is the behavior the core
 reader already assumes.
+
+## A second stdout kind is a second ownership convention, not a missing file
+
+### Trigger
+
+A team manager and each member agent it creates share one session ID but write
+different files: the manager writes `{session}.{pid}.session.stdout`, while a
+member runs with session tee disabled and writes only
+`{session}.{pid}[.{task_id}].task.stdout`. Four CLI paths hardcoded the session
+suffix, so a live member was invisible to all of them: `runtime_target._session_record`
+rejected the name outright, `runtime_operations._validate` refused `is_task` for
+every delivery action, `core._workspace_json_item` computed `process_generation`
+only for `not is_task`, and `workspace_kill_cli._resolve_target` skipped
+`is_task` rows and compared a hand-written `{sid}.{pid}.session.stdout` name.
+The member was alive, held its own socket and pipe, and answered on its control
+channel, yet no CLI command could address it.
+
+### Action taken
+
+Treated the two suffixes as one ownership convention with two kinds instead of
+two unrelated formats. `runtime_target` gained `_STDOUT_SUFFIXES` and an explicit
+`is_task` selector that defaults to `False`, so existing callers keep resolving
+session stdout only and the kinds never mix in one resolution; the kind is
+carried on `RuntimeTarget` because the endpoint names are identical for both, so
+revalidation must know which suffix to look for again. `runtime_operations`
+validates `is_task` by type rather than forbidding it, and forwards it to
+resolution. `core` and `workspace_kill_cli` both replaced their hand-written
+filename comparison with the existing `_row_owns_filename` helper, so the
+convention has one definition. Because a manager and its members are live under
+one session ID at the same time, `_resolve_target` now collects every candidate
+and selects by `generation`, which is the process start token and therefore
+cannot collide between two live processes; a request matching no live instance
+reports `generation_mismatch` instead of silently picking a sibling.
+
+Verified with 4830 passing unit tests, a negative control that restored the old
+delivery contract and turned exactly the four new tests red, and three live
+end-to-end probes: a real process holding `.task.stdout` resolved with
+`is_task=True` and was correctly rejected with `is_task=False`; a manager row and
+a member row sharing one session ID were each selected by their own generation
+while a stale generation was rejected; and both rows published a non-null
+`process_generation`.
+
+### Why this prevents recurrence
+
+A filename convention is a contract with several producers, and a scan that
+enumerates one suffix silently defines "a process that exists" as "a process that
+wrote that suffix". The missing file then looks exactly like a missing process,
+and the failure is invisible because the common case has one producer. When a
+second producer is legitimate, model it as a second kind of the same convention
+with an explicit selector, never as an exception bolted onto one call site, and
+route every ownership decision through one helper so a new kind is added once.
+Also check what a shared identity makes ambiguous: once two live processes share
+a session ID, any selection rule that is not an immutable per-process token
+becomes a guess, so the selector must be the generation rather than the newest
+row or the parent PID.
+
+## A docstring that explains why a capability is unavailable is the defect
+
+### Trigger
+
+The non-interactive CLI was fixed to address a task agent by its own PID, but
+the interactive runtime scope still printed the manager's data under a member's
+row. `/meta` and `/messages` passed `default_session_pid`, and
+`retrieve._row_session_pid` returned the parent for every task row, justified by
+a docstring that said "a task row is owned by its parent session process, so its
+own PID is never used". That claim is false: every agent process starts its own
+control server keyed by its own PID, so a task row owns
+`{session}.{task_pid}.session.sock` exactly as a session row owns its own.
+
+### Action taken
+
+Replaced the parent-first rule with own-PID-first and parent-as-fallback in
+`_row_session_pid`, added `_watched_owner_pid` so `/meta` and `/messages` resolve
+the watched file's own PID, added `is_task_stdout_path` so the suffix convention
+has one definition, and passed the real kind into the `/messages` row instead of
+a hardcoded `False`. Verified with 4835 passing unit tests, two negative controls
+that each turned the new tests red (parent-first restored: 12 failures; suffix
+test always false: 1 failure), and a live probe where a task log printed the
+worker's metadata while a session log printed the manager's.
+
+### Why this prevents recurrence
+
+A docstring that explains why something cannot work is a claim, not evidence, and
+it is the most dangerous kind of comment because it discourages the very check
+that would disprove it. One grep for the control-server start call showed every
+agent process owns a channel keyed by its own PID. When a fix is applied to one
+surface, sweep the sibling surfaces in the same change: the non-interactive path
+and the interactive path resolve the same identity, so fixing one and leaving the
+other means the bug survives in the place a human is most likely to use. Also
+prefer a shared helper over a per-call-site suffix test, because two spellings of
+one convention drift exactly when a new kind is added.
