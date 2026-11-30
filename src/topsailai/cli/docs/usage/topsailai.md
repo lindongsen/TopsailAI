@@ -671,7 +671,7 @@ topsailai runtime -s SESSION -i '/send' --stdin < message.txt
 topsailai runtime send -s SESSION --message='--literal text'
 ```
 
-`send` writes session input to its FIFO. `btw` queues an agent2llm injection through the existing writer. `control ACTION` sends a JSON-object payload, default `{}`, and requires a valid successful acknowledgement. Available control actions come from the existing dynamic registry, including plugins; this document intentionally does not duplicate its complete action list. ACTION is positional, not `-c`. `-a/--args` must be a JSON object, not an array or scalar. `get_session_messages` fills a missing `session_id` key from the selected target, without replacing an explicitly supplied value. `call_instruction` requires a nonempty `instruction` field; there is no interactive wizard.
+`send` writes session input to its FIFO. `btw` queues an agent2llm injection through the existing writer. `control ACTION` sends a JSON-object payload, default `{}`, and requires a valid successful acknowledgement. Available control actions come from the existing dynamic registry, including plugins; this document intentionally does not duplicate its complete action list. ACTION is positional, not `-c`. `-a/--args` must be a JSON object, not an array or scalar. `get_session_messages` fills a missing `session_id` key from the selected target, without replacing an explicitly supplied value. `call_instruction` requires a nonempty `instruction` field; there is no interactive wizard. `logs` prints recent records. `info` publishes one workspace item. `stop` sends `SIGTERM` to one verified agent process.
 
 ### Selectors and options
 
@@ -686,11 +686,11 @@ topsailai runtime send -s SESSION --message='--literal text'
 | `--stdin` | Explicit bounded non-TTY UTF-8 body source for send/btw only. |
 | `-a`, `--args` | Control JSON object; default `{}`. |
 | `-f`, `--follow` | Keep printing appended log records until interrupted; `logs` only. |
-| `--is-task` | Select the task stdout kind instead of the session stdout kind; applies to `logs`, `send`, `btw` and `control`. |
+| `--is-task` | Select the task stdout kind instead of the session stdout kind; applies to `logs`, `send`, `btw` and `control`. Rejected by `info` and `stop`, which select one process by PID. |
 
 At least session or PID is required. Providing both means strict intersection: neither may be relaxed. Discovery considers session stdout records under `{TOPSAILAI_HOME}/workspace/task/` by default, and task stdout records when `--is-task` is given; the two kinds are never mixed, so a task agent is never resolved through its parent session identity. For send/btw/control, no match, stale target, mismatch or multiple live candidates fails; the CLI never chooses the newest, falls back to another target, filters ambiguity by endpoint availability, or broadcasts.
 
-Common options may appear before or after the structured action. Identical repeated value options are permitted; conflicting repeated values are rejected. Unknown options, leftover arguments and option abbreviations are rejected. Runtime `-m raw` and `-m tmux` are literal messages. Use `--message=VALUE` (or `-m=VALUE`) when a body starts with `--`. Help is offline: `runtime --help`, `runtime send --help`, `runtime btw --help`, `runtime control --help`, `runtime logs --help`, and `runtime info --help` do not resolve a target, read stdin, or load control handlers/injection writers.
+Common options may appear before or after the structured action. Identical repeated value options are permitted; conflicting repeated values are rejected. Unknown options, leftover arguments and option abbreviations are rejected. Runtime `-m raw` and `-m tmux` are literal messages. Use `--message=VALUE` (or `-m=VALUE`) when a body starts with `--`. Help is offline: `runtime --help`, `runtime send --help`, `runtime btw --help`, `runtime control --help`, `runtime logs --help`, `runtime info --help`, and `runtime stop --help` do not resolve a target, read stdin, or load control handlers/injection writers.
 
 ### Recent session and task logs
 
@@ -764,6 +764,34 @@ A temporary session has no stored session record, so its files use the reserved 
 The document is always JSON, so `--json` is accepted and changes nothing. `info` accepts only the two selectors and `--timeout`. Message, stdin, payload, instruction, line-count, follow and `--is-task` options are rejected with exit `2`, following the same "log options apply only to logs" pattern. `--timeout` is forwarded to the collector; omitting it keeps the collector's own budget, which is the same transport cost the list pays per row. Only one row is collected, so the command costs one transport call instead of a directory-wide fan-out.
 
 Every failure prints one JSON object with `session_id`, `error_code` and `message`, never a text line, so a machine consumer always receives a parseable document. Exit `0` is success, `1` is `session_not_found` or `lookup_failed`, `2` is `usage_error`, and `3` is `target_not_found` or `target_mismatch`. Without `--json` a usage error prints a text line on stderr with empty stdout, which is the same behaviour every other runtime subcommand has.
+
+### Stop one agent
+
+```bash
+topsailai runtime stop -s SESSION -p PID
+topsailai runtime stop -s SESSION -p PID --json
+```
+
+`stop` sends `SIGTERM` to one exact verified agent process. It performs the same termination `topsailai workspace kill` performs, but selects the target with the two selectors the runtime scope already uses instead of a process generation, so a caller who already knows the PID does not have to look up the generation first.
+
+Both selectors are mandatory. One session may run several agents, so a session identity alone does not name the process to stop, and a PID alone does not prove which session the caller meant. Omitting either one is `usage_error` with exit `2`.
+
+The evidence chain is shared with `workspace kill`, not reimplemented. Candidate collection, the filename ownership rule, the process start-token probe, the "still holds its own stdout file" probe and the pidfd binding all come from the same module, so the two commands cannot disagree about which process is authorized or how a signal is delivered. A PID is signalled only when all of the following hold:
+
+- a discovered row of the requested session carries that PID in its own filename;
+- the process is alive and its start token can be read;
+- the process still holds the exact stdout file that row names.
+
+Both stdout kinds are accepted, because the row's own filename is the ownership evidence. A session process writes `{session}.{pid}.session.stdout` and a task agent writes `{session}.{pid}[.{task_id}].task.stdout`, so a member agent is reachable through the same selector as its manager. `--is-task` is rejected rather than ignored, because the PID already names one process and the flag would suggest a second selection rule.
+
+A PID that belongs to another session is `target_not_alive`, and a PID that no live instance of the requested session carries is `pid_mismatch`; both exit `3`. The caller's own PID is never a signal-eligible target. A process whose identity cannot be proven is `target_identity_unavailable`, and one that changed between resolution and delivery is `target_changed`; both exit `3`. A platform that cannot signal a verified instance safely is `safe_signal_unsupported` with exit `5`, and an operating-system failure during delivery is `signal_failed` with exit `4`.
+
+`stop` accepts only the two selectors. Message, stdin, payload, instruction, line-count, follow, `--is-task` and `--timeout` options are rejected with exit `2`, because a caller who passed one of them expected a different operation.
+
+Success means the signal was submitted, not that the process exited. The receipt reports `delivery_state: signal_sent` with `response.exit_confirmed: false`, and `response.binding` names the guarantee actually obtained: `pidfd` when the signal was bound to the exact process instance, or `identity_recheck` when the identity was re-verified immediately before `os.kill` and a residual PID-reuse race remains. The receipt also carries `response.signal`, `response.signal_number` and `response.generation`.
+
+`stop` does not stop a whole team. Each agent is one process, so stopping a manager leaves its members running, because a member runs in its own session and is not a child of the manager's process group. Stop each member by its own PID.
+
 
 ### Literal input and bounds
 
