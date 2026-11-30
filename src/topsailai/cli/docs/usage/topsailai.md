@@ -1132,9 +1132,7 @@ session-selector behavior. `/control.hard_interrupt` remains the separate legacy
 interrupt and is not an alias for this FBT operation.
 
 The former `/control.fbt.hard_interrupt` shortcut was removed; use
-`/control.hard_interrupt` for an interrupt, or the generic `/control llm_control`
-JSON form with `{"operation":"hard_interrupt"}` when a stable-ID retransmission
-or an explicit target is required.
+`/control.hard_interrupt` for an interrupt.
 
 Extra arguments are not accepted. For stable-ID retransmission or explicit
 targets, use the generic `/control llm_control` JSON form instead.
