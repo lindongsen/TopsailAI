@@ -114,7 +114,7 @@ func mutationArgs(invocation mutationInvocation) ([]string, error) {
 	case operationAgentModelSelect:
 		return modelSelectArgs(invocation.Resolved.SessionID, invocation.Resolved.PID, invocation.Resolved.IsTask, invocation.Payload)
 	case operationExecutionInterrupt:
-		return interruptArgs(invocation.Resolved.SessionID, invocation.Payload)
+		return interruptArgs(invocation.Resolved, invocation.Payload)
 	default:
 		return nil, fmt.Errorf("%w: provider operation %q is not implemented", errUnsupported, invocation.Operation)
 	}
@@ -231,10 +231,16 @@ type interruptPayload struct {
 // would make a contract-legal request unreachable, and the operator would read a
 // rejected command instead of a delivered one.
 //
-// sessionID is the provider session identifier, not the opaque mapping key: the
-// provider CLI addresses a session by its own identifier, and the mapping key is a
-// Cluster-side spelling that never leaves the Endpoint.
-func interruptArgs(sessionID string, payload json.RawMessage) ([]string, error) {
+// target is the exact workspace row the Cluster authority check accepted, not the
+// opaque mapping key: the provider CLI addresses a row by its own session
+// identifier and PID, and the mapping key is a Cluster-side spelling that never
+// leaves the Endpoint. The PID and the stdout kind travel with the session
+// identifier for the same reason every other runtime surface carries them: one
+// session can run a manager and several member agents at once, and the provider
+// resolves the target by scanning the stdout kind it was told to expect. A
+// session-only selector therefore always reaches the manager, so an interrupt
+// aimed at a member agent would signal the manager instead of failing visibly.
+func interruptArgs(target providerSessionTarget, payload json.RawMessage) ([]string, error) {
 	var value interruptPayload
 	if err := decodeStrict(payload, &value); err != nil {
 		return nil, fmt.Errorf("%w: decode execution.interrupt payload: %v", errInvalidRequest, err)
@@ -252,17 +258,39 @@ func interruptArgs(sessionID string, payload json.RawMessage) ([]string, error) 
 			}
 			document = encoded
 		}
-		return []string{"runtime", "control", interruptActionSoft, "-s", sessionID, "-a", string(document), "--json"}, nil
+		return runtimeControlArgs(interruptActionSoft, target, string(document))
 	case interruptActionHard:
 		// A hard interrupt carries no text, so a message is dropped instead of
 		// refused. The Cluster contract permits a message on either action, and
 		// refusing one here would make a contract-legal request unreachable while
 		// reporting it as an invalid payload. The drop is reported as a warning so
 		// the operator learns the text was not delivered.
-		return []string{"runtime", "control", interruptActionHard, "-s", sessionID, "-a", "{}", "--json"}, nil
+		return runtimeControlArgs(interruptActionHard, target, "{}")
 	default:
 		return nil, fmt.Errorf("%w: interrupt action %q is not supported", errInvalidRequest, value.Action)
 	}
+}
+
+// runtimeControlArgs builds the shared selector prefix for one runtime control
+// action.
+//
+// It mirrors runtimeDeliveryArgs, which already carries the same two selectors for
+// `runtime send` and `runtime btw`, so one spelling of "address this exact agent"
+// serves every runtime surface. The prefix is built here rather than at each call
+// site so the two interrupt actions cannot drift in flag order or in the selector.
+//
+// A non-positive PID is refused rather than omitted. An interrupt addresses a live
+// process, so a target with no PID cannot prove which process it reaches, and the
+// session-only form would silently address the manager row.
+func runtimeControlArgs(action string, target providerSessionTarget, document string) ([]string, error) {
+	if target.PID <= 0 {
+		return nil, fmt.Errorf("%w: %s requires an exact PID", errInvalidRequest, action)
+	}
+	args := []string{"runtime", "control", action, "-s", target.SessionID, "-p", fmt.Sprint(target.PID)}
+	if target.IsTask {
+		args = append(args, "--is-task")
+	}
+	return append(args, "-a", document, "--json"), nil
 }
 
 // hardInterruptDropsMessage reports whether this payload carries text a hard

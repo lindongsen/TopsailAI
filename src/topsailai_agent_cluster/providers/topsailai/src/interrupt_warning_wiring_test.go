@@ -23,8 +23,8 @@ const interruptRowDocument = `{"items":[` +
 // every test would still pass.
 func TestExecuteAttachesTheHardInterruptWarning(t *testing.T) {
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
-		strings.Join([]string{"workspace", "list", "--json", "--local"}, "\x00"):                                  answer(interruptRowDocument),
-		strings.Join([]string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-a", "{}", "--json"}, "\x00"): answer(`{"ok":true,"action":"hard_interrupt","delivery_state":"control_acknowledged"}`),
+		strings.Join([]string{"workspace", "list", "--json", "--local"}, "\x00"):                                                   answer(interruptRowDocument),
+		strings.Join([]string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-p", "2557392", "-a", "{}", "--json"}, "\x00"): answer(`{"ok":true,"action":"hard_interrupt","delivery_state":"control_acknowledged"}`),
 	}}
 	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "")
 
@@ -62,8 +62,8 @@ func TestExecuteAttachesTheHardInterruptWarning(t *testing.T) {
 // degraded.
 func TestExecuteAttachesNoWarningForASoftInterrupt(t *testing.T) {
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
-		strings.Join([]string{"workspace", "list", "--json", "--local"}, "\x00"):                                                     answer(interruptRowDocument),
-		strings.Join([]string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-a", `{"message":"wrap up"}`, "--json"}, "\x00"): answer(`{"ok":true,"action":"soft_interrupt","delivery_state":"control_acknowledged"}`),
+		strings.Join([]string{"workspace", "list", "--json", "--local"}, "\x00"):                                                                      answer(interruptRowDocument),
+		strings.Join([]string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-p", "2557392", "-a", `{"message":"wrap up"}`, "--json"}, "\x00"): answer(`{"ok":true,"action":"soft_interrupt","delivery_state":"control_acknowledged"}`),
 	}}
 	provider := newProvider(runner, controlCatalog{}, supportedPlatform, t.TempDir(), "")
 
