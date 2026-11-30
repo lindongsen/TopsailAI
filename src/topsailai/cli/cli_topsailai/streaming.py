@@ -41,6 +41,7 @@ from cli_topsailai.log_files import (
     _parse_stdout_filename,
     _resolve_send_target_from_arg,
     get_file_pid,
+    is_task_stdout_path,
 )
 from cli_topsailai.paths import get_topsailai_home
 from cli_topsailai.process_liveness import is_pid_alive
@@ -287,7 +288,9 @@ def stream_file(
             the session's named pipe.
         runtime_raw: Use the simple curses-free raw streaming mode.
         tail_lines: Number of recent log lines to echo on startup.
-        default_session_pid: Parent session PID used to resolve session metadata.
+        default_session_pid: Parent session PID, used only as a fallback when the
+            watched file carries no PID of its own; the watched file's own PID
+            owns its metadata and history.
     """
     previous_scope = state.current_scope
     previous_session_id = state.current_session_id
@@ -1500,6 +1503,35 @@ def _stream_file_legacy(
     print(f"\n{Colors.CYAN}[INFO] Streaming stopped.{Colors.RESET}")
 
 
+def _watched_owner_pid(
+    default_pid: Optional[int],
+    default_session_pid: Optional[int],
+    default_stdout_path: Optional[str],
+) -> Optional[int]:
+    """Return the PID of the process that wrote the watched log file.
+
+    A task agent runs with session tee disabled, so it writes only
+    ``{session}.{pid}[.{task_id}].task.stdout`` and never a session stdout file.
+    The PID embedded in the watched filename is therefore the task agent itself,
+    and it is the only process that can answer for that row. Substituting the
+    parent session PID would print the manager's metadata or history under the
+    member's row, which is the defect this helper prevents.
+
+    The parent session PID is used only when the watched file carries no PID of
+    its own, which keeps a legacy or generic log resolvable instead of failing
+    closed on a value the file never carried.
+    """
+    if type(default_pid) is int and default_pid > 0:
+        return default_pid
+    if default_stdout_path:
+        parsed = _get_pid_from_stdout_path(default_stdout_path)
+        if type(parsed) is int and parsed > 0:
+            return parsed
+    if type(default_session_pid) is int and default_session_pid > 0:
+        return default_session_pid
+    return None
+
+
 def _handle_stream_command(
     cmd_line: str,
     task_dir: str,
@@ -1560,11 +1592,17 @@ def _handle_stream_command(
         )
         return
     if cmd == "/meta":
-        _handle_stream_meta(task_dir, default_session_id, default_session_pid)
+        _handle_stream_meta(
+            task_dir, default_session_id, _watched_owner_pid(
+                default_pid, default_session_pid, default_stdout_path
+            )
+        )
         return
     if cmd == "/messages":
         _handle_stream_messages(
-            cmd_line, task_dir, default_session_id, default_session_pid
+            cmd_line, task_dir, default_session_id,
+            _watched_owner_pid(default_pid, default_session_pid, default_stdout_path),
+            is_task=is_task_stdout_path(default_stdout_path),
         )
         return
     if cmd == "/help":
@@ -1676,7 +1714,12 @@ def _handle_stream_meta(
     session_id: Optional[str],
     session_pid: Optional[int],
 ) -> None:
-    """Print the metadata file for the watched parent session."""
+    """Print the metadata file for the watched process.
+
+    The watched file's own PID is used, so a task agent prints its own metadata
+    rather than its manager's. The parent session PID is only a fallback for a
+    log that carries no PID of its own.
+    """
     if not session_id or session_pid is None:
         print(f"{Colors.RED}[ERROR] Session metadata is unavailable for this log.{Colors.RESET}")
         return
@@ -1697,15 +1740,16 @@ def _handle_stream_messages(
     task_dir: str,
     session_id: Optional[str],
     session_pid: Optional[int],
+    is_task: bool = False,
 ) -> None:
-    """Print the watched session's history, exactly as workspace scope does.
+    """Print the watched process's history, exactly as workspace scope does.
 
     Runtime scope already knows which session is being watched, so the command
     takes no argument. The retrieval itself is delegated to
     ``retrieve.show_session_history``, the same function the workspace-scope
     ``messages`` alias uses, so both scopes print identical output for the same
-    session. A temporary session is resolved through its exact session PID when
-    one is known, which keeps the control-channel lookup unambiguous.
+    session. The row carries the watched file's own PID and its real kind, so a
+    task agent resolves its own control channel instead of its manager's.
     """
     from cli_topsailai.retrieve import show_session_history
 
@@ -1729,7 +1773,7 @@ def _handle_stream_messages(
     if session_pid is not None:
         row = {
             "session_id": session_id,
-            "is_task": False,
+            "is_task": is_task,
             "pid": session_pid,
             "session_pid": session_pid,
         }

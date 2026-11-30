@@ -405,11 +405,15 @@ class TestStreamFileLegacy(unittest.TestCase):
 class TestHandleStreamMeta(unittest.TestCase):
     """Tests for runtime session metadata display."""
 
-    def test_prints_parent_session_meta_for_task_log(self):
+    def test_prints_own_meta_for_task_log(self):
+        """A task log prints the metadata of the process that wrote it."""
         with tempfile.TemporaryDirectory() as task_dir:
-            meta_path = os.path.join(task_dir, "s1.4321.session.meta")
-            with open(meta_path, "w", encoding="utf-8") as meta_file:
-                meta_file.write("{\"project_workspace\": \"/work/demo\"}\n")
+            own_meta = os.path.join(task_dir, "s1.9876.session.meta")
+            with open(own_meta, "w", encoding="utf-8") as meta_file:
+                meta_file.write('{"agent_role": "worker"}\n')
+            parent_meta = os.path.join(task_dir, "s1.4321.session.meta")
+            with open(parent_meta, "w", encoding="utf-8") as meta_file:
+                meta_file.write('{"agent_role": "manager"}\n')
 
             with patch("builtins.print") as mock_print:
                 _handle_stream_command(
@@ -422,9 +426,27 @@ class TestHandleStreamMeta(unittest.TestCase):
                     default_session_pid=4321,
                 )
 
-        mock_print.assert_called_once_with(
-            '{"project_workspace": "/work/demo"}\n', end=""
-        )
+        mock_print.assert_called_once_with('{"agent_role": "worker"}\n', end="")
+
+    def test_falls_back_to_parent_meta_without_own_pid(self):
+        """A log without its own PID still resolves through the parent."""
+        with tempfile.TemporaryDirectory() as task_dir:
+            parent_meta = os.path.join(task_dir, "s1.4321.session.meta")
+            with open(parent_meta, "w", encoding="utf-8") as meta_file:
+                meta_file.write('{"agent_role": "manager"}\n')
+
+            with patch("builtins.print") as mock_print:
+                _handle_stream_command(
+                    "/meta",
+                    task_dir,
+                    [],
+                    "s1",
+                    None,
+                    default_pid=None,
+                    default_session_pid=4321,
+                )
+
+        mock_print.assert_called_once_with('{"agent_role": "manager"}\n', end="")
 
     def test_missing_meta_file_prints_error(self):
         with tempfile.TemporaryDirectory() as task_dir:

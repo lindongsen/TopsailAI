@@ -106,7 +106,8 @@ def build_parser(control_actions=None):
                             default=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="emit one public JSON result")
     parser.add_argument("--is-task", action="store_true",
-                        help="read task stdout instead of session stdout; logs only")
+                        help=("select the task stdout kind instead of the session "
+                              "stdout kind; a task agent writes only .task.stdout"))
     parser.add_argument("--stdin", action="store_true", help="read bounded non-TTY UTF-8 input")
     parser.add_argument("-f", "--follow", action="store_true",
                         help="keep printing appended log records until interrupted")
@@ -189,7 +190,7 @@ def normalize(args):
             raise RuntimeUsageError("Invalid logs arguments")
         return RuntimeRequest("logs", lines=count, follow=args.follow,
                               is_task=args.is_task)
-    if hasattr(args, "lines") or args.follow or args.is_task:
+    if hasattr(args, "lines") or args.follow:
         raise RuntimeUsageError("Log options apply only to logs")
     if instruction is not None:
         if args.positionals or message is not None or payload_text is not None:
@@ -220,10 +221,11 @@ def normalize(args):
             raise RuntimeUsageError("Control does not accept message input")
         return RuntimeRequest(action, control_action=control_action,
                               payload=_payload(payload_text if payload_text is not None else "{}"),
-                              timeout=timeout)
+                              timeout=timeout, is_task=args.is_task)
     if payload_text is not None or (message is not None) == args.stdin:
         raise RuntimeUsageError("Select exactly one message source")
-    return RuntimeRequest(action, message=message, timeout=timeout)
+    return RuntimeRequest(action, message=message, timeout=timeout,
+                          is_task=args.is_task)
 
 
 def _read_stdin(stream):

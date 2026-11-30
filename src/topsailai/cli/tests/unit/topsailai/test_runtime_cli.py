@@ -423,21 +423,31 @@ def test_logs_invalid_offline(extra, capsys):
     executor.assert_not_called()
 
 
-@pytest.mark.parametrize("argv,option", [
-    (["send", "-m", "x"], ["-n", "2"]),
-    (["btw", "-m", "x"], ["-n", "2"]),
-    (["control", "x"], ["-n", "2"]),
-    (["-i", "/send x"], ["-n", "2"]),
-    (["send", "-m", "x"], ["--is-task"]),
-    (["btw", "-m", "x"], ["--is-task"]),
-    (["control", "x"], ["--is-task"]),
-    (["-i", "/send x"], ["--is-task"]),
+@pytest.mark.parametrize("argv", [
+    ["send", "-m", "x"], ["btw", "-m", "x"], ["control", "x"],
+    ["-i", "/send x"],
 ])
-def test_log_options_reject_delivery(argv, option):
-    """Log-only options never alter existing delivery actions."""
-    code, executor = invoke([*argv, "-s", "s", *option])
+def test_log_count_option_rejects_delivery(argv):
+    """A line count is a log-only option and never alters a delivery action."""
+    code, executor = invoke([*argv, "-s", "s", "-n", "2"])
     assert code == 2
     executor.assert_not_called()
+
+
+@pytest.mark.parametrize("argv,action", [
+    (["send", "-m", "x"], "send"), (["btw", "-m", "x"], "btw"),
+    (["control", "x"], "control"), (["-i", "/send x"], "send"),
+])
+def test_task_selector_reaches_delivery(argv, action):
+    """The task stdout kind is a target selector, so delivery carries it too.
+
+    A task agent writes only ``.task.stdout``, so a delivery aimed at that agent
+    must resolve the same kind the log reader uses. The selector is therefore
+    part of the normalized request for every action, not a log-only option.
+    """
+    args = cli.build_parser().parse_intermixed_args([*argv, "-s", "s", "--is-task"])
+    request = cli.normalize(args)
+    assert request.action == action and request.is_task is True
 
 
 @pytest.mark.parametrize("lines,limited,json_mode", [([], False, False),

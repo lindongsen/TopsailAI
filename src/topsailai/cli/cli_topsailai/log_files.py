@@ -209,6 +209,21 @@ def _get_pid_from_stdout_path(stdout_path: str) -> Optional[int]:
     return pid
 
 
+def is_task_stdout_path(stdout_path: Optional[str]) -> bool:
+    """Report whether a stdout path is the task kind rather than the session kind.
+
+    The two stdout kinds are one ownership convention with two kinds: a session
+    process writes ``{session}.{pid}.session.stdout`` while a task agent runs
+    with session tee disabled and writes only ``{session}.{pid}[.{task_id}].task.stdout``.
+    A caller that must address the process that wrote the file needs to know
+    which kind it holds, so the suffix test lives here once instead of being
+    re-spelled at each call site.
+    """
+    if not stdout_path:
+        return False
+    return os.path.basename(stdout_path).endswith(".task.stdout")
+
+
 def _is_temp_session(session_id: Optional[str]) -> bool:
     """Return True if the session_id represents a temporary session."""
     return session_id == "topsailai"

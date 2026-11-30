@@ -112,16 +112,20 @@ class TestFileSessionId:
 
 
 class TestRowSessionPid:
-    """A task row is owned by its parent session process, never by itself."""
+    """A row is owned by the process that wrote its log file, never its parent."""
 
-    def test_task_row_uses_parent_session_pid(self):
-        """The parent session PID owns the socket for a task row."""
-        assert _row_session_pid({"is_task": True, "pid": 10, "session_pid": 20}) == 20
+    def test_task_row_uses_own_pid(self):
+        """A task row's own PID owns its control socket."""
+        assert _row_session_pid({"is_task": True, "pid": 10, "session_pid": 20}) == 10
 
-    def test_task_row_without_parent_fails_closed(self):
-        """An ambiguous parent is rejected instead of guessed."""
+    def test_task_row_falls_back_to_parent_without_own_pid(self):
+        """A task row without a usable own PID falls back to its parent."""
+        assert _row_session_pid({"is_task": True, "pid": None, "session_pid": 20}) == 20
+
+    def test_row_without_any_pid_fails_closed(self):
+        """A row with no usable PID is rejected instead of guessed."""
         with pytest.raises(ControlHistoryError) as caught:
-            _row_session_pid({"is_task": True, "pid": 10, "session_pid": None})
+            _row_session_pid({"is_task": True, "pid": None, "session_pid": None})
         assert caught.value.error_code == "unsupported_row"
 
     def test_session_row_prefers_session_pid(self):
@@ -196,14 +200,22 @@ class TestResolveRowMode:
             row={"session_id": TEMP_MARKER, "is_task": False, "pid": 4242},
         ) is None
 
-    def test_task_row_resolves_parent_socket(self, task_dir):
-        """A task row resolves through its parent session PID."""
-        make_socket_file(socket_path(task_dir, "s1", 20))
+    def test_task_row_resolves_own_socket(self, task_dir):
+        """A task row resolves through its own PID, not its parent's."""
+        make_socket_file(socket_path(task_dir, "s1", 10))
         target = resolve_control_history_target(
             task_dir,
             row={"session_id": "s1", "is_task": True, "pid": 10, "session_pid": 20},
         )
-        assert target.pid == 20
+        assert target.pid == 10
+
+    def test_task_row_ignores_parent_socket(self, task_dir):
+        """A parent socket is not a channel for the task row's own identity."""
+        make_socket_file(socket_path(task_dir, "s1", 20))
+        assert resolve_control_history_target(
+            task_dir,
+            row={"session_id": "s1", "is_task": True, "pid": 10, "session_pid": 20},
+        ) is None
 
     def test_unsafe_row_identity_is_rejected(self, task_dir):
         """An unsafe identifier is rejected before any path composition."""
@@ -399,13 +411,21 @@ class TestCoreSelectedRow:
         )
         assert "No session ID available for this file." in capsys.readouterr().out
 
-    def test_task_row_without_parent_reports_error_code(self, task_dir, capsys):
-        """An ambiguous parent row reports its classified error."""
+    def test_task_row_without_any_pid_reports_error_code(self, task_dir, capsys):
+        """A row with no usable PID reports its classified error."""
+        cli_core._show_selected_session_history(
+            {"session_id": TEMP_MARKER, "is_task": True, "pid": None,
+             "session_pid": None}, task_dir
+        )
+        assert "unsupported_row" in capsys.readouterr().out
+
+    def test_task_row_without_socket_keeps_message(self, task_dir, capsys):
+        """A task row whose own socket is absent keeps the no-channel message."""
         cli_core._show_selected_session_history(
             {"session_id": TEMP_MARKER, "is_task": True, "pid": 1,
              "session_pid": None}, task_dir
         )
-        assert "unsupported_row" in capsys.readouterr().out
+        assert "No session ID available for this file." in capsys.readouterr().out
 
     @pytest.mark.parametrize("stored_id", [TEMP_ID, ""])
     def test_reserved_or_empty_row_id_uses_control(self, task_dir, monkeypatch,

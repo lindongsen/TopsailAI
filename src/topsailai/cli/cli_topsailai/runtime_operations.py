@@ -72,7 +72,7 @@ def _validate(request, control_actions):
                 type(request.is_task) is not bool):
             raise _usage()
         return None
-    if request.lines is not None or request.follow or request.is_task:
+    if request.lines is not None or request.follow or type(request.is_task) is not bool:
         raise _usage()
     if type(request.timeout) not in (int, float):
         raise _usage()
@@ -224,7 +224,8 @@ def execute_runtime_request(
             return RuntimeResult(True, 0, "logs", target.session_id, target.pid,
                                  "log_read", response=tail.response())
         target = runtime_target.resolve_runtime_target(
-            task_dir, session_id=session_id, pid=pid, process_probe=process_probe)
+            task_dir, session_id=session_id, pid=pid, process_probe=process_probe,
+            is_task=request.is_task)
         if request.action == "control" and request.control_action == "get_session_messages":
             payload.setdefault("session_id", target.session_id)
         runtime_target.revalidate_runtime_target(target, process_probe=process_probe)

@@ -1536,17 +1536,21 @@ def _workspace_json_item(file_info: dict, index: int,
     from cli_topsailai.agent_launch_process import _process_identity
     from cli_topsailai.log_files import is_process_holding_file
     from cli_topsailai.session_stats import row_last_stats
+    from cli_topsailai.workspace_hostname import _row_owns_filename
 
     pid = file_info.get("workspace_display_pid", file_info.get("workspace_pid"))
     status = file_info.get("workspace_status", "idle")
     generation = None
     evidence_pid = file_info.get("pid")
     evidence_path = file_info.get("path")
-    session_id = file_info.get("session_id")
-    expected_name = f"{session_id}.{evidence_pid}.session.stdout"
-    if (not file_info.get("is_task") and type(evidence_pid) is int
-            and isinstance(session_id, str)
-            and file_info.get("filename") == expected_name
+    # The filename is the ownership evidence, and both stdout kinds carry the
+    # writer's own PID: a session process writes ``{session}.{pid}.session.stdout``
+    # while a task agent writes ``{session}.{pid}[.{task_id}].task.stdout``. The
+    # shared helper already encodes both conventions, so a task row is authorized
+    # by the same rule instead of a second copy of it. A task agent runs with
+    # session tee disabled, so ``.task.stdout`` is the only file it ever writes
+    # and the only evidence that can authorize it.
+    if (_row_owns_filename(file_info) and type(evidence_pid) is int
             and isinstance(evidence_path, str)
             and is_process_holding_file(evidence_pid, evidence_path)):
         identity = _process_identity(evidence_pid)

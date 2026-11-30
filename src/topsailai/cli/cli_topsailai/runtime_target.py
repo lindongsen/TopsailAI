@@ -57,6 +57,12 @@ class RuntimeTarget:
     pid: int
     stdout_path: Path
     task_dir: Path
+    #: Which stdout kind proved this process exists. A task agent runs with
+    #: session tee disabled, so it never writes ``.session.stdout`` and its only
+    #: ownership evidence is ``.task.stdout``. The kind is carried on the target
+    #: because the endpoint names are identical for both kinds, so a later
+    #: revalidation must know which suffix to look for again.
+    is_task: bool = False
 
 
 def _valid_session(session_id: object) -> bool:
@@ -123,9 +129,27 @@ def _observe(pid: int, process_probe: Callable[[int], ProcessState]) -> ProcessS
     return state
 
 
-def _session_record(path: Path, task_dir: Path) -> RuntimeTarget | None:
-    """Accept only regular session stdout files parsed by the shared helper."""
-    if not path.name.endswith(".session.stdout"):
+_STDOUT_SUFFIXES = {".session.stdout": False, ".task.stdout": True}
+
+
+def _session_record(path: Path, task_dir: Path,
+                    *, is_task: bool | None = None) -> RuntimeTarget | None:
+    """Accept one regular stdout of the requested kind, parsed by the helper.
+
+    ``is_task`` selects the kind explicitly instead of inferring it, because the
+    two kinds describe different processes: a session stdout belongs to the
+    agent that owns the session, while a task stdout belongs to a child task
+    process. ``None`` accepts either kind, which is what a revalidation needs
+    because it already knows the kind from the target it is rechecking.
+    """
+    kind = None
+    for suffix, suffix_is_task in _STDOUT_SUFFIXES.items():
+        if path.name.endswith(suffix):
+            kind = suffix_is_task
+            break
+    if kind is None:
+        return None
+    if is_task is not None and kind is not is_task:
         return None
     try:
         mode = _lstat(path).st_mode
@@ -139,7 +163,7 @@ def _session_record(path: Path, task_dir: Path) -> RuntimeTarget | None:
     pid = int(pid_text)
     if pid <= 0:
         return None
-    return RuntimeTarget(session_id, pid, path, task_dir)
+    return RuntimeTarget(session_id, pid, path, task_dir, kind)
 
 
 def resolve_runtime_target(
@@ -148,19 +172,30 @@ def resolve_runtime_target(
     session_id: str | None = None,
     pid: int | None = None,
     process_probe: Callable[[int], ProcessState] = probe_process,
+    is_task: bool = False,
 ) -> RuntimeTarget:
-    """Resolve exactly one living session, never by age or endpoint presence."""
+    """Resolve exactly one living session, never by age or endpoint presence.
+
+    ``is_task`` selects which stdout kind proves the process exists. It defaults
+    to ``False`` so every existing caller keeps resolving session stdout only,
+    and a task agent is reachable only when the caller asks for that kind
+    explicitly. The two kinds are never mixed in one resolution, because a
+    session and its task child can both be alive under the same session ID and
+    the same PID would then be ambiguous.
+    """
     if session_id is None and pid is None:
         raise RuntimeTargetError("usage_error", "A session or PID selector is required")
     if session_id is not None and not _valid_session(session_id):
         raise RuntimeTargetError("usage_error", "Invalid session identifier")
     if pid is not None and (type(pid) is not int or pid <= 0):
         raise RuntimeTargetError("usage_error", "PID must be a positive integer")
+    if type(is_task) is not bool:
+        raise RuntimeTargetError("usage_error", "Invalid stdout kind")
     task_dir = _absolute_path(task_dir)
     _check_directory(task_dir, missing_code="target_not_found")
     try:
         records = [record for path in task_dir.iterdir()
-                   if (record := _session_record(path, task_dir)) is not None]
+                   if (record := _session_record(path, task_dir, is_task=is_task)) is not None]
     except PermissionError as exc:
         raise RuntimeTargetError("permission_denied", "Task enumeration denied") from exc
     matches = [record for record in records
@@ -192,7 +227,7 @@ def revalidate_runtime_target(
     if stdout_path.parent != task_dir:
         raise RuntimeTargetError("stale_target", "Session evidence is outside task directory")
     _check_directory(task_dir, missing_code="stale_target")
-    record = _session_record(stdout_path, task_dir)
+    record = _session_record(stdout_path, task_dir, is_task=target.is_task)
     if record is None or (record.session_id, record.pid) != (target.session_id, target.pid):
         raise RuntimeTargetError("stale_target", "Original session evidence has changed")
     if _observe(target.pid, process_probe) is ProcessState.DEAD:

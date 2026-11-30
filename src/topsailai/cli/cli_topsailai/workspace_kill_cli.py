@@ -17,6 +17,7 @@ from cli_topsailai.agent_launch_process import _process_identity
 from cli_topsailai.log_files import discover_log_files, is_process_holding_file
 from cli_topsailai.paths import get_topsailai_home
 from cli_topsailai.runtime_target import _valid_session
+from cli_topsailai.workspace_hostname import _row_owns_filename
 from cli_topsailai.workspace_receipt import (
     emit_failure,
     emit_receipt,
@@ -124,13 +125,26 @@ def _resolve_target(
     absence_probe: Callable[[int], bool],
     relation_probe: Callable[[int, str], bool] = is_process_holding_file,
 ) -> KillTarget:
-    """Select one live original instance and require its expected generation."""
+    """Select one live original instance and require its expected generation.
+
+    A session may run several agents at once: the manager writes
+    ``{session}.{pid}.session.stdout`` while each task agent writes
+    ``{session}.{pid}[.{task_id}].task.stdout``, and all of them share one
+    session ID. The generation is the process start token, so two live
+    processes can never share it; selecting by that exact value therefore names
+    one process instead of guessing among siblings. Candidates are still
+    collected in full, so a request that matches no live instance is reported as
+    a generation mismatch rather than as a missing target.
+    """
     candidates: list[KillTarget] = []
     uncertain = False
     for row in rows:
         pid = row.get("pid")
-        if (row.get("session_id") != session_id or row.get("is_task")
-                or row.get("filename") != f"{session_id}.{pid}.session.stdout"):
+        # The row's own filename is the ownership evidence, and the shared
+        # helper already encodes both stdout conventions, so a task agent is
+        # authorized by the same rule as a session process instead of a second
+        # copy of it.
+        if row.get("session_id") != session_id or not _row_owns_filename(row):
             continue
         if not _valid_pid(pid):
             uncertain = True
@@ -148,15 +162,15 @@ def _resolve_target(
             uncertain = True
             continue
         candidates.append(KillTarget(pid, identity[1], identity, row["filename"]))
-    if len(candidates) > 1:
+    matching = [item for item in candidates if item.generation == expected_generation]
+    if len(matching) > 1:
         raise WorkspaceKillError("multiple_live_instances")
-    if not candidates:
-        category = "target_identity_unavailable" if uncertain else "target_not_alive"
-        raise WorkspaceKillError(category)
-    target = candidates[0]
-    if target.generation != expected_generation:
+    if matching:
+        return matching[0]
+    if candidates:
         raise WorkspaceKillError("generation_mismatch")
-    return target
+    category = "target_identity_unavailable" if uncertain else "target_not_alive"
+    raise WorkspaceKillError(category)
 
 
 def _signal_bound(target: KillTarget, sig: int) -> str:
