@@ -59,6 +59,27 @@ func launchProfileTarget(revision string) *target {
 	return &target{ResourceKind: resourceLaunchProfile, ProviderResourceKey: launchProfileKey, ExpectedGeneration: revision}
 }
 
+// liveTaskWorkspaceDocument reports a task agent row as a live process.
+//
+// A task agent is a separate process from the manager and writes its own
+// `{session}.{pid}.task.stdout`, so it reports a different PID and
+// `is_task:true` under the same session identifier. The provider derives the
+// input pipe and the injection file from that PID, which is why a session-only
+// selector reaches the manager and never the task agent.
+func liveTaskWorkspaceDocument(generation string) string {
+	return `{"items":[{"session_id":"s-1","filename":"task-row","pid":77,"is_task":true,"process_generation":` + generation + `}]}`
+}
+
+// liveTaskSessionTarget returns the task agent row target with one generation.
+func liveTaskSessionTarget(t *testing.T, generation string) *target {
+	t.Helper()
+	key, err := providerSessionKey(workspaceItem{SessionID: "s-1", ProviderRowKey: "task-row", PID: 77, IsTask: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &target{ResourceKind: resourceSession, ProviderResourceKey: key, ExpectedGeneration: generation}
+}
+
 // liveWorkspaceDocument reports the shared session row as a live process.
 func liveWorkspaceDocument(generation string) string {
 	return `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":` + generation + `}]}`
@@ -102,7 +123,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{"text":"hello"}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"runtime", "send", "-s", "s-1", "-m=hello", "--json"},
+			want:      []string{"runtime", "send", "-s", "s-1", "-p", "42", "-m=hello", "--json"},
 		},
 		{
 			name:      "context inject",
@@ -110,7 +131,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{"message":"side context"}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"runtime", "btw", "-s", "s-1", "-m=side context", "--json"},
+			want:      []string{"runtime", "btw", "-s", "s-1", "-p", "42", "-m=side context", "--json"},
 		},
 		{
 			name:      "agent stop",
@@ -118,7 +139,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"workspace", "kill", "s-1", "-g", "7", "--json"},
+			want:      []string{"workspace", "kill", "s-1", "-p", "42", "--json"},
 		},
 		{
 			name:      "drive start",
@@ -231,6 +252,105 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 				t.Fatalf("provider_request_ref=%q", got.Result.ProviderRequestRef)
 			}
 		})
+	}
+}
+
+// TestRuntimeDeliveryAddressesTheTaskAgentRow proves a delivery to a task agent
+// carries the task row's own PID and the task stdout kind.
+//
+// A session may run a manager and several task agents at once, and all of them
+// share one session identifier. The provider derives the input pipe and the
+// injection file from the resolved PID, so a session-only selector always reaches
+// the manager: the task agent reads `{session}.{its own pid}.task.stdout` and
+// never sees a message written to the manager's file. The PID and `--is-task`
+// are therefore what make the delivery reach the row the authority check accepted.
+//
+// The manager case is asserted in the same table, because a fix that appended
+// `--is-task` unconditionally would pass a task-only test while breaking every
+// manager delivery.
+func TestRuntimeDeliveryAddressesTheTaskAgentRow(t *testing.T) {
+	tests := []struct {
+		name      string
+		operation string
+		target    *target
+		payload   string
+		document  string
+		want      []string
+	}{
+		{
+			name:      "send to a task agent",
+			operation: operationMessageSend,
+			target:    liveTaskSessionTarget(t, "9"),
+			payload:   `{"text":"hello"}`,
+			document:  liveTaskWorkspaceDocument("9"),
+			want:      []string{"runtime", "send", "-s", "s-1", "-p", "77", "--is-task", "-m=hello", "--json"},
+		},
+		{
+			name:      "inject into a task agent",
+			operation: operationContextInject,
+			target:    liveTaskSessionTarget(t, "9"),
+			payload:   `{"message":"side context"}`,
+			document:  liveTaskWorkspaceDocument("9"),
+			want:      []string{"runtime", "btw", "-s", "s-1", "-p", "77", "--is-task", "-m=side context", "--json"},
+		},
+		{
+			name:      "send to the manager",
+			operation: operationMessageSend,
+			target:    liveSessionTarget(t, "7"),
+			payload:   `{"text":"hello"}`,
+			document:  liveWorkspaceDocument("7"),
+			want:      []string{"runtime", "send", "-s", "s-1", "-p", "42", "-m=hello", "--json"},
+		},
+		{
+			name:      "stop a task agent",
+			operation: operationAgentStop,
+			target:    liveTaskSessionTarget(t, "9"),
+			payload:   `{}`,
+			document:  liveTaskWorkspaceDocument("9"),
+			want:      []string{"workspace", "kill", "s-1", "-p", "77", "--json"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+				authorityCall:                   answer(test.document),
+				strings.Join(test.want, "\x00"): answer(`{"ok":true}`),
+			}}
+			got := fixedProvider(runner).dispatch(context.Background(), mutationRequest(test.operation, test.target, test.payload))
+			if !got.OK || got.Result == nil {
+				t.Fatalf("response=%+v", got)
+			}
+			last := runner.calls[len(runner.calls)-1].args
+			if !reflect.DeepEqual(last, test.want) {
+				t.Fatalf("argv=%v want %v", last, test.want)
+			}
+		})
+	}
+}
+
+// TestRuntimeDeliveryRefusesARowWithoutAPID proves a delivery never falls back to a
+// session-only selector when the resolved row reports no PID.
+//
+// The PID is what makes a delivery reach one agent instead of the manager, so a
+// missing PID cannot be silently dropped: the argv would then address the manager
+// and the operator would read a successful receipt for a message the intended agent
+// never received. The refusal happens before any argv exists, so no provider process
+// starts and the failure is a Cluster-side rejection rather than a provider error.
+func TestRuntimeDeliveryRefusesARowWithoutAPID(t *testing.T) {
+	operations := []string{operationMessageSend, operationContextInject, operationAgentStop}
+	for _, operation := range operations {
+		_, err := mutationArgs(mutationInvocation{
+			Operation:  operation,
+			Generation: "7",
+			Resolved:   providerSessionTarget{SessionID: "s-1"},
+			Payload:    json.RawMessage(`{"text":"hi","message":"hi"}`),
+		})
+		if err == nil {
+			t.Fatalf("operation %q accepted a row without a PID", operation)
+		}
+		if !strings.Contains(err.Error(), "requires an exact PID") {
+			t.Fatalf("operation %q error=%v, want a PID refusal", operation, err)
+		}
 	}
 }
 
@@ -497,7 +617,7 @@ func TestMutationOutcomeEvidence(t *testing.T) {
 			}
 			runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 				authorityCall: answer(liveWorkspaceDocument("7")),
-				"runtime\x00send\x00-s\x00s-1\x00-m=hello\x00--json": {answerValue},
+				"runtime\x00send\x00-s\x00s-1\x00-p\x0042\x00-m=hello\x00--json": {answerValue},
 			}}
 			got := fixedProvider(runner).dispatch(context.Background(), mutationRequest(operationMessageSend, liveSessionTarget(t, "7"), `{"text":"hello"}`))
 			if !got.OK || got.Result == nil {
@@ -519,7 +639,7 @@ func TestMutationTruncatesOversizedProviderResponse(t *testing.T) {
 	document := `{"ok":true,"padding":"` + strings.Repeat("x", maxProviderResponseBytes) + `"}`
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall: answer(liveWorkspaceDocument("7")),
-		"runtime\x00send\x00-s\x00s-1\x00-m=hello\x00--json": answer(document),
+		"runtime\x00send\x00-s\x00s-1\x00-p\x0042\x00-m=hello\x00--json": answer(document),
 	}}
 	got := fixedProvider(runner).dispatch(context.Background(), mutationRequest(operationMessageSend, liveSessionTarget(t, "7"), `{"text":"hello"}`))
 	if !got.OK || got.Result == nil {

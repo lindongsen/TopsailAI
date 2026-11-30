@@ -72,18 +72,29 @@ func mutationArgs(invocation mutationInvocation) ([]string, error) {
 		// The provider parser classifies a separate argv element, so a message that
 		// is one dash-leading token would be consumed as an option. The assignment
 		// form keeps the value attached to its flag without adding a shell.
-		return []string{"runtime", "send", "-s", invocation.Resolved.SessionID, "-m=" + message, "--json"}, nil
+		args, err := runtimeDeliveryArgs("send", invocation.Resolved)
+		if err != nil {
+			return nil, err
+		}
+		return append(args, "-m="+message, "--json"), nil
 	case operationContextInject:
 		message, err := runtimeMessage(invocation.Payload)
 		if err != nil {
 			return nil, err
 		}
-		return []string{"runtime", "btw", "-s", invocation.Resolved.SessionID, "-m=" + message, "--json"}, nil
+		args, err := runtimeDeliveryArgs("btw", invocation.Resolved)
+		if err != nil {
+			return nil, err
+		}
+		return append(args, "-m="+message, "--json"), nil
 	case operationAgentStop:
 		if invocation.Generation == "" {
 			return nil, fmt.Errorf("%w: generation is required for stop", errInvalidRequest)
 		}
-		return []string{"workspace", "kill", invocation.Resolved.SessionID, "-g", invocation.Generation, "--json"}, nil
+		if invocation.Resolved.PID <= 0 {
+			return nil, fmt.Errorf("%w: stop requires an exact PID", errInvalidRequest)
+		}
+		return []string{"workspace", "kill", invocation.Resolved.SessionID, "-p", fmt.Sprint(invocation.Resolved.PID), "--json"}, nil
 	case operationAgentDriveStart:
 		// The provider selects the unique live row for the session and rejects an
 		// ambiguous target itself. No PID is passed: a cluster generation is not a
@@ -107,6 +118,30 @@ func mutationArgs(invocation mutationInvocation) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("%w: provider operation %q is not implemented", errUnsupported, invocation.Operation)
 	}
+}
+
+// runtimeDeliveryArgs builds the shared selector prefix for one runtime delivery.
+//
+// A session may run several agents at once: the manager writes
+// `{session}.{pid}.session.stdout` while each task agent writes
+// `{session}.{pid}.task.stdout`, and all of them share one session ID. The
+// provider derives both the input pipe and the injection file from the resolved
+// PID, so a session-only selector always reaches the manager and a task agent
+// never receives the message. The PID therefore travels with the session
+// identifier, and `--is-task` selects the task stdout kind so the provider
+// resolves the same row the Cluster authority check accepted.
+//
+// This mirrors runtimeLogArgs, which already carries the same two selectors, so
+// one spelling of "address this exact agent" serves every runtime surface.
+func runtimeDeliveryArgs(action string, target providerSessionTarget) ([]string, error) {
+	if target.PID <= 0 {
+		return nil, fmt.Errorf("%w: %s requires an exact PID", errInvalidRequest, action)
+	}
+	args := []string{"runtime", action, "-s", target.SessionID, "-p", fmt.Sprint(target.PID)}
+	if target.IsTask {
+		args = append(args, "--is-task")
+	}
+	return args, nil
 }
 
 // agentStartArgs builds the provider argv for one launch.

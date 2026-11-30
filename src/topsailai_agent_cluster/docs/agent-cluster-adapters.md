@@ -392,6 +392,44 @@ signalling, and the receipt reports `binding=identity_recheck` instead of `bindi
 the pidfd here would hide an operation the deployment can serve, which is exactly what happened before
 this rule was written.
 
+## TopsailAI mutation argv mapping
+
+Every row-scoped mutation addresses one exact agent, so the argv carries the
+session identifier together with the row's own PID. A session identifier alone
+names a session, not an agent: one session may run a manager and several task
+agents at once, and the provider derives both the input pipe
+(`{session}.{pid}.session.pipe`) and the injection file
+(`{session}.{pid}.session.agent2llm_inject_messages.jsonl`) from the PID it
+resolves. A session-only selector therefore always resolves the manager row, and a
+message intended for a task agent is written to the manager's file where the task
+agent never reads it.
+
+| Standard operation | Provider argv |
+|---|---|
+| `message.send` | `runtime send -s SESSION -p PID [-m=MESSAGE] --json` |
+| `context.inject` | `runtime btw -s SESSION -p PID [-m=MESSAGE] --json` |
+| `agent.stop` | `workspace kill SESSION -p PID --json` |
+| `workspace.clean` | `workspace clean -s SESSION -p PID --yes --json` |
+
+`--is-task` is appended when the resolved row reports `is_task:true`, because that
+flag selects the `.task.stdout` filename family. One session identifier can own
+both a session row and a task row, so the flag is part of the address rather than a
+display hint. This is the same selector pair `runtime logs` already carries, so one
+spelling of "address this exact agent" serves every runtime surface.
+
+`agent.stop` uses `-p` rather than `-g`. The provider's `-g` compares
+`item.generation == expected_generation`, and a generation is the process start
+time in clock ticks: two processes started inside the same tick share it, so `-g`
+reports `multiple_live_instances` and refuses the whole group. A PID names exactly
+one process, which is the only selector that distinguishes siblings in that case.
+The Cluster's own generation check still runs before any argv exists, so the two
+selectors answer different questions: the generation proves the row is still the
+live row the operator saw, and the PID proves which sibling it is.
+
+A row that reports no PID is refused before any argv is built. Falling back to a
+session-only selector would silently address the manager and return a successful
+receipt for a message the intended agent never received.
+
 ## TopsailAI detail seam mapping
 
 The standard `session.detail` query carries two provider documents. This section is the only place
