@@ -93,3 +93,26 @@ What this project must therefore preserve:
 2. A generation is the process start time in clock ticks, so processes started
    in the same tick share it. A PID names exactly one process and remains the
    only selector that distinguishes siblings in that case.
+
+## Mock LLM acceptance tests are how a stop is proven
+
+Directed by the human on 2026-11-30: the method and process used to verify agent
+stopping must be recorded, with the detail in its own document and only an index
+here.
+
+The full method lives in `docs/testing/mock-llm-acceptance.md`: it explains why a
+loopback mock LLM server is required, how `HoldingScript` keeps the agent blocked
+in a model call, how the tests prove the agent reached the model before stopping
+it, how the child environment is isolated, and which negative controls prove each
+assertion is sensitive.
+
+What this project must therefore preserve:
+
+1. A stop is proven against a live process table, never against a receipt. A
+   receipt describes the signal that was sent, so a correct receipt and a
+   surviving grandchild are both consistent with a green suite.
+2. The agent must be observed while it is working. Hold every mock response, and
+   wait for the mock to receive a request before stopping, or the test passes by
+   killing a process that never started.
+3. Every acceptance assertion needs a negative control that was observed failing.
+   A control that stays green against the defect proves nothing.
