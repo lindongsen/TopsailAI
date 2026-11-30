@@ -224,12 +224,14 @@ Each catalog entry declares four things, and all four come from the file.
 | `name` | The public `ctl.<name>` operation. It is not the provider action name, although the shipped catalog uses the same spelling |
 | `permission` | Not declared here. The operator scope is declared on the Endpoint's `ADAPTERS` capability entry for the same operation name, because the Endpoint is the component that enforces it |
 | `payload_schema` | What the guided prompt asks. An enum becomes a numbered menu, so an unsupported value cannot be typed |
-| `command` | The provider argv template, with `{session}` and `{payload}` placeholders |
+| `command` | The provider argv template, with `{session}` and `{payload}` placeholders. It must not name the process selector: the Provider appends `-p <pid>` and, for a task agent row, `--is-task` |
 
 Two consequences are worth stating plainly.
 
 - **One entry means one permission.** `call_instruction` reaches read-only instructions such as `ctx.history` and mutating ones such as `ctx.clear` under a single scope. A site that needs to separate them declares several catalog entries that share the same `command` but pin the instruction with `payload_constants`, and declares a different `required_permission` for each of those operation names in the Endpoint's `ADAPTERS` document. The shipped example does exactly that; see the instruction shortcuts below.
 - **The enum is a prompt, not a gate.** The provider validates the instruction name against its live registry. A name absent from the enum can still be submitted by a caller that builds the payload itself, so the enum must not be mistaken for an allowlist. The same holds for a pinned constant: it narrows what the menu offers, not what a hand-built payload can reach, because the Endpoint does not validate a payload against the advertised schema.
+
+- **A control action addresses one process, not one session.** The provider builds the control socket path as `{session}.{pid}.session`, so a session-only selector reaches whichever row the provider resolves first, which is the manager. The Provider therefore appends `-p <pid>` and, for a task agent row, `--is-task` to every control argv, and refuses a row that reports no PID. A template cannot supply the selector itself, because a duplicate `-p` is rejected by the provider CLI with a usage error. This is why a member agent is controllable: the selector names its own process, so the action reaches that agent rather than the manager.
 
 ## Shortcuts
 

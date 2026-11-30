@@ -69,7 +69,7 @@ func TestControlCatalogExpandsConfiguredTemplate(t *testing.T) {
 		t.Fatalf("contracts=%v", got)
 	}
 	session := liveSessionTarget(t, "7")
-	want := []string{"runtime", "control", "heartbeat", "-s", "s-1", "--json"}
+	want := []string{"runtime", "control", "heartbeat", "-s", "s-1", "--json", "-p", "42"}
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall:              answer(liveWorkspaceDocument("7")),
 		strings.Join(want, "\x00"): answer(`{"ok":true}`),
@@ -82,6 +82,67 @@ func TestControlCatalogExpandsConfiguredTemplate(t *testing.T) {
 		t.Fatalf("argv=%v want %v", last, want)
 	}
 }
+// TestControlCatalogAddressesAMemberAgent proves a control action carries the
+// process selector, so it reaches the member agent instead of the manager.
+//
+// A control action writes to "{session}.{pid}.session", so a session-only argv
+// reaches whichever row the provider resolves first, which is the manager. The
+// provider would still report success, because that agent exists, so the defect
+// is a wrong-target success rather than a visible failure.
+func TestControlCatalogAddressesAMemberAgent(t *testing.T) {
+	path := writeCatalog(t, `{"actions":[{"name":"hard_interrupt","command":["runtime","control","hard_interrupt","-s","{session}","-a","{payload}","--json"]}]}`)
+	catalog, err := loadControlCatalog([]string{controlActionsEnvironment + "=" + path})
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	session := liveTaskSessionTarget(t, "7")
+	want := []string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-a", `{}`, "--json", "-p", "77", "--is-task"}
+	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+		authorityCall:              answer(liveTaskWorkspaceDocument("7")),
+		strings.Join(want, "\x00"): answer(`{"ok":true}`),
+	}}
+	got := controlProvider(t, runner, catalog).dispatch(context.Background(), mutationRequest("ctl.hard_interrupt", session, `{}`))
+	if !got.OK || got.Result == nil {
+		t.Fatalf("response=%+v", got)
+	}
+	if last := runner.calls[len(runner.calls)-1].args; !reflect.DeepEqual(last, want) {
+		t.Fatalf("argv=%v want %v", last, want)
+	}
+}
+
+// TestControlCatalogRefusesATargetWithoutAPID proves a row that reports no PID is
+// refused before any argv exists, because a session-only selector would silently
+// control the manager.
+func TestControlCatalogRefusesATargetWithoutAPID(t *testing.T) {
+	path := writeCatalog(t, `{"actions":[{"name":"heartbeat","command":["runtime","control","heartbeat","-s","{session}","--json"]}]}`)
+	catalog, err := loadControlCatalog([]string{controlActionsEnvironment + "=" + path})
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
+		authorityCall: answer(`{"items":[{"session_id":"s-1","filename":"row","process_generation":"7"}]}`),
+	}}
+	got := controlProvider(t, runner, catalog).dispatch(context.Background(), mutationRequest("ctl.heartbeat", liveSessionTarget(t, "7"), `{}`))
+	if got.OK || got.Error == nil || got.Error.Code != "invalid_request" {
+		t.Fatalf("response=%+v", got)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("calls=%v", runner.calls)
+	}
+}
+
+// TestControlCatalogRejectsATemplateThatSetsTheSelector proves a catalog template
+// cannot name the process selector, because the Provider appends it and a duplicate
+// would be rejected by the provider CLI at execution time.
+func TestControlCatalogRejectsATemplateThatSetsTheSelector(t *testing.T) {
+	for _, token := range []string{"-p", "--pid", "--is-task"} {
+		document := `{"actions":[{"name":"heartbeat","command":["runtime","control","heartbeat","-s","{session}","` + token + `","--json"]}]}`
+		if _, err := parseControlCatalog([]byte(document)); err == nil {
+			t.Fatalf("template naming %q was accepted, want a rejection", token)
+		}
+	}
+}
+
 
 // TestControlCatalogInjectsTargetSelector proves the payload selector is filled from
 // the revalidated target and a disagreeing value is rejected.
@@ -92,7 +153,7 @@ func TestControlCatalogInjectsTargetSelector(t *testing.T) {
 		t.Fatalf("load catalog: %v", err)
 	}
 	session := liveSessionTarget(t, "7")
-	want := []string{"runtime", "control", "inspect", "-a", `{"session":"s-1"}`, "--json"}
+	want := []string{"runtime", "control", "inspect", "-a", `{"session":"s-1"}`, "--json", "-p", "42"}
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall:              answer(liveWorkspaceDocument("7")),
 		strings.Join(want, "\x00"): answer(`{"ok":true}`),
@@ -208,7 +269,7 @@ func TestControlCatalogConstantsAreEnforced(t *testing.T) {
 		t.Fatalf("load catalog: %v", err)
 	}
 	session := liveSessionTarget(t, "7")
-	want := []string{"runtime", "control", "call_instruction", "-s", "s-1", "-a", `{"args":["fast"],"instruction":"agent.models"}`, "--json"}
+	want := []string{"runtime", "control", "call_instruction", "-s", "s-1", "-a", `{"args":["fast"],"instruction":"agent.models"}`, "--json", "-p", "42"}
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		authorityCall:              answer(liveWorkspaceDocument("7")),
 		strings.Join(want, "\x00"): answer(`{"ok":true}`),

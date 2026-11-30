@@ -46,6 +46,14 @@
 #     can become a command.
 #   - `command` may use `{session}` and `{payload}` at most once each. Any other
 #     brace placeholder is refused rather than passed through as literal text.
+#   - `command` must not name the process selector. The Provider appends `-p <pid>`
+#     and, for a task agent row, `--is-task` itself, because a control action
+#     addresses one process rather than one session. A template that spelled `-p`,
+#     `--pid` or `--is-task` would duplicate the selector, and the provider CLI
+#     rejects a repeated `-p` with a usage error. The selector is appended rather
+#     than substituted so an operator template cannot omit it: omitting it would
+#     silently control the manager instead of the agent the operator selected, and
+#     the provider would still report success because that agent exists.
 #   - `payload_session_field` names a payload field that must carry the provider
 #     session key. It requires a `{payload}` placeholder, because otherwise the
 #     injection would be silently ignored.
