@@ -2316,3 +2316,29 @@ nothing more than "a process once had this PID". The branch condition looks corr
 it names the field the online call needs. The consequence is that the fallback is dead code that
 still compiles and still looks like protection, so the defect appears as a provider fault rather than
 as an unreachable branch.
+
+## A builder that spells its own argv is the one that omits part of the address
+
+Trigger: `execution.interrupt` on a member agent did nothing, and the receipt still said success.
+`interruptArgs` (`providers/topsailai/src/mutation_argv.go:237`) built
+`runtime control <action> -s <session> -a <json> --json`, omitting both the PID and `--is-task`. The
+provider's `resolve_runtime_target` (`cli/cli_topsailai/runtime_target.py:169-216`) defaults
+`is_task=False` and filters rows by stdout kind through `_STDOUT_SUFFIXES` (`:132`), so with no PID
+and no kind the only row that can match is the manager row. The interrupt was therefore delivered to
+the manager by construction, and because that target exists, nothing failed.
+
+Action: when a row-addressed operation needs an argv, call the shared builder instead of spelling one.
+Here `runtimeDeliveryArgs` (`mutation_argv.go:140-142`) and `runtimeLogArgs` (`output.go:54-68`)
+already carried the complete selector, and `interruptArgs` was the only builder that wrote its own.
+When a builder must be new, derive it from the existing one and refuse a target that cannot supply the
+full address: a non-positive PID is now rejected with `requires an exact PID` rather than silently
+omitted. Then sweep every builder in the package and tabulate PID and kind per surface, because the
+defect is per-builder rather than per-feature.
+
+Why this prevents recurrence: a session-only selector is a valid argv that the provider accepts, so
+the failure is not an error but a wrong-target success. The receipt is honest about what it did and
+dishonest about what the operator asked for, and no log line distinguishes the two. The shared builder
+is what makes the omission structurally impossible, and the sweep is what finds the one site that
+opted out of it. This is the same class as the earlier model-catalog defect, which omitted only the
+kind and therefore failed loudly; omitting the PID as well converts a visible failure into a silent
+misdirection, which is strictly worse.
