@@ -72,7 +72,7 @@ func (h *Handler) writeModelRegistryResultFailure(w http.ResponseWriter, result 
 	case protocol.ModelRegistryTooLarge:
 		h.writeError(w, http.StatusBadGateway, result.ErrorCode, "provider model registry exceeded the configured bound")
 	case protocol.ModelRegistrySelectionInvalid:
-		h.writeError(w, http.StatusConflict, result.ErrorCode, "the endpoint holds a model selection that cannot be resolved")
+		h.writeError(w, http.StatusConflict, result.ErrorCode, "the endpoint cannot resolve which model is in use: either its provider holds a selection that no longer resolves, or two configured adapters report different selections")
 	case "endpoint_unavailable":
 		h.writeError(w, http.StatusServiceUnavailable, result.ErrorCode, "model registry query failed: endpoint is not connected")
 	case protocol.CredentialRejected:

@@ -100,10 +100,15 @@ const (
 	ModelRegistryProviderError = "provider_error"
 	// ModelRegistryTooLarge means the provider document exceeded a bound.
 	ModelRegistryTooLarge = "model_registry_too_large"
-	// ModelRegistrySelectionInvalid means the provider holds a selection that
-	// cannot be resolved, such as an entry that was deleted or disabled. It is a
-	// distinct code because the remedy differs: the operator must repair the
-	// selection, not investigate a provider fault.
+	// ModelRegistrySelectionInvalid means the current selection cannot be
+	// resolved. Two conditions share the code because the remedy is the same:
+	// the operator must repair the selection rather than investigate a provider
+	// fault. The first is a provider holding a selection that no longer resolves,
+	// such as an entry that was deleted or disabled. The second is two capable
+	// adapters reporting different selections for one machine, which is a real
+	// disagreement: picking a winner would make the answer depend on map
+	// iteration order, so the same read could report a different model on
+	// consecutive invocations with no configuration change.
 	ModelRegistrySelectionInvalid = "model_registry_selection_invalid"
 )
 

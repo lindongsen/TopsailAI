@@ -129,7 +129,7 @@ func modelRegistryError(endpointID, code string) error {
 	case protocol.ModelRegistryUnsupported:
 		return fmt.Errorf("the model registry is unavailable for endpoint %q: no configured adapter can report the models it offers", endpointID)
 	case protocol.ModelRegistrySelectionInvalid:
-		return fmt.Errorf("endpoint %q holds a model selection that cannot be resolved; correct or clear it on the endpoint", endpointID)
+		return fmt.Errorf("endpoint %q cannot resolve which model is in use: either its provider holds a selection that no longer resolves, or two configured adapters report different selections; correct or clear the selection on the endpoint", endpointID)
 	default:
 		return fmt.Errorf("the model registry for endpoint %q failed: %s", endpointID, code)
 	}

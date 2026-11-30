@@ -165,8 +165,44 @@ Implementation notes for whoever picks this up:
   assert the conflict, and it must be proven to fail when the conflict detection is removed —
   otherwise it certifies nothing.
 
-## Status
+## Resolution
 
-Recorded, not fixed. The version-flag change that discovered it does not touch the model registry,
-and fixing an unrelated defect inside that commit would mix two logical units. The fix direction is
-decided (report the conflict); the code change is pending.
+Fixed on 2026-12-01. The conflict is now reported instead of resolved by order.
+
+`Executor.ModelRegistry` (`internal/endpoint/model_registry.go`) tracks `selectionConflict` and
+`selectionCount` while combining adapter answers. The first adapter that reports a selection still
+seeds `CurrentProfileID` and `CurrentSource`, but a later adapter reporting a different pair sets
+`selectionConflict` rather than being ignored. After the loop, a conflict clears the selection,
+sets `ErrorCode = ModelRegistrySelectionInvalid`, keeps the combined `Entries` list, and returns an
+error naming how many adapters reported a selection.
+
+The message was widened at every surface that renders this code, because one code now carries two
+conditions and a message that names only one of them misdirects the investigation:
+
+| Site | Change |
+|---|---|
+| `internal/protocol/model_registry.go` | the constant's doc comment names both conditions |
+| `internal/server/model_registry.go` | the 409 message names both conditions |
+| `internal/tui/interactive_model_registry.go` | the operator message names both conditions |
+
+Tests:
+
+- `TestExecutorModelRegistryCombinesEveryCapableAdapter` was rewritten, not relaxed. It now asserts
+  `ErrorCode == ModelRegistrySelectionInvalid`, an empty selection with `CurrentSource == unknown`,
+  a non-nil error, and that both entries survive.
+- `TestExecutorModelRegistryAcceptsAgreeingSelection` is new. It proves the conflict check does not
+  fire when two adapters report the same selection, so a check that rejected every multi-adapter
+  registry could not pass.
+
+The rewritten test was proven to have teeth: replacing `if selectionConflict` with
+`if false && selectionConflict` failed with
+`error_code="" want "model_registry_selection_invalid"`, and restoring it passed again.
+
+Verification: `go build ./...` exit 0, `go vet ./internal/endpoint/` clean,
+`make test-unit-endpoint` exit 0, `make test-unit-server` exit 0, `make test-unit-cli` exit 0, and
+the two selection tests passed 30 consecutive runs with `-count=30`, which is the repetition that
+used to fail roughly 2 times in 10.
+
+`AcquireAll` was deliberately left returning map order. It is a registry accessor and must keep
+returning every instance; ordering it would make the answer reproducible while still picking an
+arbitrary winner, which is the behaviour this decision rejects.

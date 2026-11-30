@@ -69,24 +69,14 @@ reports a selection: `model registry` can report a different current model on
 consecutive invocations with no configuration change. The combined `entries` list
 is unaffected; only `current_profile_id` and `current_source` are ambiguous.
 
-## Not fixed here
+## Superseded and fixed
 
-Outside the scope of the interrupt-warning change that discovered it. Two possible
-resolutions, and the choice is a contract decision rather than a bugfix:
+This record was written first and left the choice open. The decision was made on 2026-11-22
+("同意报冲突", option 2) and recorded with full implementation notes in
+`model-registry-selection-follows-map-order.md`, which is the authoritative record for this defect.
 
-1. Define a deterministic winner, for example the lexicographically smallest
-   `adapter_id`, and sort the iteration.
-2. Report the ambiguity instead of picking one, for example an empty
-   `current_profile_id` with a reason, because two adapters disagreeing about the
-   machine's model is a real disagreement rather than something to resolve
-   silently.
-
-Option 2 matches the existing rule that a machine with several models per folder
-reports `current_source` separately rather than folding them into one value.
-
-## Verification of the claim
-
-- `git worktree add --detach .tmp/head-check HEAD` at `df0d2a90`.
-- 8 full-package runs, 1 failure, same test, same message.
-- The change under review touches no file in `internal/adapter/registry.go` or
-  `internal/endpoint/model_registry*.go`.
+Fixed on 2026-12-01 in that record's terms: a conflicting selection is reported as
+`model_registry_selection_invalid` instead of being resolved by order, the combined entries list is
+kept, and the test was rewritten to assert the conflict rather than a winner. See the `## Resolution`
+section of `model-registry-selection-follows-map-order.md` for the code sites, the message changes
+and the verification evidence.

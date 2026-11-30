@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"topsailai_agent_cluster/internal/adapter"
@@ -32,6 +33,14 @@ func (e *Executor) ModelRegistry(ctx context.Context, query protocol.ModelRegist
 	instances, release := e.registry.AcquireAll()
 	defer release()
 	found := false
+	// selectionConflict records that two capable adapters reported different
+	// machine-level selections. It is a property of the combined answer, so it
+	// is detected here rather than in AcquireAll, which is a registry accessor
+	// and must keep returning every instance. selectionCount names how many
+	// adapters reported a selection, so the conflict message can state the
+	// disagreement instead of only its symptom.
+	selectionConflict := false
+	selectionCount := 0
 	for _, instance := range instances {
 		handler, ok := instance.(adapter.ModelRegistryHandler)
 		if !ok {
@@ -57,17 +66,38 @@ func (e *Executor) ModelRegistry(ctx context.Context, query protocol.ModelRegist
 			result.ObservedAtMS = registry.ObservedAtMS
 		}
 		result.Truncated = result.Truncated || registry.Truncated
-		// The current selection is a machine-level fact, so the first adapter that
-		// reports one wins and a later adapter cannot overwrite it. Overwriting would
-		// make the answer depend on configuration order, which is exactly the
-		// ambiguity the Endpoint refuses elsewhere.
-		if result.CurrentProfileID == "" && registry.CurrentProfileID != "" {
-			result.CurrentProfileID = registry.CurrentProfileID
-			result.CurrentSource = registry.CurrentSource
+		// The current selection is a machine-level fact, so two adapters that
+		// disagree about it are a real disagreement rather than something to
+		// resolve silently. Picking a winner would make the answer depend on
+		// iteration order, which is a scheduling outcome: the same read could
+		// report a different model on consecutive invocations with no
+		// configuration change. The conflict is therefore reported, and the
+		// entries list is still returned because two adapters disagreeing about
+		// the selection does not make their model lists invalid.
+		if registry.CurrentProfileID != "" {
+			selectionCount++
+			switch {
+			case result.CurrentProfileID == "":
+				result.CurrentProfileID = registry.CurrentProfileID
+				result.CurrentSource = registry.CurrentSource
+			case result.CurrentProfileID != registry.CurrentProfileID || result.CurrentSource != registry.CurrentSource:
+				selectionConflict = true
+			}
 		}
 	}
 	if !found {
 		return protocol.ModelRegistry{Entries: []protocol.ModelRegistryEntry{}, CurrentSource: protocol.ModelSourceUnknown, ErrorCode: protocol.ModelRegistryUnsupported}, adapter.ErrUnsupported
+	}
+	// A conflicting selection is reported rather than resolved. The entries list
+	// is kept, because the model lists are valid even when the selection is not,
+	// and dropping them would turn a selection conflict into an unusable
+	// registry. The message names the conflict instead of the symptom, because
+	// the fact the operator must act on is that two adapters disagree.
+	if selectionConflict {
+		result.CurrentProfileID = ""
+		result.CurrentSource = protocol.ModelSourceUnknown
+		result.ErrorCode = protocol.ModelRegistrySelectionInvalid
+		return result, fmt.Errorf("adapters disagree about the current model selection: %d capable adapters reported different selections", selectionCount)
 	}
 	if err := protocol.ValidateModelRegistry(result); err != nil {
 		result.Entries = []protocol.ModelRegistryEntry{}

@@ -2496,3 +2496,30 @@ did it fail". Both the fixed and the broken implementation fail eventually, so t
 them apart, and it certifies the fix without exercising it. The same trap applies to any timeout,
 retry limit, or deadline: the observable that distinguishes the two implementations is the duration,
 not the outcome.
+
+## A rule that picks the first answer makes the result depend on map iteration order
+
+Trigger: `TestExecutorModelRegistryCombinesEveryCapableAdapter` failed roughly 2 times in 10 runs with
+`selection="mp-b" source="project"` while expecting `mp-a` / `workspace`. The test looked flaky. It was
+not: `Executor.ModelRegistry` combined adapter answers by iterating `AcquireAll`, which builds its
+slice by ranging over a `map[string]*instance`, and the selection rule was "the first adapter that
+reports a selection wins". Go randomises map iteration order per range statement, so the winner was a
+scheduling outcome. The comment above the rule claimed the opposite — that the answer "never depends
+on configuration order" — which is why the disagreement survived review.
+
+Action: when a rule selects one answer out of several, ask what orders the candidates. If the order
+comes from a map, the rule is non-deterministic, and a test that asserts a specific winner will fail
+intermittently rather than never. Decide explicitly which of the two you want: a deterministic order
+(the package already had `Registry.IDs()` sorting by `adapter_id` for exactly this reason), or a
+refusal when the candidates disagree. Do not leave "first one wins" in place, because it reads as
+deterministic and is not. Then check whether the test is asserting a winner the implementation never
+defined: here the test encoded the bug, so it had to be rewritten rather than relaxed.
+
+Why this prevents recurrence: a map-ordered rule is invisible in review because the code is short and
+the comment states the intent the author wanted. The failure is also self-concealing: a single green
+run looks like confirmation, and the probability of observing the flip in one run is low enough that it
+reads as flake. Worse, the same read can return two different answers on consecutive invocations with
+no configuration change, so an operator who asks twice receives two answers and neither is wrong by any
+rule the contract states. Naming the ordering source is what turns "flaky test" into "the rule has no
+defined winner", and the two remedies are genuinely different: sorting makes the answer reproducible
+while still picking arbitrarily, refusing makes it correct.

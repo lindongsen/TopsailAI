@@ -117,18 +117,73 @@ func TestExecutorModelRegistryCombinesEveryCapableAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := (&Executor{registry: registry}).ModelRegistry(context.Background(), protocol.ModelRegistryQuery{})
-	if err != nil || len(result.Entries) != 2 {
-		t.Fatalf("result=%#v err=%v", result, err)
+	// Two adapters reporting different selections is a real disagreement, so the
+	// read reports the conflict instead of picking a winner. Picking one would
+	// make the answer depend on map iteration order, which is a scheduling
+	// outcome: the same read could report a different model on consecutive
+	// invocations with no configuration change.
+	if result.ErrorCode != protocol.ModelRegistrySelectionInvalid {
+		t.Fatalf("error_code=%q want %q", result.ErrorCode, protocol.ModelRegistrySelectionInvalid)
 	}
-	// The first adapter that reports a selection wins, so the answer never depends
-	// on configuration order.
-	if result.CurrentProfileID != "mp-a" || result.CurrentSource != protocol.ModelSourceWorkspace {
-		t.Fatalf("selection=%q source=%q", result.CurrentProfileID, result.CurrentSource)
+	if err == nil {
+		t.Fatal("a conflicting selection must be reported as an error")
+	}
+	if result.CurrentProfileID != "" || result.CurrentSource != protocol.ModelSourceUnknown {
+		t.Fatalf("selection=%q source=%q want empty/unknown", result.CurrentProfileID, result.CurrentSource)
+	}
+	// The entries list survives a selection conflict, because the model lists are
+	// valid even when the selection is not. Dropping them would turn a selection
+	// conflict into an unusable registry.
+	if len(result.Entries) != 2 {
+		t.Fatalf("entries=%d want 2", len(result.Entries))
 	}
 	// Freshness is the newest observation, because the combined answer is as fresh
 	// as its freshest part.
 	if result.ObservedAtMS != 2 {
 		t.Fatalf("observed_at_ms=%d want 2", result.ObservedAtMS)
+	}
+}
+
+// TestExecutorModelRegistryAcceptsAgreeingSelection proves the conflict check does
+// not fire when two adapters happen to report the same selection. Without this
+// case a conflict check that rejected every multi-adapter registry would pass the
+// disagreement test while breaking the ordinary deployment.
+func TestExecutorModelRegistryAcceptsAgreeingSelection(t *testing.T) {
+	registry := adapter.NewRegistry()
+	registry.RegisterType("first", func(context.Context, adapter.Config) (adapter.Adapter, error) {
+		return registryAdapter{registry: protocol.ModelRegistry{
+			Entries:          []protocol.ModelRegistryEntry{{ModelProfileID: "mp-a", Available: true}},
+			CurrentProfileID: "mp-a",
+			CurrentSource:    protocol.ModelSourceWorkspace,
+			ObservedAtMS:     1,
+		}}, nil
+	})
+	registry.RegisterType("second", func(context.Context, adapter.Config) (adapter.Adapter, error) {
+		return registryAdapter{registry: protocol.ModelRegistry{
+			Entries:          []protocol.ModelRegistryEntry{{ModelProfileID: "mp-b", Available: true}},
+			CurrentProfileID: "mp-a",
+			CurrentSource:    protocol.ModelSourceWorkspace,
+			ObservedAtMS:     2,
+		}}, nil
+	})
+	if _, err := registry.Configure(context.Background(), adapter.Config{AdapterID: "first", ProviderType: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.Configure(context.Background(), adapter.Config{AdapterID: "second", ProviderType: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := (&Executor{registry: registry}).ModelRegistry(context.Background(), protocol.ModelRegistryQuery{})
+	if err != nil {
+		t.Fatalf("an agreeing selection must not be an error: %v", err)
+	}
+	if result.ErrorCode != "" {
+		t.Fatalf("error_code=%q want empty", result.ErrorCode)
+	}
+	if result.CurrentProfileID != "mp-a" || result.CurrentSource != protocol.ModelSourceWorkspace {
+		t.Fatalf("selection=%q source=%q want mp-a/workspace", result.CurrentProfileID, result.CurrentSource)
+	}
+	if len(result.Entries) != 2 {
+		t.Fatalf("entries=%d want 2", len(result.Entries))
 	}
 }
 
