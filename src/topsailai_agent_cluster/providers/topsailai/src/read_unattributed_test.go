@@ -162,7 +162,7 @@ func TestUnattributedRowCannotBeOperated(t *testing.T) {
 // able to emit an empty selector.
 func TestControlActionRequiresSessionIdentifier(t *testing.T) {
 	catalog := controlCatalog{actions: map[string]controlAction{}, order: nil}
-	_, err := catalog.args(controlOperationPrefix+"soft_interrupt", "", json.RawMessage(`{}`))
+	_, err := catalog.args(controlOperationPrefix+"soft_interrupt", providerSessionTarget{}, json.RawMessage(`{}`))
 	if err == nil {
 		t.Fatal("control action accepted an empty session identifier")
 	}

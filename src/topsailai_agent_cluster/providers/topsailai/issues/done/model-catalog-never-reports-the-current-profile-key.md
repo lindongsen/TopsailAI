@@ -1,7 +1,7 @@
 ---
 maintainer: AI
 author: DawsonLin
-status: open
+status: resolved
 created: 2026-11-30
 ---
 

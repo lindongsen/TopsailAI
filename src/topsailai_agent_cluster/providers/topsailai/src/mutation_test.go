@@ -80,6 +80,15 @@ func liveTaskSessionTarget(t *testing.T, generation string) *target {
 	return &target{ResourceKind: resourceSession, ProviderResourceKey: key, ExpectedGeneration: generation}
 }
 
+// managerRowTarget returns the resolved manager row the argv builders address.
+//
+// The PID and the stdout kind are part of the address, so a builder test needs a
+// target that carries both. This helper keeps the fixture in one place: a test that
+// spelled its own target could assert a selector the production path never builds.
+func managerRowTarget() providerSessionTarget {
+	return providerSessionTarget{SessionID: "s-1", PID: 42}
+}
+
 // liveWorkspaceDocument reports the shared session row as a live process.
 func liveWorkspaceDocument(generation string) string {
 	return `{"items":[{"session_id":"s-1","filename":"row","pid":42,"process_generation":` + generation + `}]}`
@@ -207,7 +216,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{"action":"hard_interrupt"}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-a", "{}", "--json"},
+			want:      []string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-p", "42", "-a", "{}", "--json"},
 		},
 		{
 			name:      "soft interrupt with message",
@@ -215,7 +224,7 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{"action":"soft_interrupt","message":"wrap up"}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-a", `{"message":"wrap up"}`, "--json"},
+			want:      []string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-p", "42", "-a", `{"message":"wrap up"}`, "--json"},
 		},
 		{
 			name:      "soft interrupt without message",
@@ -223,7 +232,22 @@ func TestMutationArgvMatchesFixedProviderCommands(t *testing.T) {
 			target:    session,
 			payload:   `{"action":"soft_interrupt"}`,
 			answers:   map[string][]runnerAnswer{authorityCall: answer(liveWorkspaceDocument("7"))},
-			want:      []string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-a", "{}", "--json"},
+			want:      []string{"runtime", "control", "soft_interrupt", "-s", "s-1", "-p", "42", "-a", "{}", "--json"},
+		},
+		{
+			// A member agent writes only `.task.stdout`, so the provider cannot
+			// resolve it unless `--is-task` is passed. Without the flag the
+			// provider resolves the manager row, which means an interrupt aimed
+			// at a member agent would signal the manager instead of failing
+			// visibly. This case is what distinguishes the complete selector
+			// from the session-only one: every other interrupt case uses a
+			// manager row, where the flag is legitimately absent.
+			name:      "hard interrupt on a member agent",
+			operation: operationExecutionInterrupt,
+			target:    liveTaskSessionTarget(t, "7"),
+			payload:   `{"action":"hard_interrupt"}`,
+			answers:   map[string][]runnerAnswer{authorityCall: answer(liveTaskWorkspaceDocument("7"))},
+			want:      []string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-p", "77", "--is-task", "-a", "{}", "--json"},
 		},
 	}
 	for _, test := range tests {
@@ -731,8 +755,28 @@ func TestInterruptArgsRejectsAnUnsupportedAction(t *testing.T) {
 		`{"action":""}`,
 		`{}`,
 	} {
-		if _, err := interruptArgs("s-1", json.RawMessage(payload)); err == nil {
+		if _, err := interruptArgs(managerRowTarget(), json.RawMessage(payload)); err == nil {
 			t.Fatalf("payload %s was accepted, want a rejection", payload)
+		}
+	}
+}
+
+// TestInterruptArgsRefusesATargetWithoutAPID proves an interrupt cannot be built
+// for a target that carries no process identifier.
+//
+// An interrupt addresses a live process, so a target with no PID cannot prove which
+// process it reaches. Omitting the flag instead of refusing would produce the
+// session-only form, which the provider resolves to the manager row: an interrupt
+// aimed at a member agent would then signal the manager, and the operator would read
+// a successful receipt for a process they never addressed. Refusing here keeps the
+// failure visible and keeps the provider call from happening at all.
+func TestInterruptArgsRefusesATargetWithoutAPID(t *testing.T) {
+	for _, action := range []string{interruptActionSoft, interruptActionHard} {
+		payload := json.RawMessage(`{"action":"` + action + `"}`)
+		if _, err := interruptArgs(providerSessionTarget{SessionID: "s-1"}, payload); err == nil {
+			t.Fatalf("action %s with no PID was accepted, want a rejection", action)
+		} else if !strings.Contains(err.Error(), "requires an exact PID") {
+			t.Fatalf("action %s error = %v, want it to name the missing PID", action, err)
 		}
 	}
 }
@@ -747,11 +791,11 @@ func TestInterruptArgsRejectsAnUnsupportedAction(t *testing.T) {
 // is the only evidence that the text was not forwarded: a `{"message":...}` document
 // would mean the provider received text it cannot use.
 func TestInterruptArgsDropsTheMessageOnAHardInterrupt(t *testing.T) {
-	argv, err := interruptArgs("s-1", json.RawMessage(`{"action":"hard_interrupt","message":"not delivered"}`))
+	argv, err := interruptArgs(managerRowTarget(), json.RawMessage(`{"action":"hard_interrupt","message":"not delivered"}`))
 	if err != nil {
 		t.Fatalf("hard interrupt with a message was refused: %v", err)
 	}
-	want := []string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-a", "{}", "--json"}
+	want := []string{"runtime", "control", "hard_interrupt", "-s", "s-1", "-p", "42", "-a", "{}", "--json"}
 	if len(argv) != len(want) {
 		t.Fatalf("argv = %v, want %v", argv, want)
 	}
@@ -774,7 +818,7 @@ func TestInterruptArgsSendsNoMessageDocumentWhenTheTextIsEmpty(t *testing.T) {
 		`{"action":"soft_interrupt"}`,
 		`{"action":"soft_interrupt","message":""}`,
 	} {
-		argv, err := interruptArgs("s-1", json.RawMessage(payload))
+		argv, err := interruptArgs(managerRowTarget(), json.RawMessage(payload))
 		if err != nil {
 			t.Fatalf("payload %s: %v", payload, err)
 		}

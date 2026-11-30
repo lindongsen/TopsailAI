@@ -2342,3 +2342,75 @@ into a refused one, which is a capability loss that no test would catch because 
 written to assert the new refusal. Reading the call site turns "this check is missing" into "this
 check was deliberately not applied here", and the two-direction probe separates the field that
 matters from the field that merely correlates with the failure.
+
+## A builder that spells its own argv is the one that omits part of the address
+
+Trigger: `execution.interrupt` on a member agent did nothing, and the receipt still said success.
+`interruptArgs` (`providers/topsailai/src/mutation_argv.go:237`) built
+`runtime control <action> -s <session> -a <json> --json`, omitting both the PID and `--is-task`. The
+provider's `resolve_runtime_target` (`cli/cli_topsailai/runtime_target.py:169-216`) defaults
+`is_task=False` and filters rows by stdout kind through `_STDOUT_SUFFIXES` (`:132`), so with no PID
+and no kind the only row that can match is the manager row. The interrupt was therefore delivered to
+the manager by construction, and because that target exists, nothing failed.
+
+Action: when a row-addressed operation needs an argv, call the shared builder instead of spelling one.
+Here `runtimeDeliveryArgs` (`mutation_argv.go:140-142`) and `runtimeLogArgs` (`output.go:54-68`)
+already carried the complete selector, and `interruptArgs` was the only builder that wrote its own.
+When a builder must be new, derive it from the existing one and refuse a target that cannot supply the
+full address: a non-positive PID is now rejected with `requires an exact PID` rather than silently
+omitted. Then sweep every builder in the package and tabulate PID and kind per surface, because the
+defect is per-builder rather than per-feature.
+
+Why this prevents recurrence: a session-only selector is a valid argv that the provider accepts, so
+the failure is not an error but a wrong-target success. The receipt is honest about what it did and
+dishonest about what the operator asked for, and no log line distinguishes the two. The shared builder
+is what makes the omission structurally impossible, and the sweep is what finds the one site that
+opted out of it. This is the same class as the earlier model-catalog defect, which omitted only the
+kind and therefore failed loudly; omitting the PID as well converts a visible failure into a silent
+misdirection, which is strictly worse.
+
+## A capability gap inferred from a configuration schema is not a capability gap
+
+Trigger: after fixing the interrupt selector, I reported to the human that `ctl.<action>` could not
+address a member agent, because the catalog template only supported `{session}` and `{payload}`. The
+human corrected it: `ctl` acts on a process, so an independent agent process is controllable. The
+correction was right, and the provider source proves it three ways: the control socket path is
+`{session}.{pid}.session` (`cli/cli_topsailai/runtime_operations.py:133-144`), `runtime control`
+registers `-p` and `--is-task` (`runtime_cli.py:99-111`) and wires them into target resolution
+(`:361-362`), and running the real CLI with and without those flags returns different error codes
+(`target_not_found` versus `stale_target`), which proves the flags change which row is resolved.
+
+Action: when a capability looks absent, separate the two questions before reporting either. Ask what
+the performing component can do, and ask what the caller's configuration can express. Here the
+provider could address a process all along; only the Provider's own argv construction and the catalog
+schema could not express it. A gap in the caller's schema is a defect in the caller, never a
+limitation of the callee. Prove the callee's surface by running it, and state which component the
+evidence came from.
+
+Why this prevents recurrence: a configuration schema is written by the same project that has the
+defect, so it describes the defect rather than the capability. Reading it feels like reading the
+contract, and it produces a confident claim about another component's limits. The claim then closes
+the investigation: a "provider limitation" is not something the Provider project would fix, so the
+defect stays. This is the recorded lesson about checking a capability gap against the provider's real
+surface, in a new disguise: there the gap was assumed from documentation, here it was assumed from a
+schema the Cluster itself owns. The tell is that the limitation is expressible only in terms of the
+caller's placeholders, never in terms of what the callee rejects.
+
+## Appending a selector is safer than letting a template supply it
+
+Trigger: the fix for the control selector could have added a `{pid}` placeholder to the catalog
+contract, which would have required every operator to edit every template and would have left the
+omission possible. Instead the Provider appends `-p <pid>` and `--is-task` itself, and refuses a
+template that names them.
+
+Action: when a value is required for correctness and is already known by the component that builds the
+argv, append it there rather than exposing it as a template placeholder. Then refuse the same token in
+the template, because a duplicate selector is rejected by the provider CLI with a usage error and
+would surface as a broken action rather than a broken catalog. Verify the append position against the
+real CLI: appending after `--json` is accepted, and a second `-p` is refused.
+
+Why this prevents recurrence: a placeholder is an option, and an option that must be present is a
+defect waiting for the first operator who omits it. The omission is silent in the worst direction,
+because a session-only argv is valid and reaches a different agent. Appending makes the complete
+address structural, and the load-time refusal converts a runtime usage error into a startup error
+that names the offending token.

@@ -472,7 +472,17 @@ func (p *provider) modelResult(entries []modelEntry, currentName string, online 
 		if !online {
 			available, reason = modelAvailability(entry)
 		}
-		result.Profiles = append(result.Profiles, modelProfileFact{resourceModelProfile, key, boundedString(entry.Name, 256), modelCurrentState(entry.Name, currentName), available, reason})
+		// The current profile is named by the same comparison that produces
+		// current_state, so the key and the per-row marker cannot disagree. At most
+		// one entry can match, because collapseModels keeps one entry per name and
+		// the comparison is exact name equality; an unobserved current name yields
+		// unknown and therefore no key, which is an observation rather than a
+		// missing field.
+		state := modelCurrentState(entry.Name, currentName)
+		if state == modelCurrentYes {
+			result.CurrentProviderResourceKey = key
+		}
+		result.Profiles = append(result.Profiles, modelProfileFact{resourceModelProfile, key, boundedString(entry.Name, 256), state, available, reason})
 	}
 	return result, nil
 }

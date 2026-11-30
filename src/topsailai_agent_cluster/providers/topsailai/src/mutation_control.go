@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -222,6 +223,15 @@ func validateControlCommand(command []string) error {
 			return err
 		}
 	}
+	// The Provider appends the process selector itself, so a template that names
+	// one would produce a duplicate. The provider CLI rejects a repeated -p with a
+	// usage error, which would surface as a broken action rather than a broken
+	// catalog, so the mistake is refused here instead.
+	for _, token := range command {
+		if token == "-p" || token == "--pid" || token == "--is-task" {
+			return fmt.Errorf("command token %q must not be set: the Provider appends the process selector", token)
+		}
+	}
 	return nil
 }
 
@@ -266,18 +276,31 @@ func (c controlCatalog) contracts() []namedContract {
 // nobody configured never reaches the provider even if a caller submits it
 // directly instead of going through capability admission.
 //
-// sessionID is the provider session identifier, not the opaque mapping key: the
-// provider CLI addresses a session by its own identifier, and the mapping key is a
-// Cluster-side spelling that never leaves the Endpoint.
-func (c controlCatalog) args(operation, sessionID string, payload json.RawMessage) ([]string, error) {
+// The target carries the provider session identifier, not the opaque mapping key:
+// the provider CLI addresses a session by its own identifier, and the mapping key
+// is a Cluster-side spelling that never leaves the Endpoint.
+//
+// A control action addresses one process, not one session. The provider builds the
+// control socket path as "{session}.{pid}.session", so a session-only selector
+// reaches whichever row the provider resolves first, which is the manager. The
+// selector is therefore appended here rather than left to the catalog template: a
+// template that could omit it would silently control the wrong agent, and the
+// provider would still report success because that agent exists.
+func (c controlCatalog) args(operation string, target providerSessionTarget, payload json.RawMessage) ([]string, error) {
 	if !strings.HasPrefix(operation, controlOperationPrefix) {
 		return nil, fmt.Errorf("%w: provider control operation is required", errInvalidRequest)
 	}
 	// A control action addresses one session, so a row that reports no session
 	// identifier cannot be controlled. Refusing here keeps the unattributed row
 	// listable without letting an empty selector reach the provider.
-	if strings.TrimSpace(sessionID) == "" {
+	if strings.TrimSpace(target.SessionID) == "" {
 		return nil, fmt.Errorf("%w: control operation %q requires a session identifier, and this row reports none", errInvalidRequest, operation)
+	}
+	// A control action also addresses one process. A row with no PID cannot name
+	// the socket to write to, and falling back to a session-only selector would
+	// reach the manager instead of the agent the operator selected.
+	if target.PID <= 0 {
+		return nil, fmt.Errorf("%w: control operation %q requires an exact PID, and this row reports none", errInvalidRequest, operation)
 	}
 	name := strings.TrimPrefix(operation, controlOperationPrefix)
 	action, ok := c.actions[name]
@@ -292,11 +315,33 @@ func (c controlCatalog) args(operation, sessionID string, payload json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	encoded, err = controlTargetPayload(action, sessionID, encoded)
+	encoded, err = controlTargetPayload(action, target.SessionID, encoded)
 	if err != nil {
 		return nil, err
 	}
-	return controlCommand(action, sessionID, encoded)
+	argv, err := controlCommand(action, target.SessionID, encoded)
+	if err != nil {
+		return nil, err
+	}
+	return controlSelectorArgs(argv, target), nil
+}
+
+// controlSelectorArgs appends the process selector to a configured template.
+//
+// The provider CLI accepts -p and --is-task on any runtime subcommand, so the
+// selector is appended rather than substituted. Appending keeps the catalog
+// contract unchanged: an operator template still names only the action and the
+// payload, and the Provider supplies the address. A template that already carries
+// a selector is refused at load time, because two spellings of the same selector
+// would make the provider reject the argv with a usage error at execution.
+func controlSelectorArgs(argv []string, target providerSessionTarget) []string {
+	selected := make([]string, 0, len(argv)+3)
+	selected = append(selected, argv...)
+	selected = append(selected, "-p", strconv.FormatInt(target.PID, 10))
+	if target.IsTask {
+		selected = append(selected, "--is-task")
+	}
+	return selected
 }
 
 // controlPayload normalizes the operator payload into one JSON object.

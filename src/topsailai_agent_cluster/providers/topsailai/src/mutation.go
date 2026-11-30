@@ -179,7 +179,10 @@ func (p *provider) mutationArgs(ctx context.Context, request request, operation 
 		// The catalog template expands {session} into the provider session
 		// identifier, never the opaque mapping key: the provider CLI takes a
 		// session identifier, and the mapping key is a Cluster-side spelling.
-		return p.control.args(operation, resolved.SessionID, request.Payload)
+		// The resolved target also carries the PID and the stdout kind, because a
+		// control action addresses one process and the Provider appends that
+		// selector itself.
+		return p.control.args(operation, resolved, request.Payload)
 	}
 	switch operation {
 	case operationAgentStart:
