@@ -288,7 +288,9 @@ def stream_file(
             the session's named pipe.
         runtime_raw: Use the simple curses-free raw streaming mode.
         tail_lines: Number of recent log lines to echo on startup.
-        default_session_pid: Parent session PID used to resolve session metadata.
+        default_session_pid: Parent session PID, used only as a fallback when the
+            watched file carries no PID of its own; the watched file's own PID
+            owns its metadata and history.
     """
     previous_scope = state.current_scope
     previous_session_id = state.current_session_id
