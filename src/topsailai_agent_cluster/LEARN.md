@@ -2269,3 +2269,50 @@ one: it returns success for a package that cannot be installed, so a broken depe
 certified as correct and the defect surfaces later as a refused install on a node. The negative
 control is what separates "the solver accepted it" from "no solver ran", and it costs one extra
 package build.
+
+## A selector that is part of the address must be threaded through every argv builder
+
+Trigger: `model` failed on a member agent with an opaque `502 provider_error`, while the same command
+worked on a manager row. `providerSessionTarget.IsTask` was decoded from the opaque `provider_target`
+slot and carried into `onlineModels`, then dropped: `modelInstructionKwargsWithPID` and
+`modelInstructionArgs` built `runtime control call_instruction -s <session> [-p <pid>] -a <json>
+--json` with no `--is-task`. The provider resolves a row by scanning the stdout kind it was told to
+expect and defaults to the session kind, so a member agent — which writes only
+`{session}.{pid}.{task_id}.task.stdout` — was invisible and the provider answered `target_not_found`
+for a row that existed and was alive. `runtimeLogArgs` and `runtimeDeliveryArgs` already carried the
+flag, so the omission was a per-builder gap rather than a missing capability.
+
+Action: when a value selects which file family, record or row a provider call addresses, treat it as
+part of the address and thread it through every argv builder that addresses that resource. Build the
+shared selector prefix in one helper and have each builder append only its own payload, so a new
+builder cannot silently omit a selector. Prove it by asserting the exact argv for a task target and
+for a manager target in the same test, then remove the flag and confirm the task case fails: a test
+that only asserts the session-only form cannot see the omission.
+
+Why this prevents recurrence: the flag is optional in the provider's own grammar, so omitting it
+produces a valid command that addresses a different row rather than an error. The failure is
+therefore a "not found" for something that exists, which sends the investigation to identity mapping
+and inventory instead of to the argv. Two builders that must agree are two builders that drift, and
+the drift is invisible in a diff because each builder is correct on its own.
+
+## A fallback that is unreachable is not a fallback
+
+Trigger: the same defect. `models()` routed to `onlineModels` whenever the slot was exact and
+`PID > 0`, and `offlineModels` — which reads `models list --json` and `session info` and needs no live
+process — was the intended answer for a row whose process had exited. A dead row keeps a positive PID
+from the last committed inventory, so the online branch was always chosen and the offline path could
+never run. The provider answered `stale_target` and the operator saw a provider failure for a row that
+simply had no live process.
+
+Action: when a read has an online path and an offline path, decide the branch on evidence that the
+online path can actually serve, not on a field that merely looks like liveness. Prefer attempting the
+online path and falling back on the provider's own "cannot resolve this target" codes, because only
+the provider knows whether the row is addressable. Fall back on exactly those codes and report every
+other failure, so a real fault is never masked by a fallback. Prove the fallback by removing it and
+confirming the test fails with the provider's own reason.
+
+Why this prevents recurrence: a positive PID reads as proof of a live process, and it is proof of
+nothing more than "a process once had this PID". The branch condition looks correct in review because
+it names the field the online call needs. The consequence is that the fallback is dead code that
+still compiles and still looks like protection, so the defect appears as a provider fault rather than
+as an unreachable branch.

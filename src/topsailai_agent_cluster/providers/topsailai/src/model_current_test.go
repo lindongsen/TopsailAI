@@ -12,7 +12,7 @@ func TestCurrentModelNameReadsTheRegisteredInstruction(t *testing.T) {
 	runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{
 		"runtime\x00control\x00call_instruction\x00-s\x00s-1\x00-a\x00{\"args\":null,\"instruction\":\"agent.llm\"}\x00--json": answer(`{"ok":true,"response":{"status":"ok","result":"fast"}}`),
 	}}
-	got := fixedProvider(runner).currentModelName(context.Background(), "s-1", 0)
+	got := fixedProvider(runner).currentModelName(context.Background(), "s-1", 0, false)
 	if got != "fast" {
 		t.Fatalf("currentModelName = %q, want %q", got, "fast")
 	}
@@ -40,7 +40,7 @@ func TestCurrentModelNameIsUnavailableRatherThanFatal(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			runner := &scriptedRunner{t: t, answers: map[string][]runnerAnswer{key: {testCase.answer}}}
-			if got := fixedProvider(runner).currentModelName(context.Background(), "s-1", 0); got != "" {
+			if got := fixedProvider(runner).currentModelName(context.Background(), "s-1", 0, false); got != "" {
 				t.Fatalf("currentModelName = %q, want an empty name", got)
 			}
 		})

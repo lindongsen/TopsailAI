@@ -349,19 +349,45 @@ func (p *provider) models(ctx context.Context, requested *target, raw json.RawMe
 		}
 	}
 	if exact && resolved.PID > 0 {
-		return p.onlineModels(ctx, resolved)
+		result, onlineErr := p.onlineModels(ctx, resolved)
+		if onlineErr == nil {
+			return result, nil
+		}
+		// A row whose process has exited still carries a positive PID from the last
+		// committed inventory, so the online instruction can fail for a target that
+		// exists. The offline catalog answers from the registry and the session
+		// record, neither of which needs a live process, so a dead row still gets a
+		// menu instead of a provider failure. Any other failure is a real fault and
+		// is reported rather than masked by a fallback.
+		if code := errorCode(onlineErr); code != providerTargetNotFoundCode && code != providerStaleTargetCode {
+			return modelResult{}, onlineErr
+		}
 	}
 	return p.offlineModels(ctx, requested, resolved, exact)
 }
 
+// onlineModels reads the catalog from the live agent through a registered
+// instruction.
+//
+// The instruction is addressed with the same two selectors every other runtime
+// surface uses, including the stdout kind, because a member agent writes only
+// `.task.stdout` and the provider would otherwise report `target_not_found` for a
+// row that exists and is alive.
 func (p *provider) onlineModels(ctx context.Context, target providerSessionTarget) (modelResult, error) {
-	args, err := modelInstructionKwargsWithPID(target.SessionID, target.PID, "agent.models", map[string]string{"json": "1"})
+	args, err := modelInstructionKwargsWithPID(target.SessionID, target.PID, target.IsTask, "agent.models", map[string]string{"json": "1"})
 	if err != nil {
 		return modelResult{}, err
 	}
+	stdout, stderr, runErr := p.runner.Run(ctx, args, nil)
+	if len(stdout) > maxModelBytes {
+		return modelResult{}, fmt.Errorf("provider response exceeds %d bytes", maxModelBytes)
+	}
+	if runErr != nil {
+		return modelResult{}, instructionFailure(stdout, stderr, runErr)
+	}
 	var envelope instructionEnvelope
-	if err := runJSON(ctx, p.runner, args, maxModelBytes, &envelope); err != nil {
-		return modelResult{}, err
+	if err := decodeJSONDocument(stdout, &envelope, false); err != nil {
+		return modelResult{}, fmt.Errorf("decode TopsailAI CLI response: %w", err)
 	}
 	if !envelope.OK || envelope.ErrorCode != "" || envelope.Response == nil || envelope.Response.Status != "ok" {
 		return modelResult{}, errorsNew("agent.models returned invalid response")
@@ -379,6 +405,32 @@ func (p *provider) onlineModels(ctx context.Context, target providerSessionTarge
 		entries = append(entries, modelEntry{Name: item.Name, Enabled: &enabled})
 	}
 	return p.modelResult(entries, document.CurrentModel, true)
+}
+
+// instructionFailure classifies a control call that exited non-zero.
+//
+// The provider prints its own envelope on stdout even when it exits non-zero, so
+// the document is inspected before the exit status. A target the provider cannot
+// resolve is a normal outcome of a read rather than a fault, and it is reported as
+// a coded error so the caller can fall back instead of presenting a provider
+// failure for a row that simply has no live process.
+func instructionFailure(stdout, stderr []byte, runErr error) error {
+	var probe struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if len(stdout) > 0 {
+		if err := decodeJSONDocument(stdout, &probe, false); err == nil {
+			switch probe.ErrorCode {
+			case providerTargetNotFoundCode:
+				return codedError{code: providerTargetNotFoundCode, message: "provider does not know this exact target"}
+			case providerStaleTargetCode:
+				return codedError{code: providerStaleTargetCode, message: "provider target process has exited"}
+			}
+		}
+	}
+	// Every other failure keeps the provider's own reason, because the document is
+	// the only place a control call states why it failed and stderr is usually empty.
+	return fmt.Errorf("TopsailAI CLI failed: %w: %s", runErr, providerFailureDetail(stdout, stderr))
 }
 
 func (p *provider) offlineModels(ctx context.Context, requested *target, resolved providerSessionTarget, exact bool) (modelResult, error) {
