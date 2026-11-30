@@ -28,7 +28,17 @@ const (
 // code, and it is distinct from providerSessionNotFoundCode because the two arrive
 // on different surfaces: this one comes from a control call, the other from a
 // session read.
+//
+// It is also what a control call reports when the requested stdout kind does not
+// contain the row, which is why the selector must carry `--is-task` for a member
+// agent: the row exists, but the provider was told to look in the wrong file family.
 const providerTargetNotFoundCode = "target_not_found"
+
+// providerStaleTargetCode is the provider's own code for a control call whose
+// resolved row no longer has a live process. It is a normal outcome of a read
+// rather than a fault, so the caller falls back to the offline catalog instead of
+// reporting a provider failure.
+const providerStaleTargetCode = "stale_target"
 
 // instructionEnvelope is the provider's control-call envelope.
 //
@@ -60,8 +70,8 @@ type instructionEnvelope struct {
 // answer: the operator learns that the Endpoint did not observe the current model,
 // rather than being told the session uses nothing. Failing the whole catalog read
 // would take the menu away because one observation was unavailable.
-func (p *provider) currentModelName(ctx context.Context, sessionID string, pid int64) string {
-	args, err := modelInstructionArgs(sessionID, pid, "agent.llm", nil)
+func (p *provider) currentModelName(ctx context.Context, sessionID string, pid int64, isTask bool) string {
+	args, err := modelInstructionArgs(sessionID, pid, isTask, "agent.llm", nil)
 	if err != nil {
 		return ""
 	}
@@ -98,7 +108,33 @@ func (p *provider) sessionModelName(ctx context.Context, sessionID string) strin
 	return strings.TrimSpace(document.ModelName)
 }
 
-func modelInstructionKwargsWithPID(sessionID string, pid int64, instruction string, kwargs map[string]string) ([]string, error) {
+// modelInstructionSelector builds the shared selector prefix for one registered
+// instruction.
+//
+// A session may run several agents at once: the manager writes
+// `{session}.{pid}.session.stdout` while each member agent writes
+// `{session}.{pid}.{task_id}.task.stdout`, and all of them share one session ID.
+// The provider resolves the target by scanning the stdout kind it was told to
+// expect, and it defaults to the session kind, so a member row is invisible
+// unless `--is-task` is passed. The flag is therefore part of the address rather
+// than a display hint.
+//
+// This mirrors runtimeLogArgs and runtimeDeliveryArgs, which already carry the
+// same two selectors, so one spelling of "address this exact agent" serves every
+// runtime surface. The prefix is built here rather than at each call site so the
+// two instruction forms cannot drift in flag order or in the selector.
+func modelInstructionSelector(sessionID string, pid int64, isTask bool) []string {
+	argv := []string{"runtime", "control", "call_instruction", "-s", sessionID}
+	if pid > 0 {
+		argv = append(argv, "-p", strconv.FormatInt(pid, 10))
+	}
+	if isTask {
+		argv = append(argv, "--is-task")
+	}
+	return argv
+}
+
+func modelInstructionKwargsWithPID(sessionID string, pid int64, isTask bool, instruction string, kwargs map[string]string) ([]string, error) {
 	document, err := json.Marshal(map[string]any{
 		"instruction": instruction,
 		"kwargs":      kwargs,
@@ -106,11 +142,7 @@ func modelInstructionKwargsWithPID(sessionID string, pid int64, instruction stri
 	if err != nil {
 		return nil, fmt.Errorf("encode %s instruction: %w", instruction, err)
 	}
-	argv := []string{"runtime", "control", "call_instruction", "-s", sessionID}
-	if pid > 0 {
-		argv = append(argv, "-p", strconv.FormatInt(pid, 10))
-	}
-	return append(argv, "-a", string(document), "--json"), nil
+	return append(modelInstructionSelector(sessionID, pid, isTask), "-a", string(document), "--json"), nil
 }
 
 func modelCurrentState(profileName, currentName string) string {
@@ -135,7 +167,11 @@ func modelCurrentState(profileName, currentName string) string {
 // ambiguous target rather than choosing a row, so a session identifier alone is not
 // an exact target. A non-positive pid omits the flag, which keeps the session-only
 // form available for a caller that genuinely has no row.
-func modelInstructionArgs(sessionID string, pid int64, instruction string, args []string) ([]string, error) {
+//
+// isTask selects the task stdout kind. It is not optional in practice: a member
+// agent writes only `.task.stdout`, so omitting the flag makes the provider report
+// `target_not_found` for a row that exists and is alive.
+func modelInstructionArgs(sessionID string, pid int64, isTask bool, instruction string, args []string) ([]string, error) {
 	document, err := json.Marshal(map[string]any{
 		"instruction": instruction,
 		"args":        args,
@@ -143,11 +179,7 @@ func modelInstructionArgs(sessionID string, pid int64, instruction string, args 
 	if err != nil {
 		return nil, fmt.Errorf("encode %s instruction: %w", instruction, err)
 	}
-	argv := []string{"runtime", "control", "call_instruction", "-s", sessionID}
-	if pid > 0 {
-		argv = append(argv, "-p", strconv.FormatInt(pid, 10))
-	}
-	return append(argv, "-a", string(document), "--json"), nil
+	return append(modelInstructionSelector(sessionID, pid, isTask), "-a", string(document), "--json"), nil
 }
 
 // modelInstructionKwargs builds the provider argv for one instruction whose
