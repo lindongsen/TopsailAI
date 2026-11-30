@@ -131,6 +131,68 @@ def test_nested_initialization_reuses_outer_capture(monkeypatch, capture_folder)
     assert len(list(capture_folder.iterdir())) == 1
 
 
+def test_task_context_never_opens_a_second_stdout(monkeypatch, capture_folder):
+    """A task body already owns stdout, so no session stdout may be opened.
+
+    ``ctxm_process_task`` wraps the task body in ``TeeOutput(task.stdout)``,
+    which assigns ``sys.stdout``. The startup tee must therefore skip opening a
+    session stdout, because a second open descriptor would make one process own
+    two stdout kinds and every stop selector would refuse it as ambiguous.
+    """
+    from topsailai.workspace.task import task_tool
+
+    monkeypatch.setattr(task_tool, "FOLDER_WORKSPACE_TASK", str(capture_folder))
+    monkeypatch.setattr(agent_shell, "FOLDER_WORKSPACE_TASK", str(capture_folder))
+    monkeypatch.setattr(agent_shell, "_get_agent_chat_impl", lambda **kwargs: print("task body"))
+
+    task = task_tool.TaskUtil("guard-probe")
+    with task_tool.ctxm_process_task(task):
+        agent_shell.get_agent_chat(session_id="guard-probe", need_project_workspace_lock=False)
+
+    names = sorted(path.name for path in capture_folder.iterdir())
+    task_stdout = [name for name in names if name.endswith(".task.stdout")]
+    session_stdout = [name for name in names if name.endswith(".session.stdout")]
+    assert task_stdout, f"the task body must write its own stdout, saw {names}"
+    assert session_stdout == [], f"the guard must skip the session stdout, saw {session_stdout}"
+
+
+def test_task_context_holds_exactly_one_stdout_descriptor(monkeypatch, capture_folder):
+    """The guard must leave one open stdout descriptor, not merely one file.
+
+    A file that exists but is closed is harmless; a second open descriptor is
+    what makes a stop selector see two owners for one process. This asserts the
+    descriptor count while the task body is still running.
+    """
+    from topsailai.workspace.task import task_tool
+
+    monkeypatch.setattr(task_tool, "FOLDER_WORKSPACE_TASK", str(capture_folder))
+    monkeypatch.setattr(agent_shell, "FOLDER_WORKSPACE_TASK", str(capture_folder))
+
+    observed = {}
+
+    def inspect(**kwargs):
+        """Record the stdout descriptors the task body holds right now."""
+        fd_dir = Path(f"/proc/{os.getpid()}/fd")
+        targets = []
+        for entry in fd_dir.iterdir():
+            try:
+                targets.append(os.readlink(entry))
+            except OSError:
+                continue
+        observed["stdout"] = [t for t in targets if t.endswith(".stdout")]
+        print("task body")
+
+    monkeypatch.setattr(agent_shell, "_get_agent_chat_impl", inspect)
+
+    task = task_tool.TaskUtil("fd-probe")
+    with task_tool.ctxm_process_task(task):
+        agent_shell.get_agent_chat(session_id="fd-probe", need_project_workspace_lock=False)
+
+    held = observed["stdout"]
+    assert len(held) == 1, f"expected one stdout descriptor, saw {held}"
+    assert held[0].endswith(".task.stdout"), f"the held descriptor must be the task stdout, saw {held}"
+
+
 def test_new_session_input_is_captured_before_agent_creation(monkeypatch, capture_folder):
     """Drive the real factory and input prompt without constructing an LLM."""
     from topsailai.workspace import input_tool
