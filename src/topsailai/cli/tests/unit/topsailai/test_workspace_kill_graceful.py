@@ -303,8 +303,34 @@ def test_observe_queries_only_the_target_row(row, tmp_path):
                                             "error_code": None, "message": None}})
     enrich = Mock(side_effect=_enrich_with(AGENT_WAITING))
     observe_graceful_states(row, str(tmp_path), enrich=enrich, collect=collect)
-    assert enrich.call_args.args[0] == [row]
+    # The agent-state collector receives one row, and that row states its own PID
+    # as its session PID so the pipe probe cannot fall back to a parent manager.
+    assert len(enrich.call_args.args[0]) == 1
+    probe_row = enrich.call_args.args[0][0]
+    assert probe_row["pid"] == row["pid"]
+    assert probe_row["session_pid"] == row["pid"]
+    assert probe_row["filename"] == row["filename"]
     assert collect.call_args.args[0] == [row]
+
+
+def test_observe_judges_a_task_row_by_its_own_pipe(row, tmp_path):
+    """A member is judged by its own pipe, never by its manager's pipe.
+
+    A task row's ``session_pid`` is its parent manager, and
+    ``is_session_pipe_open`` falls back to that value. Judging the member by the
+    manager's pipe would authorize a delivery the member cannot consume, so the
+    probe row must state the member's own PID instead.
+    """
+    task_row = dict(row, is_task=True, session_pid=999)
+    enrich = Mock(side_effect=_enrich_with(AGENT_WAITING))
+    collect = Mock(return_value={FILENAME: {"status": SESSION_IDLE,
+                                            "error_code": None, "message": None}})
+    observe_graceful_states(task_row, str(tmp_path), enrich=enrich, collect=collect)
+    probe_row = enrich.call_args.args[0][0]
+    assert probe_row["session_pid"] == task_row["pid"]
+    assert probe_row["session_pid"] != task_row["session_pid"]
+    # The caller's row is not mutated, so the lock-state key stays intact.
+    assert task_row["session_pid"] == 999
 
 
 def test_deliver_uses_the_existing_send_action(tmp_path):
@@ -374,3 +400,27 @@ def test_core_dispatches_graceful_flag(tmp_path, row, monkeypatch):
         ])
     assert raised.value.code == 0
     assert captured["argv"] == ["session-123", "-g", "77", "--graceful"]
+
+
+def test_deliver_carries_the_task_kind_to_the_transport(tmp_path):
+    """A task agent is addressed as the task kind, or the transport cannot find it.
+
+    A member writes only ``.task.stdout``, so a request that leaves ``is_task``
+    at its default makes the transport look for the session kind and report
+    ``target_not_found`` for a live member.
+    """
+    execute = Mock(return_value=_ok_result())
+    deliver_graceful_exit(
+        str(tmp_path), "session-123", 1234, is_task=True, execute=execute,
+    )
+    request = execute.call_args.args[0]
+    assert request.is_task is True
+    assert request.action == "send"
+    assert request.message == GRACEFUL_EXIT_MESSAGE
+
+
+def test_deliver_defaults_to_the_session_kind(tmp_path):
+    """A manager keeps the session kind, so the default is unchanged."""
+    execute = Mock(return_value=_ok_result())
+    deliver_graceful_exit(str(tmp_path), "session-123", 1234, execute=execute)
+    assert execute.call_args.args[0].is_task is False

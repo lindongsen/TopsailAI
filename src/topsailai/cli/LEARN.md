@@ -1445,3 +1445,41 @@ belong to the block being changed, including any fence that opens or closes it;
 after writing, print the whole section and count the fences rather than trusting
 the diff hunk. A markdown fence is structural, so an unbalanced fence silently
 turns the rest of the document into code.
+
+## A probe must reproduce the descriptor, not only the blocking state
+
+### Trigger
+
+`runtime stop --graceful` was reported as refusing a live member with
+`graceful_agent_not_waiting` and, after the gate was fixed, with
+`target_identity_unavailable`. Both were probe defects, not product defects, and
+each one pointed the investigation at a different innocent layer.
+
+The first probe waited with `with open(pipe, "r")`, which blocks inside `open()`
+on a FIFO (`wchan=wait_for_partner`) and therefore holds no descriptor yet, so
+`is_process_holding_file` correctly reported that the process did not hold the
+pipe. The second probe published its stdout file with a `with` block, so the
+descriptor was closed immediately and the process no longer held the file its
+row named, which the evidence chain correctly rejected.
+
+### Action taken
+
+Rewrote the probe to hold both descriptors for its whole lifetime, using the
+same primitives the product uses: `os.open(pipe, O_RDONLY | O_NONBLOCK)` plus
+`select` for the input pipe, and a long-lived `os.open(stdout, O_WRONLY |
+O_CREAT)` for the stdout file. Verified with `ls -l /proc/<pid>/fd` that both
+descriptors are present before running the command, then re-ran the end to end
+checks: a member and a manager both stopped gracefully with `pipe_written`, a
+SIGTERM stop killed only the member, and a process holding stdout but no pipe was
+refused with `graceful_agent_not_waiting` and left alive.
+
+### Why this prevents recurrence
+
+A probe is a claim about the state the product inspects, and the product inspects
+descriptors, not intentions. Waiting on a FIFO and holding a FIFO are different
+states, and writing a file and holding it open are different states, so a probe
+that reproduces only the visible behaviour will fail a check that is actually
+correct. Before trusting a probe's verdict, read `/proc/<pid>/fd` and confirm the
+exact descriptors the product's evidence chain looks for are present; when a
+probe fails, suspect the probe before the product, and say which of the two the
+evidence supports.

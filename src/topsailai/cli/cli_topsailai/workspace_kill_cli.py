@@ -116,25 +116,28 @@ def _valid_pid(pid) -> bool:
     return type(pid) is int and 1 < pid <= 2147483647 and pid != os.getpid()
 
 
-def _resolve_target(
+def _collect_candidates(
     session_id: str,
-    expected_generation: int,
     rows: list[dict],
     *,
     identity_probe: Callable[[int], Optional[tuple[int, int]]] = _process_identity,
     absence_probe: Callable[[int], bool],
     relation_probe: Callable[[int, str], bool] = is_process_holding_file,
-) -> KillTarget:
-    """Select one live original instance and require its expected generation.
+) -> tuple[list[KillTarget], bool]:
+    """Collect every live instance of one session with its immutable identity.
 
     A session may run several agents at once: the manager writes
     ``{session}.{pid}.session.stdout`` while each task agent writes
     ``{session}.{pid}[.{task_id}].task.stdout``, and all of them share one
-    session ID. The generation is the process start token, so two live
-    processes can never share it; selecting by that exact value therefore names
-    one process instead of guessing among siblings. Candidates are still
-    collected in full, so a request that matches no live instance is reported as
-    a generation mismatch rather than as a missing target.
+    session ID. Every candidate therefore carries the process start token, so a
+    caller can select one instance by an exact value instead of guessing among
+    siblings.
+
+    Returns:
+        The candidates in discovery order and whether any row could not be
+        verified. The flag separates "no live instance exists" from "an instance
+        exists but its identity could not be proven", because the caller's next
+        action differs.
     """
     candidates: list[KillTarget] = []
     uncertain = False
@@ -162,6 +165,30 @@ def _resolve_target(
             uncertain = True
             continue
         candidates.append(KillTarget(pid, identity[1], identity, row["filename"]))
+    return candidates, uncertain
+
+
+def _resolve_target(
+    session_id: str,
+    expected_generation: int,
+    rows: list[dict],
+    *,
+    identity_probe: Callable[[int], Optional[tuple[int, int]]] = _process_identity,
+    absence_probe: Callable[[int], bool],
+    relation_probe: Callable[[int, str], bool] = is_process_holding_file,
+) -> KillTarget:
+    """Select one live original instance and require its expected generation.
+
+    The generation is the process start token, so two live processes can never
+    share it; selecting by that exact value therefore names one process instead
+    of guessing among siblings. Candidates are still collected in full, so a
+    request that matches no live instance is reported as a generation mismatch
+    rather than as a missing target.
+    """
+    candidates, uncertain = _collect_candidates(
+        session_id, rows, identity_probe=identity_probe,
+        absence_probe=absence_probe, relation_probe=relation_probe,
+    )
     matching = [item for item in candidates if item.generation == expected_generation]
     if len(matching) > 1:
         raise WorkspaceKillError("multiple_live_instances")
@@ -169,6 +196,39 @@ def _resolve_target(
         return matching[0]
     if candidates:
         raise WorkspaceKillError("generation_mismatch")
+    category = "target_identity_unavailable" if uncertain else "target_not_alive"
+    raise WorkspaceKillError(category)
+
+
+def _resolve_target_by_pid(
+    session_id: str,
+    expected_pid: int,
+    rows: list[dict],
+    *,
+    identity_probe: Callable[[int], Optional[tuple[int, int]]] = _process_identity,
+    absence_probe: Callable[[int], bool],
+    relation_probe: Callable[[int, str], bool] = is_process_holding_file,
+) -> KillTarget:
+    """Select one live instance by its exact PID inside one session.
+
+    The PID is the selector a runtime scope already carries, so it is matched
+    against the same verified candidates the generation path uses: the row must
+    own its filename, the process must be alive, and it must still hold that
+    exact file. A PID that belongs to another session is reported as a mismatch
+    instead of being signalled, because a session and its task child share one
+    session ID and a PID alone does not prove which session the caller meant.
+    """
+    candidates, uncertain = _collect_candidates(
+        session_id, rows, identity_probe=identity_probe,
+        absence_probe=absence_probe, relation_probe=relation_probe,
+    )
+    matching = [item for item in candidates if item.pid == expected_pid]
+    if len(matching) > 1:
+        raise WorkspaceKillError("multiple_live_instances")
+    if matching:
+        return matching[0]
+    if candidates:
+        raise WorkspaceKillError("pid_mismatch")
     category = "target_identity_unavailable" if uncertain else "target_not_alive"
     raise WorkspaceKillError(category)
 
@@ -226,6 +286,8 @@ _KILL_ERROR_MESSAGES = {
         "No live process instance holds this session's stdout file",
     "generation_mismatch":
         "The live process generation differs from the requested generation",
+    "pid_mismatch":
+        "The requested PID is not a live instance of this session",
     "target_changed":
         "The process instance changed before the signal was delivered",
     "safe_signal_unsupported":
@@ -433,9 +495,14 @@ def _run_graceful(args, target: KillTarget, rows: list[dict], home: str,
         )
 
     task_dir = str(Path(home) / "workspace" / "task")
+    # The row that authorized the target also states which stdout kind names it,
+    # so the delivery is addressed to the same kind the evidence came from. A
+    # task agent writes only the task kind, and the transport cannot find it
+    # while it looks for the session kind.
+    is_task = bool(row.get("is_task"))
     try:
         result = (deliverer or deliver_graceful_exit)(
-            task_dir, session_id, target.pid,
+            task_dir, session_id, target.pid, is_task=is_task,
         )
     except Exception as error:
         return _graceful_failure(

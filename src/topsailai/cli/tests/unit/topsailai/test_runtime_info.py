@@ -524,7 +524,7 @@ class TestCliWiring:
 
         assert caught.value.code == 0
         output = capsys.readouterr().out
-        assert "logs, or info" in output
+        assert "logs, info, or stop" in output
         assert "topsailai runtime info -s SESSION -p PID" in output
 
     def test_real_entry_point_reports_session_not_found(self, tmp_path: Path):

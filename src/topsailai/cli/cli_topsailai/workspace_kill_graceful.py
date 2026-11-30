@@ -147,11 +147,16 @@ def observe_graceful_states(
 
         collect = collect_workspace_session_status
 
-    # The agent state is refreshed on this row only. The collector mutates the
-    # row in place, which is why the caller passes the discovered row rather
-    # than a copy: the same object is the one the target was resolved from.
-    enrich([row], home)
-    agent_status = _agent_state(row)
+    # The agent state is judged on the row's own pipe, never on its parent's.
+    # ``is_session_pipe_open`` checks the row PID and then the ``session_pid``
+    # fallback, and a task row's ``session_pid`` is its parent manager. Judging
+    # a member by its manager's pipe would authorize a delivery the member
+    # cannot consume, because the manager's pipe belongs to a different process.
+    # The probe row therefore states the row's own PID as its session PID, which
+    # makes the fallback resolve to the same process instead of the parent.
+    probe_row = dict(row, session_pid=row.get("pid"))
+    enrich([probe_row], home)
+    agent_status = _agent_state(probe_row)
 
     filename = row.get("filename")
     if not isinstance(filename, str) or not filename:
@@ -169,6 +174,7 @@ def deliver_graceful_exit(
     session_id: str,
     pid: int,
     *,
+    is_task: bool = False,
     execute: Optional[Callable[..., Any]] = None,
 ) -> Any:
     """Deliver ``/exit`` through the existing FIFO transport.
@@ -184,6 +190,12 @@ def deliver_graceful_exit(
             rejects a plain string as a usage error before resolving a target.
         session_id: The verified session identity.
         pid: The verified process ID.
+        is_task: Which stdout kind names the target. A task agent writes only
+            ``{session}.{pid}[.{task_id}].task.stdout``, so the transport cannot
+            find it while it looks for the session kind. The caller already
+            knows the kind from the row it resolved, and passing it here is what
+            makes a member agent reachable instead of reported as
+            ``target_not_found``.
         execute: Optional seam replacing the runtime executor.
 
     Returns:
@@ -196,8 +208,9 @@ def deliver_graceful_exit(
     if not endpoint_dir.is_absolute():
         endpoint_dir = endpoint_dir.absolute()
     # A seam receives the same normalized request the real executor would, so a
-    # test cannot pass by delivering a different message.
-    request = RuntimeRequest(action="send", message=GRACEFUL_EXIT_MESSAGE)
+    # test cannot pass by delivering a different message or a different kind.
+    request = RuntimeRequest(action="send", message=GRACEFUL_EXIT_MESSAGE,
+                             is_task=is_task)
     if execute is None:
         from cli_topsailai.runtime_operations import execute_runtime_request
 
