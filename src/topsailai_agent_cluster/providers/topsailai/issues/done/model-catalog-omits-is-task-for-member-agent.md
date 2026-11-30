@@ -1,7 +1,7 @@
 ---
 maintainer: AI
 author: DawsonLin
-status: open
+status: resolved
 created: 2026-11-30
 ---
 
@@ -88,3 +88,26 @@ is the second defect.
 The Server's catch-all at `internal/server/model.go:103-104` collapses `target_not_found`,
 `stale_target` and genuine provider faults into one `502 provider_error` message. That is a separate
 reporting defect in the Cluster project, and it is why the operator could not see the real cause.
+
+## Resolution
+
+Fixed in `d70e4917`.
+
+1. `modelInstructionSelector` (`model_current.go`) now builds the shared selector prefix once and
+   appends `--is-task` for a task row. `modelInstructionKwargsWithPID` and `modelInstructionArgs` both
+   use it, so `onlineModels` and `modelSelectArgs` carry the flag and the two forms cannot drift.
+2. `models()` (`query.go`) attempts the online read and falls back to `offlineModels` only when the
+   provider reports `target_not_found` or `stale_target`. `instructionFailure` classifies those codes
+   from the provider's own envelope, which the provider prints even when it exits non-zero, and every
+   other failure keeps the provider's reason instead of being masked.
+3. `model_member_agent_test.go` asserts the exact argv for a member row and for a manager row, and
+   proves the dead-row fallback. Removing the flag fails three tests naming the missing `--is-task`;
+   removing the fallback fails the fallback test with `provider target process has exited`.
+
+Verified end to end with the built binary: the live manager row returns 9 profiles with exactly one
+`current_state: yes`. The member row that produced the original report lives on another host, so it
+could not be re-probed locally; the member case is covered by the exact-argv test instead.
+
+The Server catch-all at `internal/server/model.go:103-104` was left unchanged. The provider now
+answers a dead row from the offline catalog, so those codes no longer reach the Server, and adding a
+mapping for them would create an unreachable branch.
