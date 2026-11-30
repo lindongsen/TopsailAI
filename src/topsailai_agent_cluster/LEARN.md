@@ -2316,3 +2316,29 @@ nothing more than "a process once had this PID". The branch condition looks corr
 it names the field the online call needs. The consequence is that the fallback is dead code that
 still compiles and still looks like protection, so the defect appears as a provider fault rather than
 as an unreachable branch.
+
+## A defect claim about a missing guard must be disproved by the guard's own call site
+
+Trigger: a `model.catalog` read on a session row returned `502 provider model catalog read failed`,
+and the cause was recorded as "the query frame path has no empty-generation guard, while the command
+path does". That was wrong. The real cause was that the deployed Provider built the instruction
+without `--is-task`, so a member (task) agent row was invisible to the provider's resolver. The wrong
+root cause survived because it was plausible: the command path really does reject an empty generation
+(`internal/endpoint/executor.go:241`), and the query frame path really has no such check.
+
+Action: before recording a missing guard as a root cause, read the call site that would have to pass
+the guarded value. Here `internal/adapter/genericcli/adapter.go:491` calls
+`providerTarget(ctx, query.Target, false)` for every query, and the `true` form appears only at `:957`
+for operations that need a live generation. The absence of the guard is therefore a deliberate
+decision, not an omission, and adding it would refuse reads that currently succeed. Then prove the
+hypothesis both ways with the same request shape: a manager row with an empty generation succeeded
+(`{"ok":true,...}`), and a member row failed with a non-empty generation. One direction alone would
+have left the wrong cause standing.
+
+Why this prevents recurrence: a missing guard is the most attractive explanation for a refusal,
+because the codebase already contains the guard somewhere else and the asymmetry looks like an
+oversight. The suggested fix is small, plausible and passes review, and it converts a working read
+into a refused one, which is a capability loss that no test would catch because the test would be
+written to assert the new refusal. Reading the call site turns "this check is missing" into "this
+check was deliberately not applied here", and the two-direction probe separates the field that
+matters from the field that merely correlates with the failure.

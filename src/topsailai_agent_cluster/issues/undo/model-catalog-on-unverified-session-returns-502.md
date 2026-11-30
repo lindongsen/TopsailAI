@@ -10,6 +10,27 @@ programming_language: go
 
 # A model catalog read on an unverified session returns 502 instead of generation_required
 
+> **Correction, 2026-11-30: the root cause recorded below is wrong. This issue is superseded and
+> moved to `issues/undo/`. Do not implement the suggested fix.**
+>
+> The real cause is that the deployed Provider builds the model-catalog instruction without
+> `--is-task`, so a member (task) agent row is invisible to the provider's resolver. That defect is
+> recorded and resolved in
+> `providers/topsailai/issues/done/model-catalog-omits-is-task-for-member-agent.md` and fixed by
+> `d70e4917`.
+>
+> The generation hypothesis below is disproved by three facts:
+>
+> | Fact | Evidence |
+> |---|---|
+> | A query frame deliberately does not require a generation | `internal/adapter/genericcli/adapter.go:491` calls `providerTarget(ctx, query.Target, false)`; the `true` form is used only for operations that need a live generation (`:957`) |
+> | A manager row with an **empty** generation succeeds | probe against the deployed `9941b573` binary: `{"ok":true,"query_result":{"profiles":[...]}}` |
+> | A member row fails even with a **non-empty** generation | same binary, same request shape, `provider_error: target_not_found` |
+>
+> Adding a `generation_required` guard to `modelCatalogFrame` would therefore refuse reads that
+> currently succeed, which is a capability loss rather than a fix. The lesson is recorded in
+> `LEARN.md` as a defect claim that was not verified against the producer.
+
 ## Trigger
 
 Found during the read-only live test of the 1.5.3 release on 2026-11-30, while checking that the
