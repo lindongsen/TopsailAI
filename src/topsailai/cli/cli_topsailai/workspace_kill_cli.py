@@ -495,9 +495,14 @@ def _run_graceful(args, target: KillTarget, rows: list[dict], home: str,
         )
 
     task_dir = str(Path(home) / "workspace" / "task")
+    # The row that authorized the target also states which stdout kind names it,
+    # so the delivery is addressed to the same kind the evidence came from. A
+    # task agent writes only the task kind, and the transport cannot find it
+    # while it looks for the session kind.
+    is_task = bool(row.get("is_task"))
     try:
         result = (deliverer or deliver_graceful_exit)(
-            task_dir, session_id, target.pid,
+            task_dir, session_id, target.pid, is_task=is_task,
         )
     except Exception as error:
         return _graceful_failure(

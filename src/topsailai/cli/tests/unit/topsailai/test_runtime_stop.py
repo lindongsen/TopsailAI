@@ -260,3 +260,182 @@ def test_stop_reuses_the_shared_candidate_collector():
     assert hasattr(workspace_kill_cli, "_resolve_target_by_pid")
     # The generation path still exists and still selects by generation.
     assert hasattr(workspace_kill_cli, "_resolve_target")
+
+
+def _run_graceful(rows, pid, *, session_id=SESSION, json_mode=True,
+                  enrich=None, collect=None, deliverer=None, sender=None):
+    """Invoke run_stop in graceful mode with every seam replaced by a fake."""
+    sent = []
+
+    def default_sender(target, sig):
+        sent.append((target.pid, sig))
+        return "pidfd"
+
+    def default_enrich(items, home):
+        for item in items:
+            item["workspace_status"] = "input"
+
+    def default_collect(items):
+        return {item["filename"]: {"status": "idle", "error_code": None,
+                                   "message": None} for item in items}
+
+    code = run_stop(
+        session_id, pid, "/tmp/home", json_mode, graceful=True,
+        discover=lambda task_dir: rows,
+        identity_probe=_identity,
+        absence_probe=lambda pid: True,
+        relation_probe=lambda pid, path: True,
+        bound_signal_sender=sender or default_sender,
+        graceful_enrich=enrich or default_enrich,
+        graceful_collect=collect or default_collect,
+        graceful_deliverer=deliverer,
+    )
+    return code, sent
+
+
+def test_graceful_stop_delivers_exit_without_signalling(capsys):
+    """A cooperative stop writes /exit and never sends a signal."""
+    from unittest.mock import Mock
+
+    deliverer = Mock(return_value=Mock(ok=True, error_code=None, bytes_written=6))
+    rows = [_row(200), _row(300, is_task=True)]
+    code, sent = _run_graceful(rows, 300, deliverer=deliverer)
+    assert code == 0
+    # A graceful request must never signal, because the caller asked the agent
+    # to leave on its own.
+    assert sent == []
+    deliverer.assert_called_once()
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["ok"] is True
+    assert receipt["action"] == "stop"
+    assert receipt["delivery_state"] == "pipe_written"
+    assert receipt["response"]["graceful"] is True
+    assert receipt["response"]["message"] == "/exit"
+    assert receipt["response"]["exit_confirmed"] is False
+    assert receipt["response"]["session_status"] == "idle"
+    assert receipt["response"]["agent_status"] == "input"
+
+
+def test_graceful_stop_addresses_the_task_stdout_kind(capsys):
+    """A member is delivered to as a task agent, not as a session process.
+
+    The transport cannot find a task agent while it looks for the session kind,
+    so the kind the evidence came from must reach the deliverer.
+    """
+    from unittest.mock import Mock
+
+    deliverer = Mock(return_value=Mock(ok=True, error_code=None, bytes_written=6))
+    rows = [_row(200), _row(300, is_task=True)]
+    _run_graceful(rows, 300, deliverer=deliverer)
+    assert deliverer.call_args.kwargs["is_task"] is True
+
+
+def test_graceful_stop_addresses_the_session_stdout_kind(capsys):
+    """A manager is delivered to as a session process."""
+    from unittest.mock import Mock
+
+    deliverer = Mock(return_value=Mock(ok=True, error_code=None, bytes_written=6))
+    rows = [_row(200), _row(300, is_task=True)]
+    _run_graceful(rows, 200, deliverer=deliverer)
+    assert deliverer.call_args.kwargs["is_task"] is False
+
+
+def test_graceful_stop_refuses_a_busy_session(capsys):
+    """A processing lock refuses, because a task currently holds the session."""
+    from unittest.mock import Mock
+
+    deliverer = Mock(return_value=Mock(ok=True))
+    rows = [_row(200)]
+    code, sent = _run_graceful(
+        rows, 200, deliverer=deliverer,
+        collect=lambda items: {item["filename"]: {"status": "processing",
+                                                  "error_code": None,
+                                                  "message": None}
+                               for item in items},
+    )
+    assert code == 3
+    assert sent == []
+    deliverer.assert_not_called()
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["error_code"] == "graceful_session_busy"
+
+
+def test_graceful_stop_refuses_an_agent_not_waiting(capsys):
+    """A running agent refuses, because a delivered line would not be consumed."""
+    from unittest.mock import Mock
+
+    deliverer = Mock(return_value=Mock(ok=True))
+    rows = [_row(200)]
+
+    def enrich(items, home):
+        for item in items:
+            item["workspace_status"] = "running"
+
+    code, sent = _run_graceful(rows, 200, enrich=enrich, deliverer=deliverer)
+    assert code == 3
+    assert sent == []
+    deliverer.assert_not_called()
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["error_code"] == "graceful_agent_not_waiting"
+
+
+def test_graceful_stop_reports_a_delivery_failure(capsys):
+    """A failed write is exit 4 and never a success receipt."""
+    from unittest.mock import Mock
+
+    deliverer = Mock(return_value=Mock(ok=False, error_code="endpoint_missing"))
+    rows = [_row(200)]
+    code, sent = _run_graceful(rows, 200, deliverer=deliverer)
+    assert code == 4
+    assert sent == []
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["ok"] is False
+    assert receipt["error_code"] == "graceful_delivery_failed"
+    assert "endpoint_missing" in receipt["message"]
+
+
+def test_graceful_stop_rejects_an_unknown_pid_before_observation(capsys):
+    """A PID that no live instance carries is rejected before any state read."""
+    from unittest.mock import Mock
+
+    enrich = Mock()
+    collect = Mock()
+    deliverer = Mock()
+    rows = [_row(200)]
+    code, sent = _run_graceful(rows, 999, enrich=enrich, collect=collect,
+                               deliverer=deliverer)
+    assert code == 3
+    assert sent == []
+    enrich.assert_not_called()
+    collect.assert_not_called()
+    deliverer.assert_not_called()
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["error_code"] == "pid_mismatch"
+
+
+def test_normalize_accepts_graceful_for_stop():
+    """The flag is a stop modifier and reaches the request."""
+    request = normalize(build_parser().parse_intermixed_args(
+        ["stop", "-s", SESSION, "-p", "1", "--graceful"]))
+    assert isinstance(request, RuntimeStopRequest)
+    assert request.graceful is True
+
+
+def test_normalize_defaults_graceful_to_false():
+    """Without the flag the request keeps its SIGTERM contract."""
+    request = normalize(build_parser().parse_intermixed_args(
+        ["stop", "-s", SESSION, "-p", "1"]))
+    assert request.graceful is False
+
+
+@pytest.mark.parametrize("argv", [
+    ["send", "-s", SESSION, "-p", "1", "-m", "hi", "--graceful"],
+    ["btw", "-s", SESSION, "-p", "1", "-m", "hi", "--graceful"],
+    ["control", "heartbeat", "-s", SESSION, "-p", "1", "--graceful"],
+    ["logs", "-s", SESSION, "-p", "1", "--graceful"],
+    ["info", "-s", SESSION, "-p", "1", "--graceful"],
+])
+def test_normalize_rejects_graceful_outside_stop(argv):
+    """A stop modifier passed to another action is rejected, not ignored."""
+    with pytest.raises(RuntimeUsageError):
+        normalize(build_parser().parse_intermixed_args(argv))

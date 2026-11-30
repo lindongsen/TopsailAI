@@ -110,6 +110,10 @@ def build_parser(control_actions=None):
     parser.add_argument("--is-task", action="store_true",
                         help=("select the task stdout kind instead of the session "
                               "stdout kind; a task agent writes only .task.stdout"))
+    parser.add_argument("--graceful", action="store_true",
+                        help=("stop: deliver the /exit message instead of SIGTERM. "
+                              "Requires an idle session lock and an agent waiting "
+                              "on its own input pipe; otherwise nothing is delivered"))
     parser.add_argument("--stdin", action="store_true", help="read bounded non-TTY UTF-8 input")
     parser.add_argument("-f", "--follow", action="store_true",
                         help="keep printing appended log records until interrupted")
@@ -177,20 +181,20 @@ def normalize(args):
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines") or args.follow
-                or args.is_task):
+                or args.is_task or args.graceful):
             raise RuntimeUsageError("Invalid info arguments")
         if session_id is None or pid is None:
             raise RuntimeUsageError("info requires both a session and a PID")
         return RuntimeInfoRequest(session_id=session_id, pid=pid,
                                   timeout=getattr(args, "timeout", None))
     if args.positionals and args.positionals[0] == "stop":
-        # ``stop`` signals one exact agent instance, so it accepts only the two
-        # selectors. Every delivery, log and transport option is rejected
-        # instead of being silently ignored, because a caller who passed a
-        # message or a timeout expected a different operation. Both selectors
-        # are required: one session may run several agents, so a session alone
-        # does not name the process to stop, and a PID alone does not prove
-        # which session the caller meant.
+        # ``stop`` acts on one exact agent instance, so it accepts only the two
+        # selectors plus the one action modifier. Every delivery, log and
+        # transport option is rejected instead of being silently ignored,
+        # because a caller who passed a message or a timeout expected a
+        # different operation. Both selectors are required: one session may run
+        # several agents, so a session alone does not name the process to stop,
+        # and a PID alone does not prove which session the caller meant.
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines") or args.follow
@@ -198,18 +202,25 @@ def normalize(args):
             raise RuntimeUsageError("Invalid stop arguments")
         if session_id is None or pid is None:
             raise RuntimeUsageError("stop requires both a session and a PID")
-        return RuntimeStopRequest(session_id=session_id, pid=pid)
+        return RuntimeStopRequest(session_id=session_id, pid=pid,
+                                  graceful=args.graceful)
     control_action = None
     if args.positionals and args.positionals[0] == "logs":
         count = getattr(args, "lines", 20)
         if (len(args.positionals) != 1 or instruction is not None or message is not None or
                 payload_text is not None or args.stdin or hasattr(args, "timeout") or
+                args.graceful or
                 not 1 <= count <= 10000 or (args.follow and args.json)):
             raise RuntimeUsageError("Invalid logs arguments")
         return RuntimeRequest("logs", lines=count, follow=args.follow,
                               is_task=args.is_task)
     if hasattr(args, "lines") or args.follow:
         raise RuntimeUsageError("Log options apply only to logs")
+    if args.graceful:
+        # ``--graceful`` is a stop modifier. Rejecting it here keeps a caller who
+        # passed it to send/btw/control from believing a cooperative exit was
+        # requested while a plain delivery ran instead.
+        raise RuntimeUsageError("Graceful applies only to stop")
     if instruction is not None:
         if args.positionals or message is not None or payload_text is not None:
             raise RuntimeUsageError("Conflicting instruction sources")
@@ -316,7 +327,7 @@ def run_runtime_cli(argv, *, stdin=None, executor=None, home_resolver=None,
             return run_stop(
                 request.session_id, request.pid,
                 home=(home_resolver or get_topsailai_home)(),
-                json_mode=json_mode,
+                json_mode=json_mode, graceful=request.graceful,
             )
         follow_mode = request.follow
         if args.stdin:

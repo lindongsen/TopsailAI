@@ -770,6 +770,8 @@ Every failure prints one JSON object with `session_id`, `error_code` and `messag
 ```bash
 topsailai runtime stop -s SESSION -p PID
 topsailai runtime stop -s SESSION -p PID --json
+topsailai runtime stop -s SESSION -p PID --graceful
+topsailai runtime stop -s SESSION -p PID --graceful --json
 ```
 
 `stop` sends `SIGTERM` to one exact verified agent process. It performs the same termination `topsailai workspace kill` performs, but selects the target with the two selectors the runtime scope already uses instead of a process generation, so a caller who already knows the PID does not have to look up the generation first.
@@ -786,11 +788,35 @@ Both stdout kinds are accepted, because the row's own filename is the ownership 
 
 A PID that belongs to another session is `target_not_alive`, and a PID that no live instance of the requested session carries is `pid_mismatch`; both exit `3`. The caller's own PID is never a signal-eligible target. A process whose identity cannot be proven is `target_identity_unavailable`, and one that changed between resolution and delivery is `target_changed`; both exit `3`. A platform that cannot signal a verified instance safely is `safe_signal_unsupported` with exit `5`, and an operating-system failure during delivery is `signal_failed` with exit `4`.
 
-`stop` accepts only the two selectors. Message, stdin, payload, instruction, line-count, follow, `--is-task` and `--timeout` options are rejected with exit `2`, because a caller who passed one of them expected a different operation.
+`stop` accepts only the two selectors plus `--graceful`. Message, stdin, payload, instruction, line-count, follow, `--is-task` and `--timeout` options are rejected with exit `2`, because a caller who passed one of them expected a different operation.
 
 Success means the signal was submitted, not that the process exited. The receipt reports `delivery_state: signal_sent` with `response.exit_confirmed: false`, and `response.binding` names the guarantee actually obtained: `pidfd` when the signal was bound to the exact process instance, or `identity_recheck` when the identity was re-verified immediately before `os.kill` and a residual PID-reuse race remains. The receipt also carries `response.signal`, `response.signal_number` and `response.generation`.
 
 `stop` does not stop a whole team. Each agent is one process, so stopping a manager leaves its members running, because a member runs in its own session and is not a child of the manager's process group. Stop each member by its own PID.
+
+#### Graceful stop
+
+`--graceful` replaces the signal with the `/exit` message, which the agent consumes on its own input channel. It is a request for cooperation, not a termination, so it is refused unless both preconditions are observed to hold at the same moment:
+
+- the session lock is `idle`, so no task currently holds the session;
+- the agent state is `input`, so the process is alive and waiting on **its own** input pipe.
+
+The two facts come from different authorities and neither implies the other. A session can be `idle` while its process still runs, and a process can be waiting for input while a task holds the session. When either condition fails, or either cannot be observed, nothing is delivered and the command refuses; it never falls back to `SIGTERM`, because that would perform a destructive action the caller did not authorize.
+
+The agent state is judged on the row's own pipe, never on its parent's. A task row records its parent manager as its session PID, and the pipe probe falls back to that value, so a member would otherwise be judged by its manager's pipe and authorized for a delivery it cannot consume. The gate therefore probes the row's own PID only.
+
+The gate and the delivery are the ones `topsailai workspace kill --graceful` uses, so the two commands cannot disagree about when a cooperative exit is safe. Only the receipt action differs, because the caller invoked `stop`. The delivery is addressed to the stdout kind the evidence came from, so a member is delivered to as a task agent instead of being reported as `target_not_found`.
+
+| Error code | Meaning | Exit |
+|---|---|---|
+| `graceful_session_busy` | The session lock is held by a task. | 3 |
+| `graceful_agent_not_waiting` | The agent is not waiting on its own input pipe. | 3 |
+| `graceful_status_unavailable` | A required state could not be observed. | 3 |
+| `graceful_delivery_failed` | The `/exit` message did not reach the pipe. | 4 |
+
+Success means the message reached the input pipe, not that the agent exited. The receipt reports `delivery_state: pipe_written` with `response.graceful: true`, `response.message: "/exit"`, `response.exit_confirmed: false`, and the two observed states as `response.session_status` and `response.agent_status`.
+
+A member agent only has its own pipe while it is blocked on input. A member that is mid-task has no pipe of its own, so `--graceful` refuses it with `graceful_agent_not_waiting`; use the default `SIGTERM` form for that case.
 
 
 ### Literal input and bounds
