@@ -2388,3 +2388,28 @@ defect waiting for the first operator who omits it. The omission is silent in th
 because a session-only argv is valid and reaches a different agent. Appending makes the complete
 address structural, and the load-time refusal converts a runtime usage error into a startup error
 that names the offending token.
+
+## A guard that enumerates the registry catches the operation nobody classified
+
+Trigger: three defects in a row had the same shape — `model.catalog`, `execution.interrupt` and
+`ctl.<action>` each built an argv that omitted part of the row address. Each was found by a manual
+sweep of every argv builder, and each sweep was a human remembering to look. The first two were
+fixed one at a time, and the third was found only because the human corrected a wrong claim about
+the provider's capability.
+
+Action: when a class of defect has recurred, stop fixing instances and write a guard whose subject is
+the registry rather than the instances. Here `rowAddressingTable` declares, for every registered
+standard operation, whether it addresses an exact process, a PID only, a session, or nothing, and
+requires a reason per entry. The test then proves the table covers the registry in both directions and
+that every row-addressed operation really produces an argv carrying the selector. The reverse
+direction is what catches a newly registered operation, because an operation absent from the table
+leaves no trace to assert against.
+
+Why this prevents recurrence: a per-instance fix is correct and invisible. Nothing about the fixed
+builder tells the next author that a new builder must carry the same selector, so the fourth defect
+arrives with the same shape and the same silence. A registry-driven guard converts "someone must
+remember to sweep" into "the build fails until the new operation is classified", and the required
+reason is what makes the classification reviewable instead of copied from the nearest row. The
+deliberate-break evidence matters here too: removing `--is-task` from one builder, removing `-p` from
+another, removing the `ctl` append, and registering an unclassified operation each failed a different
+assertion, which proves the guard discriminates rather than merely passing.
