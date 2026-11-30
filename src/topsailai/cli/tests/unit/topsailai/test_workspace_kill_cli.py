@@ -364,3 +364,139 @@ def test_signal_bound_reports_unsupported_when_no_kill_exists(monkeypatch):
     monkeypatch.setattr("cli_topsailai.workspace_kill_cli.os.kill", None)
     with pytest.raises(WorkspaceKillError, match="safe_signal_unsupported"):
         _signal_bound(KillTarget(1234, 77, (1234, 77)), 15)
+
+
+# --- PID selector -----------------------------------------------------------
+#
+# The generation is the process start token in clock ticks, so processes that
+# start within the same tick share one generation. A manager and the members it
+# spawns in the same instant therefore collide, and the generation selector
+# refuses that set. The PID selector exists for exactly that case, so the tests
+# below pin both halves: the collision is real, and the PID resolves it.
+
+
+@pytest.fixture
+def sibling_rows(tmp_path):
+    """Return two live rows of one session that share one process generation.
+
+    This is the shape a team manager and a member it spawns in the same clock
+    tick produce: two distinct processes, two distinct stdout files, one shared
+    generation.
+    """
+    task_dir = tmp_path / "workspace" / "task"
+    task_dir.mkdir(parents=True)
+    manager = task_dir / "session-123.1234.session.stdout"
+    member = task_dir / "session-123.5678.session-123.1234.99.task.stdout"
+    manager.write_text("log")
+    member.write_text("log")
+    return [
+        {"session_id": "session-123", "pid": 1234, "session_pid": 1234,
+         "filename": manager.name, "path": str(manager), "is_task": False},
+        {"session_id": "session-123", "pid": 5678, "session_pid": 1234,
+         "filename": member.name, "path": str(member), "is_task": True},
+    ]
+
+
+def invoke_pid(tmp_path, rows, sender, argv):
+    """Run the command with a shared generation for every live process."""
+    discover = Mock(return_value=rows)
+    return run_workspace_kill_cli(
+        argv, home_resolver=lambda: str(tmp_path), discover=discover,
+        bound_signal_sender=sender,
+        identity_probe=lambda pid: (pid, 77),
+        relation_probe=lambda pid, path: True,
+        absence_probe=lambda pid: False,
+    )
+
+
+def test_generation_collision_refuses_the_whole_set(tmp_path, sibling_rows):
+    """A shared generation cannot name one process, so nothing is signalled."""
+    sender = Mock()
+    assert invoke_pid(tmp_path, sibling_rows, sender,
+                      ["session-123", "-g", "77"]) == 3
+    sender.assert_not_called()
+
+
+def test_pid_selects_one_of_two_siblings_sharing_a_generation(
+        tmp_path, sibling_rows):
+    """The PID names exactly one process even when the generation collides."""
+    sender = Mock()
+    assert invoke_pid(tmp_path, sibling_rows, sender,
+                      ["session-123", "-p", "5678"]) == 0
+    target, sig = sender.call_args.args
+    assert target.pid == 5678
+    assert target.generation == 77
+    assert target.filename.endswith(".task.stdout")
+    assert sig == 15
+
+
+def test_pid_of_another_session_is_a_mismatch(tmp_path, sibling_rows):
+    """A PID that is not a verified instance of this session is refused."""
+    sender = Mock()
+    assert invoke_pid(tmp_path, sibling_rows, sender,
+                      ["session-123", "-p", "9999"]) == 3
+    sender.assert_not_called()
+
+
+def test_pid_receipt_reports_the_selected_instance(tmp_path, sibling_rows,
+                                                   capsys):
+    """A PID selection reports the PID it signalled and the shared generation."""
+    assert invoke_pid(tmp_path, sibling_rows, Mock(),
+                      ["session-123", "-p", "5678", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pid"] == 5678
+    assert payload["delivery_state"] == "signal_sent"
+    assert payload["response"]["generation"] == 77
+    assert payload["response"]["exit_confirmed"] is False
+
+
+def test_pid_and_generation_are_mutually_exclusive(tmp_path, sibling_rows):
+    """Two selectors that could disagree are never resolved by precedence."""
+    sender = Mock()
+    assert invoke_pid(tmp_path, sibling_rows, sender,
+                      ["session-123", "-g", "77", "-p", "5678"]) == 2
+    sender.assert_not_called()
+
+
+@pytest.mark.parametrize("argv", [
+    ["session-123"],
+    ["session-123", "-p", "0"],
+    ["session-123", "-p", "-1"],
+    ["session-123", "-p", "007"],
+    ["session-123", "-p", "1.0"],
+    ["session-123", "-p", "x"],
+    ["session-123", "-p", "5678", "-p", "5679"],
+])
+def test_pid_selector_is_required_and_strict(tmp_path, argv):
+    """A non-canonical or conflicting PID never reaches discovery."""
+    discover = Mock()
+    sender = Mock()
+    assert run_workspace_kill_cli(
+        argv, home_resolver=lambda: str(tmp_path), discover=discover,
+        bound_signal_sender=sender,
+    ) == 2
+    discover.assert_not_called()
+    sender.assert_not_called()
+
+
+def test_pid_value_named_json_does_not_enable_json_mode(tmp_path, capsys):
+    """An invalid PID value cannot change the requested output format."""
+    code = run_workspace_kill_cli(
+        ["session-123", "-p", "--json"],
+        home_resolver=lambda: str(tmp_path), discover=Mock(),
+        bound_signal_sender=Mock(),
+    )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "pid" in captured.err
+
+
+def test_public_help_advertises_the_pid_selector(capsys):
+    """Help states both selectors and that exactly one is required."""
+    with pytest.raises(SystemExit) as error:
+        core.main(["workspace", "kill", "--help"])
+    assert error.value.code == 0
+    output = capsys.readouterr().out
+    assert "-p PID" in output or "--pid PID" in output
+    assert "-g GENERATION | -p PID" in output

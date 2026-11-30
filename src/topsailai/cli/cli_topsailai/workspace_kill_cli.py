@@ -71,6 +71,29 @@ class _UniqueGeneration(argparse.Action):
         setattr(namespace, self.dest, generation)
 
 
+class _UniquePid(argparse.Action):
+    """Accept one strict positive PID selector.
+
+    The value is parsed exactly like a generation, because both are positive
+    integers naming one process instance. A non-canonical spelling such as
+    ``"007"`` or ``"1.0"`` is rejected rather than silently coerced, so the
+    selector a caller typed is the selector that is matched.
+    """
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        """Parse one PID and reject conflicts or nonpositive values."""
+        try:
+            pid = int(value)
+        except (TypeError, ValueError) as error:
+            raise argparse.ArgumentError(self, "pid must be a positive integer") from error
+        if str(pid) != str(value) or pid <= 0:
+            raise argparse.ArgumentError(self, "pid must be a positive integer")
+        current = getattr(namespace, self.dest, None)
+        if current is not None and current != pid:
+            raise argparse.ArgumentError(self, "conflicting pid values")
+        setattr(namespace, self.dest, pid)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the strict non-interactive workspace kill parser."""
     parser = argparse.ArgumentParser(
@@ -86,9 +109,23 @@ def build_parser() -> argparse.ArgumentParser:
         action=_UniqueSession,
         help="exact persisted session ID",
     )
-    parser.add_argument(
-        "-g", "--generation", required=True, action=_UniqueGeneration,
+    # The two selectors name the same thing — one verified process instance of
+    # this session — so exactly one of them is required. They are mutually
+    # exclusive because accepting both would leave the authorization ambiguous:
+    # a PID and a generation that disagree must never be resolved by precedence.
+    selector = parser.add_mutually_exclusive_group(required=True)
+    selector.add_argument(
+        "-g", "--generation", action=_UniqueGeneration,
         help="exact process generation reported by workspace JSON",
+    )
+    selector.add_argument(
+        "-p", "--pid", action=_UniquePid,
+        help=(
+            "exact PID of one verified instance of this session. Use this "
+            "instead of --generation when several processes of the session "
+            "started within the same clock tick and therefore share one "
+            "generation, because a PID still names exactly one process"
+        ),
     )
     parser.add_argument(
         "--graceful",
@@ -179,9 +216,12 @@ def _resolve_target(
 ) -> KillTarget:
     """Select one live original instance and require its expected generation.
 
-    The generation is the process start token, so two live processes can never
-    share it; selecting by that exact value therefore names one process instead
-    of guessing among siblings. Candidates are still collected in full, so a
+    The generation is the process start token in clock ticks, so processes
+    started within the same tick share one generation. A manager and the
+    members it spawns in the same instant therefore collide, and this selector
+    refuses that set as ``multiple_live_instances`` instead of guessing. A
+    caller that must distinguish such siblings selects by PID instead, which
+    names exactly one process. Candidates are still collected in full, so a
     request that matches no live instance is reported as a generation mismatch
     rather than as a missing target.
     """
@@ -363,9 +403,12 @@ def run_workspace_kill_cli(
     relation_probe=is_process_holding_file, bound_signal_sender=_signal_bound,
     graceful_enrich=None, graceful_collect=None, graceful_deliverer=None,
 ) -> int:
-    """Resolve one exact process generation, then signal it or ask it to exit.
+    """Resolve one exact process instance, then signal it or ask it to exit.
 
-    The default action is SIGTERM. ``--graceful`` replaces the signal with the
+    The instance is selected by exactly one of two selectors: ``--generation``
+    or ``--pid``. Both are matched against the same verified candidates, so the
+    authorization evidence is identical and only the matching key differs. The
+    default action is SIGTERM. ``--graceful`` replaces the signal with the
     ``/exit`` message, and only after both preconditions are observed to hold.
     """
     json_mode = json_requested(argv)
@@ -393,11 +436,23 @@ def run_workspace_kill_cli(
         if absence_probe is None:
             from cli_topsailai.agent_launch_process import _process_absent
             absence_probe = _process_absent
-        target = _resolve_target(
-            args.session_id, args.generation, rows,
-            identity_probe=identity_probe, absence_probe=absence_probe,
-            relation_probe=relation_probe,
-        )
+        # Both selectors name one verified instance of this session, so the
+        # resolution differs only in the matching key. Candidate collection,
+        # identity verification and the file-ownership relation are shared, so
+        # a PID request is authorized by exactly the same evidence a generation
+        # request is.
+        if args.pid is not None:
+            target = _resolve_target_by_pid(
+                args.session_id, args.pid, rows,
+                identity_probe=identity_probe, absence_probe=absence_probe,
+                relation_probe=relation_probe,
+            )
+        else:
+            target = _resolve_target(
+                args.session_id, args.generation, rows,
+                identity_probe=identity_probe, absence_probe=absence_probe,
+                relation_probe=relation_probe,
+            )
         if args.graceful:
             return _run_graceful(
                 args, target, rows, str(home), json_mode,
