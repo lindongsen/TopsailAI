@@ -1411,3 +1411,37 @@ and the interactive path resolve the same identity, so fixing one and leaving th
 other means the bug survives in the place a human is most likely to use. Also
 prefer a shared helper over a per-call-site suffix test, because two spellings of
 one convention drift exactly when a new kind is added.
+
+## A replacement range must not swallow the fence or repeat a surviving line
+
+### Trigger
+
+Fixing three documentation defects in one task, two range replacements damaged
+`docs/usage/topsailai.md` even though each targeted a small change. The first
+replacement of the FBT shortcut section left the old sentence in place and added
+the new one, so the paragraph opened with two contradictory lines. The second
+replacement of the non-interactive example block started at the example line but
+ended one line too late, so it deleted the opening ```` ```text ```` fence and
+duplicated the `force_retry` command, leaving an unbalanced fence and a repeated
+line.
+
+### Action taken
+
+Read the exact range back with line numbers after each write, deleted the
+duplicated sentence, restored the opening fence, removed the repeated command,
+and confirmed the result by printing the whole section plus an `awk` fence count
+that showed `1145: ```text` and `1148: ````. The final diff is `+15/-11` for the
+document, and the full unit suite passed 4835 tests.
+
+### Why this prevents recurrence
+
+A range replacement is a substitution, not a merge, so two independent mistakes
+are possible in the same call: content that survives outside the range must not
+be repeated inside the replacement, and the range boundary must not cut a
+structural line such as a code fence. Both defects are invisible in a summary
+because the file still reads plausibly and no test covers prose. Before writing,
+print the range with absolute numbers and confirm that its first and last lines
+belong to the block being changed, including any fence that opens or closes it;
+after writing, print the whole section and count the fences rather than trusting
+the diff hunk. A markdown fence is structural, so an unbalanced fence silently
+turns the rest of the document into code.

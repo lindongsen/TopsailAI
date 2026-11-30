@@ -1116,21 +1116,23 @@ The interactive `/kill <number>` command accepts no flags, so it has no graceful
 
 ## Current-request first-byte control shortcuts
 
-Interactive runtime and session scopes accept these exact no-argument commands:
+Interactive runtime and session scopes accept this exact no-argument command:
 
 | Command | Current-request operation |
 |---------|---------------------------|
-| `/control.fbt.hard_interrupt` | Abandon the current turn |
 | `/control.fbt.force_retry` | Retry within the existing retry budget and backoff |
 
-Both send `llm_control` with only the corresponding `operation`, omitting `target`
-and `command_id`. The backend freezes the current target at admission; it may
-reject an idle, completed or otherwise ineligible request. The first decoded
-stream record closes the first-byte window, including a metadata-only record.
-These commands do not queue control for future requests. Runtime targets the
-watched PID and refuses to send if that PID is unavailable; session retains its
-existing session-selector behavior. `/control.hard_interrupt` remains the
-separate legacy interrupt and is not an alias for either FBT operation.
+It sends `llm_control` with only the `operation`, omitting `target` and
+`command_id`. The backend freezes the current target at admission; it may reject
+an idle, completed or otherwise ineligible request. The first decoded stream
+record closes the first-byte window, including a metadata-only record. The
+command does not queue control for future requests. Runtime targets the watched
+PID and refuses to send if that PID is unavailable; session retains its existing
+session-selector behavior. `/control.hard_interrupt` remains the separate legacy
+interrupt and is not an alias for this FBT operation.
+
+The former `/control.fbt.hard_interrupt` shortcut was removed; use
+`/control.hard_interrupt` for an interrupt.
 
 Extra arguments are not accepted. For stable-ID retransmission or explicit
 targets, use the generic `/control llm_control` JSON form instead.
@@ -1139,7 +1141,7 @@ These interactive aliases are not supported by non-interactive runtime instructi
 parsing. Use the existing structured equivalent (replace selectors as needed):
 
 ```text
-topsailai runtime control llm_control -s SESSION -p PID -a '{"operation":"hard_interrupt"}'
+topsailai runtime control hard_interrupt -s SESSION -p PID
 topsailai runtime control llm_control -s SESSION -p PID -a '{"operation":"force_retry"}'
 ```
 
