@@ -398,8 +398,8 @@ def print_help(
         },
         {
             "cmd": "/control <command> [args_json]  |  /control.<subcommand>",
-            "desc": "Send a control request to the current session through its UDS control socket. Supported commands: heartbeat, call_instruction, hard_interrupt, soft_interrupt, clear_interrupt, get_runtime_messages. args_json is an optional JSON object; defaults to {}. Fixed actions can be invoked without JSON via /control.heartbeat, /control.hard_interrupt, /control.soft_interrupt [reason], /control.clear_interrupt, /control.get_runtime_messages. /control.call_instruction without a JSON payload starts an interactive wizard that prompts for instruction, args, and kwargs.",
-            "example": "Example: /control.hard_interrupt  or  /control.soft_interrupt timeout  or  /control.call_instruction  or  /control call_instruction {\"instruction\":\"ctx.history\",\"args\":[\"arg1\"],\"kwargs\":{\"key\":\"value\"}}",
+            "desc": "Send a control request to the current session through its UDS control socket. Supported commands: heartbeat, call_instruction, hard_interrupt, soft_interrupt, clear_interrupt, get_runtime_messages, get_session_messages, pause, clear_pause, llm_control. args_json is an optional JSON object; defaults to {}. Actions that need no payload can be invoked without JSON via /control.heartbeat, /control.hard_interrupt, /control.clear_interrupt, /control.get_runtime_messages, /control.pause, /control.clear_pause. /control.soft_interrupt takes a JSON object whose message field replaces the default stop-and-summarize text, so a bare word is not valid. /control.call_instruction without a JSON payload starts an interactive wizard that prompts for instruction, args, and kwargs.",
+            "example": "Example: /control.hard_interrupt  or  /control.soft_interrupt {\"message\":\"timeout\"}  or  /control.call_instruction  or  /control call_instruction {\"instruction\":\"ctx.history\",\"args\":[\"arg1\"],\"kwargs\":{\"key\":\"value\"}}",
             "scopes": ["session", "runtime"],
         },
         {
