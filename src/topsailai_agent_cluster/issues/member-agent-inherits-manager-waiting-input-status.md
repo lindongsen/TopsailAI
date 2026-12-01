@@ -129,6 +129,33 @@ from the status probe rather than patching each caller.
 - Add a regression test with a manager holding a pipe and a live task holding none, asserting the
   task reports `running`, not `input`.
 
+### The four callers are asymmetric, and only the display path lacks the override
+
+`is_session_pipe_open` has four production callers. Three of them already force the probe onto the
+row's own pid, and only the display path does not:
+
+| Caller | Passes the row's own pid as `session_pid` | Consequence |
+|---|---|---|
+| `workspace_kill_graceful.py:156` | yes, `probe_row = dict(row, session_pid=row.get("pid"))` | correct |
+| `scripts/session_agent_driver/driver_targets.py:17` | yes, `dict(record, session_pid=record.get("pid"))` | correct |
+| `scripts/session_agent_driver/session_agent_driver.py:242` | passes records through `observe_records` | inherits whatever the record carries |
+| `formatting.py:184` | no, passes `file_info` unchanged | **the defect** |
+
+This asymmetry is the strongest evidence that the intended contract is "judge the row by its own
+pipe", and that the display path is the one site that was never updated. It also decides the minimal
+fix: change the display call site to pass the row's own pid, exactly as the kill path already does.
+
+Changing `is_session_pipe_open` itself to ignore `session_pid` for task rows would be the wrong
+repair, because it would silently change the behaviour of the other three callers, two of which
+depend on the override being applied at the call site rather than inside the helper. The helper's
+two-pid probe is not itself the defect; the defect is one caller that supplies a parent pid and then
+asks the helper to judge the row by it.
+
+The regression test must therefore assert the composed display path, not the helper: a manager row
+holding its own pipe plus a live task row holding none must render the task as `running`. A test of
+`is_session_pipe_open` alone would pass both before and after the fix, because the helper is behaving
+as designed in both cases.
+
 ## Scope note
 
 The defect is in the `topsailai` provider project. This record lives in the cluster workspace
