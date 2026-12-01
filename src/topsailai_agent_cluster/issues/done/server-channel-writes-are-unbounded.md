@@ -114,3 +114,45 @@ block until the kernel gives up. Prove isolation with two peers: retiring one mu
 leave the other authoritative and still writable. Prove cancellation ownership by
 cancelling the caller while the write is blocked and asserting the write runs to its
 own budget rather than ending at cancellation.
+
+## Resolution
+
+Fixed in three logical units and rolled out to the whole fleet.
+
+| Unit | Commit | Scope |
+|---|---|---|
+| 1 | `29602fb3` | `boundedPeerWrite` for established peers: heartbeat acknowledgement, `SendCommand`, inventory acknowledgement, receipt acknowledgement and rejection, and the nine query request paths |
+| 2 | `81312734` | One handshake attempt budget covering dial, hello, acknowledgement and attach, in both directions |
+| 3 | `25619715` | Proof that a cancelled caller cannot close a healthy shared connection |
+
+The handshake writes listed above are now bounded by `ChannelHandshakeTimeout`, and the dialer no
+longer reuses the service lifetime context, so a stalled dial is discarded instead of outliving every
+liveness judgement.
+
+A write failure retires only the exact peer. The read loop performs the authoritative removal, which
+releases that peer's pending requests as offline, and no other peer is touched. A write timeout changes
+transport custody only: it never changes authorization, provider behaviour, command identity or effect
+certainty, and it never resends a mutation.
+
+The write budget is derived with `context.WithoutCancel`, so an operator cancelling one request cannot
+close a connection other operators and background acknowledgements are still using. Service shutdown
+still stops a blocked write immediately, because `Service.Close` closes every peer.
+
+Defaults are 10 seconds for a write, 2 seconds for the slow-write warning and 10 seconds for one
+complete handshake attempt. Configuration rejects a write or handshake timeout that is not strictly
+shorter than the unhealthy window, because a bound that outlives the liveness judgement never runs.
+
+## Rollout evidence
+
+Endpoint packages `2:1.5.3+3936+g25619715-1` installed on all four nodes, every one
+`install ok installed`, fleet `online(4)`, zero slow-write and zero write-failure log entries. The two
+container Endpoints were not restarted: `StartedAt=2026-11-18T23:28:49` and `RestartCount=0` are
+unchanged.
+
+The Server runs as a container, so the image was rebuilt from HEAD as `agent-cluster-server:25619715`
+and the container recreated with byte-identical configuration. The image was proven to contain the
+bounding code before deployment, the running binary is the new inode with no `(deleted)` suffix, the
+container is healthy, and a live `history` read through the new Server returned 30 rows. The previous
+container is parked as `agent-cluster-server-primary-prev`, so a rollback is a rename away.
+
+Full evidence is recorded in `.task/plan_20261201T001833_server-channel-write-budget.md` under Unit 5.
