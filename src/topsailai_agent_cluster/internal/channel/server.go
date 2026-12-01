@@ -45,7 +45,22 @@ type Server struct {
 	// SharedCertificate relaxes the certificate-to-Endpoint identity binding when
 	// every Endpoint presents the same Server certificate. It is opt-in because
 	// the binding is a real security property, not a formality.
-	SharedCertificate     bool
+	SharedCertificate bool
+	// WriteTimeout bounds one Server-to-Endpoint channel write. It exists because
+	// a write to a peer that keeps its socket open but stops consuming blocks
+	// until the kernel gives up, which can take minutes; the heartbeat
+	// acknowledgement travels the same path, so an unbounded write makes a
+	// healthy Server look silent to its Endpoint. A non-positive value falls back
+	// to defaultWriteTimeout so a Server built without configuration still gets a
+	// bound.
+	WriteTimeout time.Duration
+	// SlowWriteThreshold is the duration above which a completed write is
+	// reported with its measured duration. Zero disables the report.
+	SlowWriteThreshold time.Duration
+	// OnSlowWrite receives one call per write that succeeded but crossed
+	// SlowWriteThreshold. It exists so a caller can assert the diagnostic without
+	// parsing log output; Logger records the same event for an operator.
+	OnSlowWrite           func(endpointID, frameType string, elapsed time.Duration)
 	pendingOutput         map[string]pendingOutputRequest
 	pendingLaunch         map[string]pendingLaunchRequest
 	pendingRefresh        map[string]pendingRefreshRequest
@@ -362,7 +377,13 @@ func (s *Server) readLoop(ctx context.Context, peer *Peer) {
 		// a heartbeat every few seconds would otherwise fill the bounded queue
 		// during a stall and disconnect the peer this design is meant to protect.
 		if frame.Type == FrameHeartbeat {
-			_ = wsjson.Write(ctx, peer.Conn, Frame{Type: FrameHeartbeatAck, ProtocolVersion: ProtocolVersion, ConnectionGeneration: strconv.FormatInt(peer.ConnectionGeneration, 10)})
+			// The acknowledgement is bounded because it is the frame that keeps the
+			// link alive: an unbounded write here would stall the read loop and make
+			// a healthy Server look silent to its Endpoint. A failed write returns,
+			// so the deferred remove performs the authoritative cleanup.
+			if err := s.boundedPeerWrite(ctx, peer, Frame{Type: FrameHeartbeatAck, ProtocolVersion: ProtocolVersion, ConnectionGeneration: strconv.FormatInt(peer.ConnectionGeneration, 10)}); err != nil {
+				return
+			}
 			continue
 		}
 		if frame.Type == FrameLaunchResponse {
@@ -682,13 +703,19 @@ func (s *Server) failPendingOutput(endpointID string, response protocol.OutputSn
 }
 
 // SendCommand sends a command only through the current fenced peer.
+//
+// The write is bounded and owned by the connection rather than by the caller, so
+// a cancelled operator request cannot close a channel that other operators and
+// background acknowledgements share. A failed write retires only this exact peer
+// and never replays the frame: delivery may be uncertain, so the command journal
+// and deduplication rules remain the only recovery authority.
 func (s *Server) SendCommand(ctx context.Context, endpointID string, intentFrame Frame) error {
 	peer, err := s.currentPeer(endpointID)
 	if err != nil {
 		return err
 	}
 	intentFrame.ConnectionGeneration = strconv.FormatInt(peer.ConnectionGeneration, 10)
-	return wsjson.Write(ctx, peer.Conn, intentFrame)
+	return s.boundedPeerWrite(ctx, peer, intentFrame)
 }
 
 // RequestOutput asks an online Endpoint for a bounded output snapshot.

@@ -128,6 +128,13 @@ func main() {
 	// terminal frame was lost. Without this the only evidence is the operator's
 	// report, which names the symptom but not the Endpoint or the stream.
 	channelService.Logger = logger
+	// The write budget is read here because the Server is the component that
+	// writes to an Endpoint, and until now only the Endpoint consumed this
+	// setting: an operator who configured it believed both directions were
+	// bounded while the Server side stayed unbounded. The same value is used in
+	// both directions because one channel protocol should have one rule.
+	channelService.WriteTimeout = cfg.ChannelWriteTimeout
+	channelService.SlowWriteThreshold = cfg.ChannelSlowWriteThreshold
 	// A shared certificate cannot bind a connection to one Endpoint identity, so
 	// the Server skips that check only when the operator explicitly enabled it.
 	channelService.SharedCertificate = cfg.TLSSharedCertificate

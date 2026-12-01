@@ -89,6 +89,8 @@ a container.
 | `AGENT_CLUSTER_SERVER_SIGNATURE_WINDOW` | `--signature-window` | `60s` | Positive duration a signed request's timestamp may differ from the Server clock; also the nonce retention bound |
 | `AGENT_CLUSTER_SERVER_ENDPOINT_EXPIRY` | `--endpoint-expiry` | `24h` | Positive offline-retention duration after which the Server removes Endpoint inventory; Endpoint metadata is also removed when no retained command references it |
 | `AGENT_CLUSTER_SERVER_COMMAND_RETENTION` | `--command-retention` | `720h` | Positive retention duration for terminal command records; purging them is what lets an expired Endpoint metadata row be removed |
+| `AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT` | `--channel-write-timeout` | `10s` | Positive duration one Server-to-Endpoint channel write may block before it fails and the peer is retired. It must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a longer bound would let the Endpoint declare the Server unhealthy before the write could fail, so the reconnect path would never run first |
+| `AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD` | `--channel-slow-write-threshold` | `2s` | Duration above which a completed Server-to-Endpoint channel write is logged with its measured duration and frame type; `0` disables the report, and a negative value is rejected |
 
 ### `AGENT_CLUSTER_SERVER_ENDPOINT_EXPIRY`
 
@@ -129,6 +131,59 @@ The default is a `key_id.secret` pair because the default authentication mode is
 select the right secret without trying every configured one. A deployment that
 selects `bearer` supplies a bare secret instead, and the pair form is then rejected
 rather than silently split.
+
+### `AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT` and `AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD`
+
+These two values bound and observe one Server-to-Endpoint channel write. They exist
+because the Server writes on the same channel the Endpoint writes on, and before
+these reads existed only the Endpoint consumed the bound. An operator who configured
+`AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT` therefore believed both directions
+were bounded while every Server write stayed unbounded.
+
+The failure this removes is the mirror image of the Endpoint case. A Server write to
+a peer that keeps its socket open but stops consuming does not fail: it fills the
+transport buffer and then blocks until the kernel gives up, which can take minutes.
+The heartbeat acknowledgement travels the same path and is written inside the read
+loop, so an unbounded write there stalls the loop itself: the Server stops reading
+that peer's heartbeats, the Endpoint's own unhealthy window expires, and a healthy
+Server looks silent to a healthy Endpoint. The Server's silent-peer sweep would
+eventually close the connection, but only after its own liveness window, and the log
+would name the symptom rather than the cause.
+
+`AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT` bounds one write. When the bound is
+reached the write fails, the connection is closed, and the peer's own read loop
+performs the authoritative removal, so the existing reconnect path runs. The bound
+must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a
+bound at or above that window would let the Endpoint declare the Server unhealthy
+before the write could fail. A non-positive value is rejected at startup rather than
+treated as "no bound", because "no bound" is exactly the defect.
+
+The write context deliberately does not inherit the caller's cancellation. An
+operator request owns its own wait, not the shared connection: the websocket library
+closes the whole connection when the context it was handed expires, so inheriting a
+request context would let one cancelled `history` read close a channel that other
+operators and background acknowledgements are using. Service shutdown still ends the
+write promptly, because closing the connection makes an in-flight write return
+immediately.
+
+A failed write retires only the exact peer it was written to. It never exits the
+process, never touches another Endpoint, and never replays the frame: delivery may be
+uncertain, so the command journal and deduplication rules remain the only recovery
+authority.
+
+`AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD` reports a write that succeeded
+but took longer than the threshold. It logs `channel write was slow` with the
+direction, Endpoint identity, connection generation, frame type, request ID and the
+measured duration. The frame type is included because a heartbeat acknowledgement and
+a full inventory report have very different expected durations, so the number is only
+interpretable with the type beside it. A failed write is reported separately as
+`channel write failed` with the elapsed time, the budget and the error. `0` disables
+the slow-write report; a negative value is rejected, because it would report every
+write as slow and turn the diagnostic into noise on a healthy link.
+
+The bound is safe to implement with a child context because the websocket library
+clears its own write deadline when a write completes, so cancelling the child context
+after a successful write cannot close the connection.
 
 ### Removed Server environment names
 

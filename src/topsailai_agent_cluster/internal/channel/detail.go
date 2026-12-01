@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/coder/websocket/wsjson"
 	"topsailai_agent_cluster/internal/protocol"
 	"topsailai_agent_cluster/internal/security"
 )
@@ -48,7 +47,7 @@ func (s *Server) RequestDetail(parent context.Context, endpointID string, query 
 	s.Mu.Unlock()
 	defer func() { s.Mu.Lock(); delete(s.pendingDetail, id); s.Mu.Unlock() }()
 	frame := Frame{Type: FrameDetailRequest, ProtocolVersion: ProtocolVersion, RequestID: id, ConnectionGeneration: strconv.FormatInt(peer.ConnectionGeneration, 10), DetailQuery: &query, EndpointCredential: security.EndpointCredentialFor(parent), EndpointRequestDigest: security.EndpointRequestDigestFrom(parent)}
-	if err := wsjson.Write(ctx, peer.Conn, frame); err != nil {
+	if err := s.boundedPeerWrite(ctx, peer, frame); err != nil {
 		return protocol.SessionDetail{}, err
 	}
 	select {

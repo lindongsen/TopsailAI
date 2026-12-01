@@ -420,3 +420,70 @@ func TestEndpointChannelWriteBoundRejectsUnsafeValues(t *testing.T) {
 		t.Fatalf("Validate rejected a zero slow write threshold, which is the documented way to disable the report: %v", err)
 	}
 }
+
+func TestServerChannelWriteBoundConfiguration(t *testing.T) {
+	// The Server writes to the same channel the Endpoint writes to, so it needs
+	// the same two bounds. Before this test existed only the Endpoint read them,
+	// so an operator who configured a bound believed both directions were bounded
+	// while every Server write stayed unbounded. The assertion is therefore on the
+	// Server role specifically, not on the shared default.
+	defaults := Defaults("agent-cluster-server")
+	if defaults.ChannelWriteTimeout != 10*time.Second {
+		t.Fatalf("server default channel write timeout = %s, want 10s", defaults.ChannelWriteTimeout)
+	}
+	if defaults.ChannelSlowWriteThreshold != 2*time.Second {
+		t.Fatalf("server default channel slow write threshold = %s, want 2s", defaults.ChannelSlowWriteThreshold)
+	}
+	// The Server expires a silent peer after HeartbeatTimeout, so the write bound
+	// must stay below it for the same reason it stays below the Endpoint's
+	// unhealthy window: otherwise the peer is expired before the write can fail.
+	if defaults.ChannelWriteTimeout >= defaults.UnhealthyWindow {
+		t.Fatalf("server default write timeout %s is not shorter than the unhealthy window %s", defaults.ChannelWriteTimeout, defaults.UnhealthyWindow)
+	}
+	t.Setenv("AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT", "8s")
+	t.Setenv("AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD", "1500ms")
+	cfg, err := Load([]string{"--channel-write-timeout", "5s", "--channel-slow-write-threshold", "500ms"}, "agent-cluster-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChannelWriteTimeout != 5*time.Second {
+		t.Fatalf("server flag did not override the channel write timeout: %s", cfg.ChannelWriteTimeout)
+	}
+	if cfg.ChannelSlowWriteThreshold != 500*time.Millisecond {
+		t.Fatalf("server flag did not override the channel slow write threshold: %s", cfg.ChannelSlowWriteThreshold)
+	}
+	// The environment must reach the Server role too, because a deployment that
+	// configures only the environment never passes a flag.
+	envOnly, err := Load(nil, "agent-cluster-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envOnly.ChannelWriteTimeout != 8*time.Second {
+		t.Fatalf("server environment did not reach the channel write timeout: %s", envOnly.ChannelWriteTimeout)
+	}
+	if envOnly.ChannelSlowWriteThreshold != 1500*time.Millisecond {
+		t.Fatalf("server environment did not reach the channel slow write threshold: %s", envOnly.ChannelSlowWriteThreshold)
+	}
+}
+
+// TestGenericRoleRegistersChannelWriteFlagsOnce pins the defect that a generic
+// role exposed: a role that is neither the Server nor the Endpoint enters both
+// role branches, so a flag registered inside each branch is defined twice and the
+// flag package panics at startup. The panic is the whole failure, so the assertion
+// is simply that loading a generic role returns instead of panicking.
+//
+// The generic role is exercised through Load rather than through a direct
+// registerFlags call, because Load is what a real process runs and it is the path
+// that panicked.
+func TestGenericRoleRegistersChannelWriteFlagsOnce(t *testing.T) {
+	cfg, err := Load([]string{"--channel-write-timeout", "7s", "--channel-slow-write-threshold", "900ms"}, "generic")
+	if err != nil {
+		t.Fatalf("generic role load: %v", err)
+	}
+	if cfg.ChannelWriteTimeout != 7*time.Second {
+		t.Fatalf("generic role channel write timeout = %s, want 7s", cfg.ChannelWriteTimeout)
+	}
+	if cfg.ChannelSlowWriteThreshold != 900*time.Millisecond {
+		t.Fatalf("generic role channel slow write threshold = %s, want 900ms", cfg.ChannelSlowWriteThreshold)
+	}
+}

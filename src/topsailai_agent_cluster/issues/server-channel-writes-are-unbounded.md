@@ -8,71 +8,109 @@ ProjectCode: topsailai_agent_cluster
 programming_language: go
 ---
 
-# The Server's channel writes are still unbounded
+# The Server's channel write budgets and context ownership are inconsistent
 
 ## Trigger
 
 Found while fixing the Endpoint side of
 `issues/done/blocked-channel-write-outlives-server-liveness-window.md`. The Endpoint
-now bounds every channel write, but the Server writes through the same library with
-no bound at all.
+now bounds every channel write. The Server writes through the same library, and its
+write paths were not reviewed against the same rule.
 
-## Symptom
+## Corrected symptom
 
-The same failure appears in the opposite direction. A Server that is inside a
-blocked write cannot answer a heartbeat, so the Endpoint's own liveness rule
-declares the Server unhealthy and closes the link. The Server process is healthy
-throughout, and its log explains nothing, because writing a log line travels the
-same blocked path.
+The failure is the mirror image of the Endpoint case, but it is narrower than the
+first version of this record claimed.
 
-## What the evidence shows
+A Server write to a peer that keeps its socket open but stops consuming does not
+fail: it fills the transport buffer and then blocks until the kernel gives up, which
+can take minutes. The heartbeat acknowledgement is written inside the read loop, so
+an unbounded write there stalls that loop: the Server stops reading that peer's
+heartbeats, the Endpoint's own unhealthy window expires, and a healthy Server looks
+silent to a healthy Endpoint.
 
-Every Server write goes through `wsjson.Write` with a context that carries no
-deadline:
+The Server's silent-peer sweep is a second, slower recovery path. It closes a peer
+that has produced no frame for the heartbeat timeout plus one sweep interval, so an
+established connection does recover in roughly 30 to 35 seconds even without a write
+bound. The defect is therefore not "the connection never recovers"; it is that
+recovery is slow, the reason is not recorded, and the background acknowledgement
+frames have no bound of their own.
 
-- `internal/channel/server.go` — the heartbeat acknowledgement inside the read loop,
-  and command dispatch to a peer.
-- `internal/channel/detail.go`, `history.go`, `launch.go`, `model.go`, `project.go`,
-  `refresh.go` — the query replies.
+## What the evidence actually shows
 
-`SetWriteDeadline` appears nowhere in the project, so no write anywhere has a bound
-of its own.
+Three corrections to the first version of this record, each verified in the source:
+
+- **Not every Server write is unbounded.** The nine query paths (`messages`,
+  `history`, `detail`, `model`, `model_registry`, `metrics`, `metrics_batch`,
+  `project`, `launch`) already create a 9 to 10 second request context and pass it to
+  `wsjson.Write`. Those writes are bounded by the request budget.
+- **The genuinely unbounded writes are the background and handshake frames.** The
+  heartbeat acknowledgement in `readLoop`, `SendCommand` (which carries commands,
+  inventory acknowledgement, receipt acknowledgement and rejection, and every query
+  request), the hello acknowledgement, the hello rejection, and the acceptor and
+  dialer handshake writes all run on a context with no deadline.
+- **Server logs do not travel over the blocked WebSocket.** Logging writes to stderr
+  or a file. The real gap is that the heartbeat acknowledgement discarded its error
+  with `_ = wsjson.Write(...)`, so the failure was never recorded at all.
 
 ## Root cause
 
-The write path was written against a context that is expected to be cancelled by
-the caller, and no caller supplies a deadline for a write. The library therefore
-waits for the kernel to give up on the path, which can take minutes.
+Two separate defects share one symptom.
 
-## Why this matters
+**Missing bound on background writes.** The heartbeat acknowledgement, inventory
+acknowledgement, receipt acknowledgement and handshake frames have no deadline, so a
+blocked write holds the read loop or the business worker until the kernel gives up.
 
-The Endpoint's unhealthy window is 30 seconds. A Server write that blocks for longer
-than that makes the Endpoint close a link to a healthy Server, so the fleet view
-shows the Endpoint reconnecting while the Server reports it online. Each side's
-evidence contradicts the other, and neither log alone explains it.
+**Inconsistent context ownership.** The query paths pass the HTTP request context
+into a write on a shared connection. `coder/websocket` v1.8.14 registers
+`context.AfterFunc(ctx, ...)` that closes the whole connection when the context
+expires. A caller that cancels a `history` read while its write is in the network
+therefore closes a channel that other operators and background acknowledgements are
+using. A caller that cancels while only waiting for the connection's write lock fails
+alone and leaves the earlier blocked write running.
 
-## Scope
+## Scope of the failure
 
-Server side only. The Endpoint side is fixed and covered by
-`internal/channel/write_timeout_test.go`.
+One blocked connection affects only its own Endpoint. Each peer has its own
+connection, read loop, business worker and write lock; `coder/websocket` serialises
+writes per connection, not across the Server. The first version of this record
+claimed a blocked peer could delay an acknowledgement owed to a healthy peer, and
+that claim is wrong.
 
-## Suggested direction
+Within one Endpoint, however, every Server-to-Endpoint frame queues behind the
+blocked write, because they share one connection lock. So the impact is the whole
+channel for that one Endpoint, not the fleet.
 
-Apply the same shape the Endpoint now uses: one helper that wraps a write in a
-bounded child context, used by every Server write site, plus a slow-write report so
-a slow-but-successful write is visible. The bound must be shorter than the
-Endpoint's unhealthy window for the same reason it is on the Endpoint side: the
-write has to fail before the peer decides the writer is silent.
+## What Unit 1 fixed
 
-The Server has one extra consideration the Endpoint does not. Its read loop answers
-the heartbeat inline, so a bound on that write is what keeps a blocked peer from
-delaying the acknowledgement owed to a healthy one. The existing per-peer business
-queue already separates business frames from the heartbeat, so the bound applies to
-the write itself rather than to the queue.
+`internal/channel/server_write.go` adds `boundedPeerWrite`, which bounds one write,
+reports a slow successful write, reports a failure with elapsed time and budget, and
+retires only the exact peer on failure. It is used by the heartbeat acknowledgement,
+`SendCommand`, and all nine query paths. The write context is derived with
+`context.WithoutCancel`, so a cancelled operator request no longer closes the shared
+connection. Configuration is read from
+`AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT` and
+`AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD`.
+
+## What remains open
+
+The handshake writes are still unbounded and are not covered by Unit 1:
+
+- `internal/channel/server.go` hello acknowledgement and hello rejection.
+- `internal/channel/acceptor.go` handshake writes.
+- `internal/channel/dialer.go` handshake writes.
+
+The dialer is the worse case, because it reuses the service lifetime context: a dial
+that stalls before the peer is installed is invisible to the silent-peer sweep, so
+nothing closes it. A handshake needs its own attempt deadline covering dial, hello,
+acknowledgement and attach as one budget, rather than one budget per step.
 
 ## Verification
 
 Reproduce by making one peer's socket stop reading while the Server writes to it,
-then confirm the Server's write fails within the bound and the peer is removed
-instead of the Server blocking. Prove the bound has teeth by removing it and
-observing the write block until the kernel gives up.
+then confirm the write fails within the bound and the peer is removed instead of the
+Server blocking. Prove the bound has teeth by removing it and observing the write
+block until the kernel gives up. Prove isolation with two peers: retiring one must
+leave the other authoritative and still writable. Prove cancellation ownership by
+cancelling the caller while the write is blocked and asserting the write runs to its
+own budget rather than ending at cancellation.

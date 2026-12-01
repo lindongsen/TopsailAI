@@ -298,6 +298,26 @@ func Load(args []string, role string) (Config, error) {
 			}
 			cfg.SignatureWindow = parsed
 		}
+		// The Server writes to the same channel the Endpoint writes to, so it needs
+		// the same two bounds. Before this read existed only the Endpoint consumed
+		// them, so an operator who configured a bound believed both directions were
+		// bounded while every Server write stayed unbounded. The names carry the
+		// Server prefix because each role owns its own value, exactly as the
+		// Endpoint names do.
+		if value := os.Getenv("AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT: %w", err)
+			}
+			cfg.ChannelWriteTimeout = parsed
+		}
+		if value := os.Getenv("AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD: %w", err)
+			}
+			cfg.ChannelSlowWriteThreshold = parsed
+		}
 	}
 	if endpointRole || genericRole {
 		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_COMMAND_ALLOWLIST_FILE"); value != "" {
@@ -509,8 +529,6 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 		flags.StringVar(&cfg.EndpointChannelListen, "endpoint-channel-listen-addr", cfg.EndpointChannelListen, "Endpoint mTLS channel listen address for server-initiated connections")
 		flags.DurationVar(&cfg.HeartbeatAckTimeout, "heartbeat-ack-timeout", cfg.HeartbeatAckTimeout, "how long one Endpoint heartbeat waits for the Server acknowledgement")
 		flags.DurationVar(&cfg.UnhealthyWindow, "unhealthy-window", cfg.UnhealthyWindow, "how long consecutive unacknowledged heartbeats accumulate before the Server is declared unhealthy")
-		flags.DurationVar(&cfg.ChannelWriteTimeout, "channel-write-timeout", cfg.ChannelWriteTimeout, "how long one Endpoint channel write may block before it fails and the reconnect path runs")
-		flags.DurationVar(&cfg.ChannelSlowWriteThreshold, "channel-slow-write-threshold", cfg.ChannelSlowWriteThreshold, "duration above which a completed channel write is logged with its measured duration; zero disables the report")
 		flags.StringVar(&cfg.EndpointID, "endpoint-id", cfg.EndpointID, "Endpoint identity")
 		flags.StringVar(&cfg.InstanceID, "instance-id", cfg.InstanceID, "Endpoint instance identity")
 		flags.IntVar(&cfg.DetailMaxBytes, "detail-max-bytes", cfg.DetailMaxBytes, "maximum accepted size of one provider detail document in bytes; zero uses the protocol default")
@@ -522,6 +540,13 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 	// and an Endpoint flag that could drift apart.
 	flags.StringVar(&cfg.AuthMode, "auth-mode", cfg.AuthMode, "credential authentication mode: hmac (default) or bearer")
 	flags.DurationVar(&cfg.SignatureWindow, "signature-window", cfg.SignatureWindow, "how far a signed request timestamp may differ from the verifier clock")
+	// The channel write budget belongs to whichever role writes on a channel, so
+	// both roles register it. Registering it once outside the role branches keeps
+	// one spelling for one setting, and it is also what makes the generic role
+	// legal: a generic role enters both branches, so a per-branch registration
+	// would define the same flag twice and panic.
+	flags.DurationVar(&cfg.ChannelWriteTimeout, "channel-write-timeout", cfg.ChannelWriteTimeout, "how long one channel write may block before it fails and the connection is retired")
+	flags.DurationVar(&cfg.ChannelSlowWriteThreshold, "channel-slow-write-threshold", cfg.ChannelSlowWriteThreshold, "duration above which a completed channel write is logged with its measured duration; zero disables the report")
 }
 
 // ValueOptionNames reports the options of one role that consume the following
