@@ -307,7 +307,13 @@ class TestPrintTableProjectWorkspace(unittest.TestCase):
         self.assertNotIn("...", row_columns[3])
         self.assertNotIn("...", row_columns[5])
         mock_pid_state.assert_called_once_with(123456789)
-        mock_pipe_open.assert_called_once_with(file_info)
+        # The probe is asked about the row's own PID as its session PID, so a
+        # task row can never be judged by its parent manager's pipe. Only the
+        # probe identity is asserted, because the row dict is enriched further
+        # after the call and a whole-dict comparison would pin unrelated keys.
+        mock_pipe_open.assert_called_once()
+        self.assertEqual(
+            mock_pipe_open.call_args.args[0]["session_pid"], 123456789)
 
     @patch("cli_topsailai.formatting.pid_state", return_value=ProcessState.ALIVE)
     def test_project_workspace_value_rendered(self, mock_pid_state):

@@ -1551,3 +1551,34 @@ inspected, and take the measurement from inside the running body rather than
 after it returns. Re-run the negative control under that condition: with the
 guard removed, the same probe then reported both `task.stdout` and
 `session.stdout` open at once, which is the evidence the first probe lacked.
+
+## A lazily created FIFO makes a missing pipe file look like missing ownership
+
+### Trigger
+
+A member agent was reported as `waiting_input` whenever its manager waited. The
+first reading of the evidence was that a member owns no session pipe at all, so
+the parent's pipe was the only one available to probe. The human corrected that:
+a member does own a pipe, but the FIFO is created only when the process actually
+reaches its input read, so a member that is busy working has no pipe file yet.
+
+### Action taken
+
+Confirmed the correction in the source: `utils/input_tool.py:input_from_pipe`
+documents "Creates the FIFO at *pipe_path* and waits for input", and
+`workspace/input_tool.py:_build_pipe_path` only composes the path. The file
+therefore exists exactly while the process is waiting, which makes its absence a
+positive statement — "not waiting" — rather than an unknown. Fixed
+`formatting.py` so the display status probes the row's own PID, matching the kill
+path and the driver path, and recorded the lazy-creation reason in the comment so
+the next reader cannot repeat the wrong inference.
+
+### Why this prevents recurrence
+
+For a lazily created resource, "the file does not exist" and "the owner does not
+own it" are opposite conclusions, and only the creator's code can tell them
+apart. Read the creation site before interpreting absence: a FIFO made on demand
+means absence proves the process is not in the waiting state, which is exactly
+the fact a status probe needs. The same reasoning applies to any on-demand
+artifact — a lock file, a socket, a marker — where existence tracks a state
+rather than ownership.

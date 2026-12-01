@@ -180,8 +180,16 @@ def enrich_workspace_rows(files: List[dict], topsailai_home: str, *, driver_entr
         file_info["workspace_display_pid"] = (
             pid if pid is not None else _meta_display_pid(file_info)
         )
+        # The row's own process is the only authority for its own state. A
+        # session pipe is created lazily by the input reader, so its absence
+        # means the process has not reached its input wait yet, not that the
+        # process owns no pipe. A task row's ``session_pid`` is its parent
+        # manager, so probing that field would report a working member as
+        # waiting whenever its manager waits. The probe row therefore states
+        # the row's own PID as its session PID, exactly as the kill path does.
         file_info["workspace_status"] = (
-            "input" if pid and is_session_pipe_open(file_info)
+            "input" if pid and is_session_pipe_open(
+                dict(file_info, session_pid=file_info.get("pid")))
             else "running" if pid else "idle"
         )
         file_info["driver_observation"] = None
