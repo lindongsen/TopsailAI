@@ -101,3 +101,22 @@ func (s *Server) logWriteFailure(peer *Peer, frame Frame, elapsed, timeout time.
 		"connection_retired", true,
 		"error", err)
 }
+
+// defaultHandshakeTimeout bounds one complete handshake attempt when no value is
+// configured.
+//
+// It matches the write budget rather than the liveness window, because a
+// handshake is a candidate connection: nothing is being kept alive yet, so the
+// only question is how long to wait before discarding the candidate. Ten seconds
+// is long enough for a slow TLS handshake on a loaded host and short enough that
+// a stalled candidate cannot accumulate.
+const defaultHandshakeTimeout = 10 * time.Second
+
+// handshakeTimeout reports the configured handshake budget, falling back to the
+// default so a Server built without configuration still bounds its handshakes.
+func (s *Server) handshakeTimeout() time.Duration {
+	if s.HandshakeTimeout > 0 {
+		return s.HandshakeTimeout
+	}
+	return defaultHandshakeTimeout
+}

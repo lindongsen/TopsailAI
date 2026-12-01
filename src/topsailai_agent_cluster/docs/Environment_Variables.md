@@ -91,6 +91,7 @@ a container.
 | `AGENT_CLUSTER_SERVER_COMMAND_RETENTION` | `--command-retention` | `720h` | Positive retention duration for terminal command records; purging them is what lets an expired Endpoint metadata row be removed |
 | `AGENT_CLUSTER_SERVER_CHANNEL_WRITE_TIMEOUT` | `--channel-write-timeout` | `10s` | Positive duration one Server-to-Endpoint channel write may block before it fails and the peer is retired. It must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a longer bound would let the Endpoint declare the Server unhealthy before the write could fail, so the reconnect path would never run first |
 | `AGENT_CLUSTER_SERVER_CHANNEL_SLOW_WRITE_THRESHOLD` | `--channel-slow-write-threshold` | `2s` | Duration above which a completed Server-to-Endpoint channel write is logged with its measured duration and frame type; `0` disables the report, and a negative value is rejected |
+| `AGENT_CLUSTER_SERVER_CHANNEL_HANDSHAKE_TIMEOUT` | `--channel-handshake-timeout` | `10s` | Positive duration one complete Server-side handshake attempt may take, covering the transport upgrade, the hello exchange and the attach confirmation. It must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a candidate that outlives the liveness judgement is never discarded by it |
 
 ### `AGENT_CLUSTER_SERVER_ENDPOINT_EXPIRY`
 
@@ -185,6 +186,31 @@ The bound is safe to implement with a child context because the websocket librar
 clears its own write deadline when a write completes, so cancelling the child context
 after a successful write cannot close the connection.
 
+### `AGENT_CLUSTER_SERVER_CHANNEL_HANDSHAKE_TIMEOUT` and `AGENT_CLUSTER_ENDPOINT_CHANNEL_HANDSHAKE_TIMEOUT`
+
+A handshake is not an established peer, so it needs its own bound. During a handshake
+nothing is installed in the authoritative peer map yet, which means the silent-peer
+sweep cannot see a candidate that stalls: the sweep only expires peers that were
+already installed. Before this setting existed, a peer that completed the transport
+upgrade and then stopped answering held the attempt open until the process exited. On
+the dialing side the case was worse, because the attempt reused the service-lifetime
+context, so a stalled dial outlived every liveness judgement.
+
+The bound covers one complete attempt, not one step. A handshake has several steps —
+transport upgrade, hello, acknowledgement, attach confirmation — and giving each step
+its own budget would let a stalled peer accumulate the sum of them. One deadline for
+the whole attempt means the worst case is the configured value, whatever step stalls.
+
+It must be strictly shorter than the unhealthy window for the same reason the write
+bound must be: a candidate that outlives the liveness judgement is never discarded by
+it, so the attempt would end only when the kernel gives up. A non-positive value is
+rejected at startup, because it would restore the unbounded behaviour.
+
+A stalled candidate is discarded, not retired. The distinction matters: retiring
+applies to an established peer whose removal must be published as an offline
+transition, while a candidate never became a peer, so there is no transition to
+publish and no pending request bound to it.
+
 ### Removed Server environment names
 
 The names below are no longer read. They were fallback aliases for one compatibility cycle, and that
@@ -213,6 +239,7 @@ the exported value, and no warning is printed, because the name is not read at a
 | `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW` | `--unhealthy-window` | `30s` | Positive duration of consecutive unacknowledged heartbeats after which the Endpoint declares the Server unhealthy and closes the connection so the ordered address list is walked again |
 | `AGENT_CLUSTER_ENDPOINT_CHANNEL_WRITE_TIMEOUT` | `--channel-write-timeout` | `10s` | Positive duration one channel write may block before it fails. It must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a longer bound would let the Server expire the peer before the write could fail, so the reconnect path would never run first |
 | `AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD` | `--channel-slow-write-threshold` | `2s` | Duration above which a completed channel write is logged with its measured duration and frame type; `0` disables the report, and a negative value is rejected |
+| `AGENT_CLUSTER_ENDPOINT_CHANNEL_HANDSHAKE_TIMEOUT` | `--channel-handshake-timeout` | `10s` | Positive duration one complete accepted handshake attempt may take, covering the hello read, the acknowledgement write, the confirm read and the attach write. It must be strictly shorter than `AGENT_CLUSTER_ENDPOINT_UNHEALTHY_WINDOW`, because a candidate that outlives the liveness judgement is never discarded by it |
 | `AGENT_CLUSTER_ENDPOINT_ADAPTERS` | none | empty | JSON array of adapter bindings |
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_ALLOWLIST_FILE` | `--command-allowlist-file` | empty | Endpoint-global command allowlist file |
 | `AGENT_CLUSTER_ENDPOINT_COMMAND_DIR` | `--command-dir` | empty | Endpoint-local working directory for a `command.exec` request that carries no session target; empty disables the endpoint-scope form |

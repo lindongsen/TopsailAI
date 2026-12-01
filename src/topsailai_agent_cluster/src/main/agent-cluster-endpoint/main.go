@@ -163,7 +163,7 @@ func main() {
 			_ = store.Close()
 			os.Exit(1)
 		}
-		acceptor := &channel.EndpointAcceptor{EndpointID: cfg.EndpointID, ServerName: cfg.ServerName, TLSConfig: acceptorTLS, RevokedSerials: revokedSerials, Client: client, OnReject: func(rejectErr error) {
+		acceptor := &channel.EndpointAcceptor{EndpointID: cfg.EndpointID, ServerName: cfg.ServerName, TLSConfig: acceptorTLS, RevokedSerials: revokedSerials, Client: client, HandshakeTimeout: cfg.ChannelHandshakeTimeout, OnReject: func(rejectErr error) {
 			logger.Warn("reject server-initiated connection", "error", rejectErr)
 		}}
 		go func() {

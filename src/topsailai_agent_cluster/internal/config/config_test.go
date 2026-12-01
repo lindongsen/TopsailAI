@@ -466,6 +466,48 @@ func TestServerChannelWriteBoundConfiguration(t *testing.T) {
 	}
 }
 
+// TestChannelHandshakeTimeoutIsBounded pins the handshake budget as a separate
+// setting from the write budget.
+//
+// The two are separate because they bound different things: a write budget
+// retires an established peer, while a handshake budget discards a candidate
+// that never became a peer. Nothing is installed during a handshake, so the
+// silent-peer sweep cannot bound it, which is why the value must exist and must
+// stay below the unhealthy window.
+func TestChannelHandshakeTimeoutIsBounded(t *testing.T) {
+	defaults := Defaults("agent-cluster-server")
+	if defaults.ChannelHandshakeTimeout != 10*time.Second {
+		t.Fatalf("default channel handshake timeout = %s, want 10s", defaults.ChannelHandshakeTimeout)
+	}
+	if defaults.ChannelHandshakeTimeout >= defaults.UnhealthyWindow {
+		t.Fatalf("default handshake timeout %s is not shorter than the unhealthy window %s", defaults.ChannelHandshakeTimeout, defaults.UnhealthyWindow)
+	}
+	// The flag must win over the environment, because a deployment that passes a
+	// flag is stating the value for this process.
+	t.Setenv("AGENT_CLUSTER_SERVER_CHANNEL_HANDSHAKE_TIMEOUT", "8s")
+	cfg, err := Load([]string{"--channel-handshake-timeout", "4s"}, "agent-cluster-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ChannelHandshakeTimeout != 4*time.Second {
+		t.Fatalf("flag did not override the handshake timeout: %s", cfg.ChannelHandshakeTimeout)
+	}
+	// The environment must reach the role too, because a deployment that
+	// configures only the environment never passes a flag.
+	envOnly, err := Load(nil, "agent-cluster-server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envOnly.ChannelHandshakeTimeout != 8*time.Second {
+		t.Fatalf("environment did not reach the handshake timeout: %s", envOnly.ChannelHandshakeTimeout)
+	}
+	// A handshake budget at or above the unhealthy window would let a candidate
+	// outlive the judgement meant to discard it, so it must be refused.
+	if _, err := Load([]string{"--channel-handshake-timeout", "30s"}, "agent-cluster-server"); err == nil {
+		t.Fatal("Load accepted a handshake timeout equal to the unhealthy window")
+	}
+}
+
 // TestGenericRoleRegistersChannelWriteFlagsOnce pins the defect that a generic
 // role exposed: a role that is neither the Server nor the Endpoint enters both
 // role branches, so a flag registered inside each branch is defined twice and the

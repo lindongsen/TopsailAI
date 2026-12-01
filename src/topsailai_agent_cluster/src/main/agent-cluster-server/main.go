@@ -135,6 +135,10 @@ func main() {
 	// both directions because one channel protocol should have one rule.
 	channelService.WriteTimeout = cfg.ChannelWriteTimeout
 	channelService.SlowWriteThreshold = cfg.ChannelSlowWriteThreshold
+	// The handshake budget is separate from the write budget because a handshake
+	// decides whether a candidate may become a peer at all, and nothing is
+	// installed yet, so the silent-peer sweep cannot bound it.
+	channelService.HandshakeTimeout = cfg.ChannelHandshakeTimeout
 	// A shared certificate cannot bind a connection to one Endpoint identity, so
 	// the Server skips that check only when the operator explicitly enabled it.
 	channelService.SharedCertificate = cfg.TLSSharedCertificate

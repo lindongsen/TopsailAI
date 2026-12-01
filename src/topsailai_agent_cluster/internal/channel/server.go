@@ -57,6 +57,13 @@ type Server struct {
 	// SlowWriteThreshold is the duration above which a completed write is
 	// reported with its measured duration. Zero disables the report.
 	SlowWriteThreshold time.Duration
+	// HandshakeTimeout bounds one complete handshake attempt, covering the hello
+	// read, the acknowledgement write and the attach read as a single budget. It
+	// is separate from WriteTimeout because a handshake is not a write on an
+	// established link: it decides whether a candidate connection may become a
+	// peer at all, and a candidate that stalls must be discarded rather than
+	// retired. A non-positive value falls back to defaultHandshakeTimeout.
+	HandshakeTimeout time.Duration
 	// OnSlowWrite receives one call per write that succeeded but crossed
 	// SlowWriteThreshold. It exists so a caller can assert the diagnostic without
 	// parsing log output; Logger records the same event for an operator.
@@ -238,9 +245,17 @@ func (s *Server) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(channelReadLimit)
+	// The whole handshake shares one attempt budget rather than one budget per
+	// step. A peer that completes TCP and then stops sending would otherwise hold
+	// each step open in turn, so five steps could take five times the intended
+	// bound and the connection would outlive every liveness judgement. The budget
+	// is derived from the request context so a client that disconnects
+	// mid-handshake still aborts immediately instead of waiting out the budget.
+	handshakeCtx, cancelHandshake := context.WithTimeout(r.Context(), s.handshakeTimeout())
+	defer cancelHandshake()
 	var hello Frame
-	if err := wsjson.Read(r.Context(), conn, &hello); err != nil || hello.Type != FrameHello || hello.ProtocolVersion != ProtocolVersion || hello.EndpointID == "" {
-		s.sendHelloRejection(r.Context(), conn, hello, "invalid_hello", "invalid hello", certificate)
+	if err := wsjson.Read(handshakeCtx, conn, &hello); err != nil || hello.Type != FrameHello || hello.ProtocolVersion != ProtocolVersion || hello.EndpointID == "" {
+		s.sendHelloRejection(handshakeCtx, conn, hello, "invalid_hello", "invalid hello", certificate)
 		return
 	}
 	// A shared certificate cannot bind the peer to one Endpoint identity, because
@@ -249,7 +264,7 @@ func (s *Server) Handler(w http.ResponseWriter, r *http.Request) {
 	// default still requires the certificate to name the claimed Endpoint.
 	if certificate != nil && !s.SharedCertificate {
 		if err := security.ValidateEndpointIdentity(certificate, hello.EndpointID); err != nil {
-			s.sendHelloRejection(r.Context(), conn, hello, "identity_mismatch", err.Error(), certificate)
+			s.sendHelloRejection(handshakeCtx, conn, hello, "identity_mismatch", err.Error(), certificate)
 			s.reject(err)
 			return
 		}
@@ -258,12 +273,12 @@ func (s *Server) Handler(w http.ResponseWriter, r *http.Request) {
 	// handler only accepts Endpoint-initiated connections. An empty initiator is
 	// the legacy handshake and is treated as Endpoint-initiated.
 	if hello.Initiator == InitiatorServer {
-		s.sendHelloRejection(r.Context(), conn, hello, "wrong_initiator", "handler requires an endpoint-initiated connection", certificate)
+		s.sendHelloRejection(handshakeCtx, conn, hello, "wrong_initiator", "handler requires an endpoint-initiated connection", certificate)
 		return
 	}
 	peer := s.installPeer(hello.EndpointID, hello.InstanceID, hello.Hostname, InitiatorEndpoint, conn)
 	ack := Frame{Type: FrameHelloAck, ProtocolVersion: ProtocolVersion, ConnectionGeneration: strconv.FormatInt(peer.ConnectionGeneration, 10), EndpointID: hello.EndpointID, ServerIdentity: s.Identity}
-	if err := wsjson.Write(context.Background(), conn, ack); err != nil {
+	if err := wsjson.Write(handshakeCtx, conn, ack); err != nil {
 		s.remove(peer)
 		return
 	}
@@ -271,7 +286,7 @@ func (s *Server) Handler(w http.ResponseWriter, r *http.Request) {
 	// Server only treats a link as established once both sides agree, which is the
 	// same rule the Server-initiated direction uses.
 	var attached Frame
-	if err := wsjson.Read(r.Context(), conn, &attached); err != nil {
+	if err := wsjson.Read(handshakeCtx, conn, &attached); err != nil {
 		s.remove(peer)
 		return
 	}

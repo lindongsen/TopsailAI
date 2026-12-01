@@ -42,13 +42,21 @@ func (s *Server) DialEndpoint(ctx context.Context, endpointID, address string, t
 		return nil, err
 	}
 	conn.SetReadLimit(channelReadLimit)
+	// The dial, the hello write, the acknowledgement read, the confirm write and
+	// the attach read share one attempt budget. Without it this function reused
+	// the caller's context, which is the service lifetime, so a peer that accepted
+	// TCP and then stopped answering held the attempt open until the process
+	// exited. That case is worse than a stalled established peer, because nothing
+	// is installed yet and the silent-peer sweep therefore cannot see it.
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, s.handshakeTimeout())
+	defer cancelHandshake()
 	hello := Frame{Type: FrameHello, ProtocolVersion: ProtocolVersion, EndpointID: endpointID, Initiator: InitiatorServer}
-	if err := wsjson.Write(ctx, conn, hello); err != nil {
+	if err := wsjson.Write(handshakeCtx, conn, hello); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "hello failed")
 		return nil, err
 	}
 	var ack Frame
-	if err := wsjson.Read(ctx, conn, &ack); err != nil {
+	if err := wsjson.Read(handshakeCtx, conn, &ack); err != nil {
 		_ = conn.Close(websocket.StatusInternalError, "hello ack failed")
 		return nil, err
 	}
@@ -65,7 +73,7 @@ func (s *Server) DialEndpoint(ctx context.Context, endpointID, address string, t
 	// Endpoint which generation to adopt.
 	peer := s.installPeer(endpointID, ack.InstanceID, ack.Hostname, InitiatorServer, conn)
 	confirm := Frame{Type: FrameHelloConfirm, ProtocolVersion: ProtocolVersion, ConnectionGeneration: strconv.FormatInt(peer.ConnectionGeneration, 10), EndpointID: endpointID, ServerIdentity: s.Identity}
-	if err := wsjson.Write(ctx, conn, confirm); err != nil {
+	if err := wsjson.Write(handshakeCtx, conn, confirm); err != nil {
 		s.remove(peer)
 		_ = conn.Close(websocket.StatusInternalError, "hello confirm failed")
 		return nil, err
@@ -74,7 +82,7 @@ func (s *Server) DialEndpoint(ctx context.Context, endpointID, address string, t
 	// success on install alone would let a dial that the Endpoint discarded look
 	// established, and the caller would then treat a dead link as the winner.
 	var attached Frame
-	if err := wsjson.Read(ctx, conn, &attached); err != nil {
+	if err := wsjson.Read(handshakeCtx, conn, &attached); err != nil {
 		s.remove(peer)
 		_ = conn.Close(websocket.StatusInternalError, "hello attached failed")
 		return nil, err

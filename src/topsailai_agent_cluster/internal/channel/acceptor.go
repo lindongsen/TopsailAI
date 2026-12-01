@@ -26,8 +26,14 @@ type EndpointAcceptor struct {
 	RevokedSerials map[string]bool
 	Client         *EndpointClient
 	OnReject       func(error)
-	mu             sync.Mutex
-	active         *websocket.Conn
+	// HandshakeTimeout bounds one complete accepted handshake, covering the hello
+	// read, the acknowledgement write, the confirm read and the attached write as
+	// a single budget. It is separate from the client's write budget because a
+	// handshake decides whether a candidate connection may become the active link
+	// at all. A non-positive value falls back to defaultHandshakeTimeout.
+	HandshakeTimeout time.Duration
+	mu               sync.Mutex
+	active           *websocket.Conn
 }
 
 // Handler accepts one Server-initiated WebSocket upgrade and attaches it to the
@@ -61,23 +67,29 @@ func (a *EndpointAcceptor) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(channelReadLimit)
+	// The accepted handshake shares one attempt budget, for the same reason the
+	// dialing side does: a Server that completes TCP and then stops sending would
+	// otherwise hold each step open in turn. The budget derives from the request
+	// context so a Server that disconnects mid-handshake still aborts at once.
+	handshakeCtx, cancelHandshake := context.WithTimeout(r.Context(), a.handshakeTimeout())
+	defer cancelHandshake()
 	var hello Frame
-	if err := wsjson.Read(r.Context(), conn, &hello); err != nil {
-		a.rejectHello(r.Context(), conn, hello, "invalid_hello", "invalid hello")
+	if err := wsjson.Read(handshakeCtx, conn, &hello); err != nil {
+		a.rejectHello(handshakeCtx, conn, hello, "invalid_hello", "invalid hello")
 		return
 	}
 	if hello.Type != FrameHello || hello.ProtocolVersion != ProtocolVersion {
-		a.rejectHello(r.Context(), conn, hello, "invalid_hello", "invalid hello")
+		a.rejectHello(handshakeCtx, conn, hello, "invalid_hello", "invalid hello")
 		return
 	}
 	// An empty initiator is the legacy Endpoint-initiated handshake, which this
 	// acceptor must never accept: it only serves connections the Server dialed.
 	if hello.Initiator != InitiatorServer {
-		a.rejectHello(r.Context(), conn, hello, "wrong_initiator", "acceptor requires a server-initiated connection")
+		a.rejectHello(handshakeCtx, conn, hello, "wrong_initiator", "acceptor requires a server-initiated connection")
 		return
 	}
 	if hello.EndpointID != a.EndpointID {
-		a.rejectHello(r.Context(), conn, hello, "wrong_endpoint", "hello targets another endpoint")
+		a.rejectHello(handshakeCtx, conn, hello, "wrong_endpoint", "hello targets another endpoint")
 		return
 	}
 	// The Endpoint validates identity and initiator, then acknowledges. It does
@@ -87,12 +99,12 @@ func (a *EndpointAcceptor) Handler(w http.ResponseWriter, r *http.Request) {
 	// the dialing Server records it on the Peer; without it the Server would store
 	// an empty instance ID and a later disconnect could never be matched.
 	ack := Frame{Type: FrameHelloAck, ProtocolVersion: ProtocolVersion, EndpointID: a.EndpointID, InstanceID: a.Client.InstanceID, Hostname: a.Client.Hostname, Initiator: InitiatorServer}
-	if err := wsjson.Write(context.Background(), conn, ack); err != nil {
+	if err := wsjson.Write(handshakeCtx, conn, ack); err != nil {
 		a.reject(err)
 		return
 	}
 	var confirm Frame
-	if err := wsjson.Read(r.Context(), conn, &confirm); err != nil {
+	if err := wsjson.Read(handshakeCtx, conn, &confirm); err != nil {
 		a.reject(err)
 		return
 	}
@@ -121,8 +133,24 @@ func (a *EndpointAcceptor) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The Server waits for this frame before reporting success, so "successfully
-	// established" means both sides adopted the same link.
-	_ = wsjson.Write(context.Background(), conn, Frame{Type: FrameHelloAttached, ProtocolVersion: ProtocolVersion, EndpointID: a.EndpointID, ConnectionGeneration: strconv.FormatInt(generation, 10), Initiator: InitiatorServer})
+	// established" means both sides adopted the same link. The write is bounded
+	// because a Server that stopped reading would otherwise hold this handler open
+	// after the Endpoint had already adopted the link, which leaves the two sides
+	// disagreeing about whether the handshake finished.
+	if err := wsjson.Write(handshakeCtx, conn, Frame{Type: FrameHelloAttached, ProtocolVersion: ProtocolVersion, EndpointID: a.EndpointID, ConnectionGeneration: strconv.FormatInt(generation, 10), Initiator: InitiatorServer}); err != nil {
+		a.reject(err)
+		_ = conn.Close(websocket.StatusInternalError, "hello attached failed")
+	}
+}
+
+// handshakeTimeout reports the configured accepted-handshake budget, falling back
+// to the shared default so an acceptor built without configuration is still
+// bounded.
+func (a *EndpointAcceptor) handshakeTimeout() time.Duration {
+	if a.HandshakeTimeout > 0 {
+		return a.HandshakeTimeout
+	}
+	return defaultHandshakeTimeout
 }
 
 // rejectHello explains a rejected handshake before closing the connection.

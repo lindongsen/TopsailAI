@@ -135,6 +135,13 @@ type Config struct {
 	// write visible, so the next occurrence is explainable from the log alone
 	// instead of from a send-queue inspection. Zero disables the report.
 	ChannelSlowWriteThreshold time.Duration
+	// ChannelHandshakeTimeout bounds one complete handshake attempt, covering
+	// every step from the transport upgrade to the attach confirmation. It is
+	// separate from ChannelWriteTimeout because a handshake decides whether a
+	// candidate may become a peer at all: a stalled candidate is discarded rather
+	// than retired, and nothing is installed yet, so the silent-peer sweep cannot
+	// see it. A non-positive value falls back to the built-in default.
+	ChannelHandshakeTimeout time.Duration
 	// TLSSharedCertificate means every Endpoint presents the same Server
 	// certificate, so the certificate no longer proves which Endpoint is
 	// connecting. It is opt-in because that binding is a real security property.
@@ -205,7 +212,7 @@ func Defaults(role string) Config {
 	// authentication mode is HMAC, which cannot use a bare secret. A default
 	// token without a key_id would make the default mode unusable, so a Server
 	// started with no configuration would exit at startup instead of serving.
-	return Config{Role: role, LogOutput: "stderr", LogMaxSize: 100, LogBackups: 10, LogMaxAge: 30, APIListenAddress: ":8080", ChannelListenAddress: ":8443", DatabasePath: databasePath, AuthToken: "development.key", EndpointExpiry: 24 * time.Hour, CommandRetention: 720 * time.Hour, EndpointDegradedRetention: 720 * time.Hour, FollowTimeout: followTimeout, WriteLivenessBudget: 2 * time.Minute, WriteLivenessInterval: 5 * time.Second, InstanceID: "default", ChannelDirection: DirectionEndpointInitiated, ServerName: "agent-cluster-server", HeartbeatAckTimeout: 3 * time.Second, UnhealthyWindow: 30 * time.Second, ChannelWriteTimeout: 10 * time.Second, ChannelSlowWriteThreshold: 2 * time.Second, AuthMode: string(security.DefaultAuthMode), SignatureWindow: security.DefaultSignatureWindow}
+	return Config{Role: role, LogOutput: "stderr", LogMaxSize: 100, LogBackups: 10, LogMaxAge: 30, APIListenAddress: ":8080", ChannelListenAddress: ":8443", DatabasePath: databasePath, AuthToken: "development.key", EndpointExpiry: 24 * time.Hour, CommandRetention: 720 * time.Hour, EndpointDegradedRetention: 720 * time.Hour, FollowTimeout: followTimeout, WriteLivenessBudget: 2 * time.Minute, WriteLivenessInterval: 5 * time.Second, InstanceID: "default", ChannelDirection: DirectionEndpointInitiated, ServerName: "agent-cluster-server", HeartbeatAckTimeout: 3 * time.Second, UnhealthyWindow: 30 * time.Second, ChannelWriteTimeout: 10 * time.Second, ChannelSlowWriteThreshold: 2 * time.Second, ChannelHandshakeTimeout: 10 * time.Second, AuthMode: string(security.DefaultAuthMode), SignatureWindow: security.DefaultSignatureWindow}
 }
 
 // Load parses command-line flags and applies environment configuration.
@@ -318,6 +325,13 @@ func Load(args []string, role string) (Config, error) {
 			}
 			cfg.ChannelSlowWriteThreshold = parsed
 		}
+		if value := os.Getenv("AGENT_CLUSTER_SERVER_CHANNEL_HANDSHAKE_TIMEOUT"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_SERVER_CHANNEL_HANDSHAKE_TIMEOUT: %w", err)
+			}
+			cfg.ChannelHandshakeTimeout = parsed
+		}
 	}
 	if endpointRole || genericRole {
 		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_COMMAND_ALLOWLIST_FILE"); value != "" {
@@ -371,6 +385,13 @@ func Load(args []string, role string) (Config, error) {
 				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_CHANNEL_SLOW_WRITE_THRESHOLD: %w", err)
 			}
 			cfg.ChannelSlowWriteThreshold = parsed
+		}
+		if value := os.Getenv("AGENT_CLUSTER_ENDPOINT_CHANNEL_HANDSHAKE_TIMEOUT"); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("parse AGENT_CLUSTER_ENDPOINT_CHANNEL_HANDSHAKE_TIMEOUT: %w", err)
+			}
+			cfg.ChannelHandshakeTimeout = parsed
 		}
 		// The Endpoint verifies the endpoint-token, so it owns its own mode and
 		// window. The two roles are separate processes, so one field pair serves
@@ -547,6 +568,7 @@ func registerFlags(flags *flag.FlagSet, cfg *Config, role string) {
 	// would define the same flag twice and panic.
 	flags.DurationVar(&cfg.ChannelWriteTimeout, "channel-write-timeout", cfg.ChannelWriteTimeout, "how long one channel write may block before it fails and the connection is retired")
 	flags.DurationVar(&cfg.ChannelSlowWriteThreshold, "channel-slow-write-threshold", cfg.ChannelSlowWriteThreshold, "duration above which a completed channel write is logged with its measured duration; zero disables the report")
+	flags.DurationVar(&cfg.ChannelHandshakeTimeout, "channel-handshake-timeout", cfg.ChannelHandshakeTimeout, "how long one complete channel handshake attempt may take before the candidate connection is discarded")
 }
 
 // ValueOptionNames reports the options of one role that consume the following
@@ -738,6 +760,18 @@ func (c Config) Validate() error {
 	// to disable the report: zero is the documented way to disable it. Accepting
 	// a negative value would report every write as slow, which turns a diagnostic
 	// into noise on a healthy link.
+	// A non-positive handshake bound would restore the unbounded handshake: a
+	// candidate that completes the transport upgrade and then stops answering
+	// would hold the attempt open, and nothing is installed yet so the silent-peer
+	// sweep cannot see it. A bound at or above the unhealthy window is equally
+	// wrong, because a candidate would outlive the liveness judgement that is
+	// supposed to discard it.
+	if c.ChannelHandshakeTimeout <= 0 {
+		return fmt.Errorf("channel handshake timeout must be positive")
+	}
+	if c.ChannelHandshakeTimeout >= c.UnhealthyWindow {
+		return fmt.Errorf("channel handshake timeout must be shorter than the unhealthy window, so a stalled candidate is discarded before the liveness judgement")
+	}
 	if c.ChannelSlowWriteThreshold < 0 {
 		return fmt.Errorf("channel slow write threshold must not be negative")
 	}
