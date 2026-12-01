@@ -82,6 +82,7 @@ func TestControlCatalogExpandsConfiguredTemplate(t *testing.T) {
 		t.Fatalf("argv=%v want %v", last, want)
 	}
 }
+
 // TestControlCatalogAddressesAMemberAgent proves a control action carries the
 // process selector, so it reaches the member agent instead of the manager.
 //
@@ -142,7 +143,6 @@ func TestControlCatalogRejectsATemplateThatSetsTheSelector(t *testing.T) {
 		}
 	}
 }
-
 
 // TestControlCatalogInjectsTargetSelector proves the payload selector is filled from
 // the revalidated target and a disagreeing value is rejected.

@@ -41,10 +41,10 @@ const (
 // is an assertion nobody can review, and the next person to add an operation
 // would copy the nearest row instead of deciding.
 type rowAddressingCase struct {
-	operation string
+	operation  string
 	addressing rowAddressing
-	payload   string
-	reason    string
+	payload    string
+	reason     string
 }
 
 // rowAddressingTable declares how every registered standard operation addresses a
