@@ -293,3 +293,65 @@ func TestServerWriteIgnoresCallerCancellation(t *testing.T) {
 		t.Fatal("write never returned, so the connection's own budget did not apply")
 	}
 }
+
+// TestServerWriteKeepsHealthyPeerAfterCallerCancellation pins the isolation
+// property this unit exists for: a cancelled operator request must not close a
+// shared Endpoint channel that other operators and background acknowledgements
+// are still using.
+//
+// The peer here is healthy and consuming, which is what distinguishes this test
+// from TestServerWriteIgnoresCallerCancellation. That test uses a stalled peer
+// and proves the write keeps its own budget; this one proves the connection
+// survives at all. Without context.WithoutCancel the library's context.AfterFunc
+// closes the whole WebSocket when the caller cancels, so the peer would be
+// removed and the follow-up write would fail.
+func TestServerWriteKeepsHealthyPeerAfterCallerCancellation(t *testing.T) {
+	const writeTimeout = 5 * time.Second
+	server := NewServer(nil)
+	server.WriteTimeout = writeTimeout
+	httpServer := httptest.NewServer(http.HandlerFunc(server.Handler))
+	t.Cleanup(httpServer.Close)
+	address := websocketAddress(httpServer.URL)
+
+	peer := dialRawPeer(t, address, "endpoint-a")
+	t.Cleanup(func() { _ = peer.CloseNow() })
+	// Production raises the read limit on every connection, so the test client
+	// must do the same or its reader dies on the first large frame and the write
+	// then blocks for a reason that has nothing to do with cancellation.
+	peer.SetReadLimit(channelReadLimit)
+	waitForPeer(t, server, "endpoint-a")
+
+	// Drain every frame so the write completes instead of blocking on a full
+	// transport buffer. The goroutine ends when the peer is closed.
+	go func() {
+		for {
+			var frame Frame
+			if err := wsjson.Read(context.Background(), peer, &frame); err != nil {
+				return
+			}
+		}
+	}()
+
+	// The caller is already cancelled before the write is issued, which makes the
+	// isolation property unambiguous: with context.WithoutCancel the shared
+	// connection ignores the caller's cancellation and the frame is delivered,
+	// while inheriting the caller's context would fail the write immediately and
+	// the library's context.AfterFunc would close the whole WebSocket.
+	callerCtx, cancelCaller := context.WithCancel(context.Background())
+	cancelCaller()
+
+	payload := make([]byte, 1<<20)
+	if err := server.SendCommand(callerCtx, "endpoint-a", Frame{Type: FrameInventory, ProtocolVersion: ProtocolVersion, Payload: string(payload)}); err != nil {
+		t.Fatalf("write with a cancelled caller failed: %v, so the caller's cancellation reached the shared connection", err)
+	}
+
+	server.Mu.RLock()
+	_, ok := server.Active["endpoint-a"]
+	server.Mu.RUnlock()
+	if !ok {
+		t.Fatal("cancelling one request removed the shared peer, so the cancellation closed a healthy channel")
+	}
+	if err := server.SendCommand(context.Background(), "endpoint-a", Frame{Type: FrameHeartbeatAck, ProtocolVersion: ProtocolVersion}); err != nil {
+		t.Fatalf("write after a cancelled request failed: %v, so the shared channel did not survive", err)
+	}
+}
