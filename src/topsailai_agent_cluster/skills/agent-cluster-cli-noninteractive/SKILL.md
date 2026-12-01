@@ -1,6 +1,6 @@
 ---
 name: agent-cluster-cli-noninteractive
-description: Use when a user or agent needs to drive Agent Cluster from a script, CI job or another program through the standalone (non-interactive) `agent-cluster-cli` surface — listing sessions and endpoints, forcing a collection, reading output, history, messages, projects or models, and submitting lifecycle or control actions such as send, btw, interrupt, ctl, exec, start, resume, stop, clean, drive, model set, project add or project remove. Covers the exact command grammar, the global options and their placement, the `--yes` confirmation matrix, the `--json` document shapes, exit codes and the fact that a rejected receipt still exits 0, the credential and configuration precedence, and the argument traps that silently change a command's meaning.
+description: Use when a user or agent needs to drive Agent Cluster from a script, CI job or another program through the standalone (non-interactive) `agent-cluster-cli` surface — listing sessions and endpoints, forcing a collection, reading output, history, messages, projects or models, and submitting lifecycle or control actions such as send, btw, interrupt, ctl, exec, start, resume, stop, clean, drive, model set, project add or project remove. Covers the exact command grammar, the global options and their placement, the `--yes` confirmation matrix, the `--json` document shapes, exit codes and the fact that a rejected receipt still exits 0, the credential and configuration precedence, the argument traps that silently change a command's meaning, how to choose between the local `topsailai runtime` surface and this cluster surface, when to use `send` versus `btw`, and how to read an agent's own output with `logs`.
 version: 1.0.0
 author: DawsonLin
 license: Apache-2.0
@@ -25,12 +25,21 @@ standalone surface does not.
 
 Two properties decide how you must use this surface:
 
-- **A rejected command still exits `0`, but a missing target exits `2`.** The durable receipt is the
-  authority, not the exit status. A command that the Endpoint refused (`target_still_active`,
-  `generation_required`, `target_generation_mismatch`, `policy_denied`) prints `failed` and exits
-  `0`. A command whose target does not exist never produces a receipt and exits `2`. Always read
-  `status` / `error_code` from the receipt or the `--json` document, and read the message before
-  treating exit `2` as a syntax error.
+- **A rejected command still exits `0`, and so does a missing target on an action command.** The
+  durable receipt is the authority, not the exit status. A command the Endpoint refused
+  (`target_still_active`, `generation_required`, `target_generation_mismatch`, `policy_denied`)
+  prints a receipt and exits `0`. Verified on 2026-11-30: `send`, `btw`, `stop`, `interrupt`,
+  `clean` and `resume` aimed at a nonexistent resource **also** exit `0`, with
+  `error_code: target_not_found` and `delivery_boundary: not_started` — provided the command's own
+  required arguments are present. `stop` without its `<generation>` exits `2` with a `usage:` line
+  before any receipt exists, so a missing argument is still a usage error. Only the read commands
+  (`show`, `info`, `logs`, `messages`) exit `2` for a missing target. Always read `status` /
+  `error_code` from the receipt or the `--json` document, and read the message before treating
+  exit `2` as a syntax error.
+- **The rendered status label and the JSON `Status` disagree on the same failure.** Verified: a
+  `send` to a nonexistent resource renders `failed` on stdout, while the `--json` document for the
+  identical call reports `"Status": "rejected"`. Do not compare a rendered label against a JSON
+  status in a script; pick one form and read `error_code` for the cause.
 - **Diagnostics go to stderr, data goes to stdout.** The resolved Server profile line
   (`using server profile "primary" (http://...)`) is written to stderr, so `--json` output on
   stdout stays parseable.
@@ -100,6 +109,119 @@ data, which a stopped session still has and which is keyed by the provider's own
 `messages` prints oldest first, so the newest turn is the **last** element. Reading `.messages[0]`
 answers "how did this start", not "what just happened".
 
+## Choosing The Entry Point: Local Runtime Or Cluster
+
+Two command surfaces can reach an agent, and the choice depends on where the agent runs, not on
+which one looks shorter.
+
+| The agent runs... | Use | Why |
+|---|---|---|
+| on this host, as a local process | `topsailai runtime ...` | it addresses the process directly through its own control channel, with no Server hop |
+| on any endpoint of the cluster | `agent-cluster-cli ...` | it addresses the cluster resource, so it works for a container endpoint or a remote host |
+
+The human calls the cluster CLI `topsailai2` when speaking, and `ac` when naming the cluster. `ac` is
+a spoken name only. `topsailai2` is a real installed symlink to `agent-cluster-cli` on this host as of
+2026-12-01 (`/usr/local/sbin/topsailai2 -> agent-cluster-cli`, resolving to
+`/opt/agent-cluster/bin/agent-cluster-cli`), so it runs and reports the same version. Prefer the
+canonical name `agent-cluster-cli` in scripts, because the symlink is a local convenience that another
+host may not have. The cluster CLI is also reachable as `/usr/local/bin/topsailai_agent_cluster`.
+Resolve the target from the sentence, then run the canonical binary name.
+
+The local surface is documented in the `topsailai-agent-worker` skill. Verified traps on this host
+(2026-11-30), all read-only probes:
+
+- **`--is-task` belongs to `logs`, not to `info`.** `runtime logs -s <sid> -p <task-pid>` without the
+  flag exits `3` with `target_not_found`; adding `--is-task` reads the task stdout and exits `0`.
+  `runtime info` needs no flag at all: `runtime info -s <sid> -p <task-pid>` exits `0` and already
+  reports `is_task: true` and `session_qualifier: task`.
+- **`info` rejects `--is-task`.** `runtime info ... --is-task` exits `2` with `usage_error`, with or
+  without `--json`. The flag is accepted only by the actions whose help lists it.
+- **`-p` is mandatory for `info` only.** `runtime info -s <sid>` without `-p` exits `2` with
+  `usage_error`. `runtime logs -s <sid>` without `-p` resolves the session and exits `0`, and
+  `runtime btw -s <sid>` without `-p` also succeeds on a live session.
+- **`send` without `-p` does not fail fast.** Against a real session it waits and then exits `5` with
+  `timeout`, instead of the `3` that a bad PID returns. Always pass `-p` to `send`.
+- **An empty `-m` is a usage error**, not a no-op: `runtime send ... -m ''` exits `2`.
+- **A nonexistent target exits `3`** with `target_not_found` for `send`, `btw` and `logs`. This is the
+  local surface's counterpart to the cluster's exit `2` for a missing target, so do not read exit `3`
+  as a syntax problem.
+
+A verified local `btw` reports `Runtime btw: injection_queued` and exits `0`. That means queued, not
+consumed. Consumption is visible only in the target agent's own stdout, as
+`injected 1 runtime message(s) into Agent2LLM context` followed by a `--- runtime message 1/1 ---`
+block containing the text and its timestamp. Verified on 2026-11-30: the injected block appeared in
+the target's session stdout, while that session's `agent2llm_inject_messages.jsonl` stayed at zero
+bytes, so the injection is not persisted in that file. Do not use `messages` to confirm a `btw`;
+read the target's `logs`.
+
+## send Versus btw: Pick By What The Agent Is Doing
+
+The two actions carry different intent, and choosing the wrong one changes whether the agent treats
+the text as a task or as background context.
+
+| Action | Meaning | Use when |
+|---|---|---|
+| `send` | submit literal input to the agent | the agent is **waiting for input**, so the text becomes the next turn |
+| `btw` | queue side context, distinct from normal input | the agent is **still running**, so the text is injected as context without becoming a task |
+
+The two actions share one grammar and one confirmation requirement, so the choice is about intent
+only. `help send` describes `send` as submitting a message to one session; `help btw` describes
+`btw` as injecting context into the selected session, and notes that `btw` takes literal text with
+no JSON required. Neither help text promises a different transport, and no transport difference was
+observed: a delivered `btw` arrives in the target as a user message with `step_name: observation`,
+the same shape a `send` produces. Treat the difference as intent, not as a delivery guarantee.
+
+A cluster `send` that reaches the provider but fails to deliver still prints a full receipt and exits
+`0`. Verified shape on 2026-11-30, against a live session:
+
+```text
+confirmed result
+command_id: tui-1796035673080358429
+phase: receipt_recorded
+delivery_boundary: submitted
+effect_certainty: acknowledged
+provider_response:
+  action: send
+  bytes_written: 0
+  delivery_state: not_delivered
+  delivery_unknown: false
+  error_code: timeout
+  exit_code: 5
+  message: Runtime operation failed
+  ok: false
+```
+
+Read `provider_response.ok` and `provider_response.delivery_state`, not the exit status and not
+`delivery_boundary`. `delivery_boundary: submitted` with `effect_certainty: acknowledged` still
+described a delivery that wrote zero bytes. A successful cluster delivery receipt was not observed
+here, so do not assume `ok: true` is the only success marker; check `bytes_written` and
+`delivery_state` together.
+
+Read the session state before choosing. `--json list` reports `state`; a session in `running` takes
+`btw`, and a session blocked on input takes `send`. When the state is unclear, `btw` is the safer
+choice because it does not become a task the agent must answer.
+
+## Reading What An Agent Is Doing
+
+`logs` is the fastest answer to "what is this agent doing right now", because it shows the agent's
+own stdout: the tool calls it is issuing, the token statistics, and the model's reasoning markers.
+
+```bash
+# The cluster resource ID, not the provider session ID
+agent-cluster-cli logs ac.topsail res_6b6075f48fc06b7b4686448b595a49ff -n 50 2>/dev/null
+```
+
+The snapshot is bounded by `-n` and reports `truncated: true` when the bound cut the head, so a
+truncated snapshot still ends at the newest line. Verified on 2026-11-30: the `-n 3` payload is a
+byte-exact **suffix** of the `-n 100` payload, never a prefix, so truncation always drops the oldest
+output. `--json` returns `{data, observed_at_ms, truncated}`. The default bound is `100`, so omitting
+`-n` returned the same payload as `-n 100`. `-n 0` is accepted and exits `0`, but it is not
+"unbounded": it returned a shorter suffix than `-n 100` (4857 bytes against 12843 on the same
+session), so do not use `-n 0` to mean "everything". `-n -1` is rejected with
+`--lines -1 is negative; a bound must be zero or a positive count`, exit `2`, and empty stdout. Use
+`-f` to follow. Passing a provider session ID here fails with `output snapshot failed:
+unknown_resource` and exit `2`, which is the same trap as the table above.
+
 ## Invocation and Global Options
 
 ```text
@@ -167,8 +289,8 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 
 | Command | Syntax | Confirmation |
 |---|---|---|
-| `send` | `send <endpoint> <resource> [text] [generation]` | `--yes` |
-| `btw` | `btw <endpoint> <resource> [text] [generation]` | `--yes` |
+| `send` | `send <endpoint> <resource> [text] [generation]` | `--yes`; use when the agent is waiting for input |
+| `btw` | `btw <endpoint> <resource> [text] [generation]` | `--yes`; use when the agent is still running |
 | `interrupt` | `interrupt [soft\|hard] <endpoint> <resource> [message] [generation]` — the action word is its own slot; both actions accept a message; the generation travels in `--generation` only | `--yes` |
 | `ctl` (alias `control`) | `ctl <endpoint> <resource> <action> [json] [generation]` | `--yes` |
 | `exec` | `exec <endpoint> <resource> <generation> -- <argv...>` or `exec <endpoint> -- <argv...>`; `--yes` goes **before** `--` | `--yes` |
@@ -327,15 +449,15 @@ evidence.
 | Code | Meaning |
 |---|---|
 | `0` | Success — **and also a rejected or failed receipt**, and also `help` and `--version` |
-| `2` | Usage error, missing `--yes`, configuration error, unknown command, unknown flag, **and a target that does not exist** |
+| `2` | Usage error, missing `--yes`, configuration error, unknown command, unknown flag, **and a missing target on a read command** |
 | `130` | Interactive REPL interrupted |
 
 Three failure classes exist, and the difference decides what a script must do:
 
 | Class | Exit | Example | Meaning |
 |---|---|---|---|
-| **Receipt rejection** | `0` | `resume` on a live session → `status: rejected`, `error_code: target_still_active` | The command reached the Endpoint and was refused. The receipt is the authority |
-| **Local or transport failure** | `2` | `show no-such-endpoint` → `endpoint or session "..." was not found`; `info res_doesnotexist` → `session "..." was not found on any endpoint`; `status cmd_doesnotexist` → `server request failed (404): not_found` | The command never produced a receipt. Nothing was submitted |
+| **Receipt rejection** | `0` | `resume` on a live session → `status: rejected`, `error_code: target_still_active`; `send` to a nonexistent resource → `error_code: target_not_found` | The command reached the Endpoint and was refused. The receipt is the authority |
+| **Local or transport failure** | `2` | `show no-such-endpoint` → `endpoint or session "..." was not found`; `info res_doesnotexist` → `session "..." was not found on any endpoint`; `status cmd_doesnotexist` → `server request failed (404): not_found`; `send topsail ...` → `endpoint "topsail" inventory not found` | The command never produced a receipt. Nothing was submitted |
 | **Read failure** | `2` | `--json logs ep <provider-session-id>` → stderr `output snapshot failed: unknown_resource`, stdout empty | The read failed. One shared guard performs the read and the check before either renderer runs, so the human and `--json` forms fail identically |
 
 Consequences you must respect:
@@ -343,10 +465,14 @@ Consequences you must respect:
 - Never treat exit `0` as proof that an action happened. Read `status` and `error_code`.
   Verified example: `resume` on a live session exits `0` with `status: rejected`,
   `error_code: target_still_active`, `effect_certainty: not_applied`.
+- **A nonexistent resource is not a local failure for an action command.** Verified on 2026-11-30:
+  `send`, `btw`, `stop`, `interrupt`, `clean` and `resume` against `res_0000...dead` all exit `0`
+  with `error_code: target_not_found`. A script that only checks the exit status reports a
+  successful send that never happened.
 - A `--json` read that fails exits `2` and prints nothing on stdout, so an empty `data` field now
   means the read succeeded and the provider had nothing to show.
-- Never treat exit `2` as proof that the command was malformed. A not-found target also exits `2`,
-  so read the message before concluding that the syntax was wrong.
+- Never treat exit `2` as proof that the command was malformed. A missing target on a read command
+  also exits `2`, so read the message before concluding that the syntax was wrong.
 - A usage error exits `2` and writes the reason to stderr, so a script can distinguish "the
   command was malformed" from "the Endpoint refused the command".
 - A non-interactive command never silently degrades to a weaker behaviour. If the stronger
@@ -425,6 +551,16 @@ token that cannot be signed is reported as a local configuration error before an
   can run when you believed you were only inspecting it. Hoisting stops at `--`: a flag written
   after the separator is argv, so `exec ep -- ls --yes` runs `ls --yes` unconfirmed instead of
   confirming the command.
+- **Sending `send` when `btw` was meant, or the reverse.** `send` submits a turn the agent must
+  answer; `btw` injects context into a running agent. Read `state` from `--json list` first, and
+  prefer `btw` when the state is unclear.
+- **Reaching a local agent through the cluster CLI, or a cluster agent through `topsailai
+  runtime`.** The cluster CLI addresses a cluster resource and works across endpoints; `topsailai
+  runtime` addresses one local process. A local task agent also needs `--is-task` on the actions
+  that accept it, and a nonexistent local target exits `3` rather than the cluster's `2`.
+- **Assuming `topsailai2` is portable.** It is the human's spoken name for the cluster CLI, and on
+  this host it is a real symlink to `agent-cluster-cli`. Another host may not have it, so run
+  `agent-cluster-cli` in scripts and treat the symlink as a local convenience.
 
 ## Verification Checklist
 
@@ -436,6 +572,10 @@ token that cannot be signed is reported as a local configuration error before an
 - [ ] `refresh` was used when the answer had to be current, and `list` was not assumed fresh.
 - [ ] The credential came from the documented source, and no legacy variable name was relied on.
 - [ ] A destructive command was confirmed against the exact target and generation before running.
+- [ ] The entry point matched where the agent runs: `topsailai runtime` for a local process,
+  `agent-cluster-cli` for a cluster resource.
+- [ ] `send` was used only for an agent waiting on input, and `btw` for a running agent.
+- [ ] `logs` was read with the cluster resource ID to see what the agent is actually doing.
 
 ## File Structure Description
 
