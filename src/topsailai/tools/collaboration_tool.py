@@ -34,6 +34,14 @@ def finish_task_by_agent(final_answer: str = None) -> str:
     This is the Agent-facing entry point. It is registered as the
     ``finish_task`` tool, so the Agent can call it directly.
 
+    This tool is the only way to end the current turn. Do not emit a bare
+    ``final_answer`` step to finish the task.
+
+    Before calling it, confirm the current stage is actually complete: the
+    requested work is done, the acceptance conditions are met, and any required
+    verification has been run. If anything is still outstanding, keep working
+    instead of ending the turn.
+
     Args:
         final_answer: Final answer returned to the caller. It is required. A
             call without it, or with an empty value, does not finish the turn:

@@ -104,3 +104,25 @@ class TestFinishTask(unittest.TestCase):
         parameters = TOOLS_INFO["finish_task"]["function"]["parameters"]
         self.assertEqual(parameters["required"], ["final_answer"])
         self.assertFalse(parameters["additionalProperties"])
+
+    def test_finish_tool_description_states_the_mandatory_protocol(self):
+        """The tool description tells the Agent it must end the turn with it.
+
+        The docstring is the only carrier of this rule: it becomes the tool
+        description the model reads, so the rule is active exactly when the
+        tool is registered and disappears with it.
+        """
+        from topsailai.tools.collaboration_tool import finish_task_by_agent
+        from topsailai.tools.finish_tool import TOOLS_INFO
+
+        description = TOOLS_INFO["finish_task"]["function"]["description"]
+        self.assertEqual(description, finish_task_by_agent.__doc__)
+        self.assertIn("only way to end the current turn", description)
+        self.assertIn("Do not emit a bare", description)
+        self.assertIn("confirm the current stage is actually complete", description)
+
+    def test_finish_tool_module_has_no_separate_prompt(self):
+        """The rule lives in the docstring, not in a module-level PROMPT."""
+        from topsailai.tools import finish_tool
+
+        self.assertFalse(hasattr(finish_tool, "PROMPT"))
