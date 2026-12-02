@@ -41,6 +41,10 @@ function error_quit() {
 # debug, default is 0
 [ "${DEBUG}" == "" ] && DEBUG=0
 export DEBUG
+# framework display output, default is 0 when not configured
+# presence check: an explicitly configured value, including an empty one, is kept
+[ -z "${TOPSAILAI_PRINT_ENABLED+x}" ] && TOPSAILAI_PRINT_ENABLED=0
+export TOPSAILAI_PRINT_ENABLED
 
 [ "${TOPSAILAI_INTERACTIVE_MODE}" == "" ] && TOPSAILAI_INTERACTIVE_MODE=0
 export TOPSAILAI_INTERACTIVE_MODE

@@ -46,8 +46,11 @@ llm_chats [message ...]
 
 - `TOPSAILAI_PRINT_ENABLED` — allows framework display output in noninteractive
   mode. This command defaults it to `0` when it is not configured, so display
-  output stays off unless the caller asks for it. A configured value is used
-  verbatim, including an empty one.
+  output stays off unless the caller asks for it. The default is applied twice,
+  at both layers: the `bin/llm_chats` wrapper exports `0` when the variable is
+  absent, and the Python entry point applies the same default before the chat
+  object is created. A configured value is used verbatim, including an empty
+  one, because an empty value counts as configured rather than as absent.
 - `TOPSAILAI_CLI_NEED_TIPS` — when truthy (default `true`), prints the session
   line. Debug mode suppresses the tips.
 - `SESSION_ID` / `TOPSAILAI_SESSION_ID` — session identifier for conversation
@@ -80,6 +83,7 @@ llm_chats -h
 
 - The loop stops after 100 turns, or earlier when the input channel closes.
 - No tools are available in this mode.
-- The `TOPSAILAI_PRINT_ENABLED` default is applied by the command itself before
-  the chat object is created, so it does not depend on the caller shell or on a
-  project settings file.
+- The `TOPSAILAI_PRINT_ENABLED` default is applied by the `bin/llm_chats` wrapper
+  and again by the command itself before the chat object is created, so it does
+  not depend on the caller shell or on a project settings file. Running
+  `cli/llm_chats.py` directly still gets the default from the entry point.
