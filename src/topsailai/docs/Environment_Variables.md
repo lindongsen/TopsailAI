@@ -291,6 +291,7 @@ For team agents, the effective offset is resolved in this order:
 | `TOPSAILAI_ENABLE_PARALLEL_TOOL_CALLS` | `0` | Enable parallel tool calls. `1` = enabled. |
 | `TOPSAILAI_DISABLED_TOOLS` | `""` | Internal tools to disable (prefixes separated by `;`). Example: `agent_tool;story_tool`. |
 | `TOPSAILAI_ENABLED_TOOLS` | `""` | Internal tools to enable (prefixes separated by `;`). Takes precedence over `TOPSAILAI_DISABLED_TOOLS`. Use `+` as key declaration, `*` for all. Example: `file_tool;+` or `*`. |
+| `TOPSAILAI_TOOL_FINISH_TASK_ENABLED` | `0` | Master switch for the turn-completion tool. When enabled, the Agent is offered a tool that ends the current turn with a final answer instead of running as an ordinary tool. Truthy values (`1`, `true`, `yes`, `on`, `enabled`) enable it; false, empty, or invalid values disable it, and the tool is then not offered. |
 | `TOPSAILAI_EXTRA_TOOLS` | `""` | Additional external tools to include. File paths separated by `;`, each a Markdown `.md` file. |
 | `TOPSAILAI_PLUGIN_TOOLS` | `""` | External plugin tool directories separated by `;`. Each plugin is loaded from a separate directory. |
 | `TOPSAILAI_TOOL_CONN_CHAR` | `"-"` | Connection character used in tool names, e.g. `file_tool-read_file`. |
