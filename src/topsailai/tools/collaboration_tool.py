@@ -50,13 +50,46 @@ def finish_task_by_loop(final_answer: str) -> str:
     never registered as a tool, so the Agent cannot invoke it. Agent-initiated
     completion must go through ``finish_task_by_agent`` instead.
 
+    The turn-completion Hook Point observes this call before the answer is
+    returned. Observation is best effort: the report is ignored and every
+    ordinary Hook failure is logged and isolated, so a broken Hook can neither
+    rewrite the answer nor block completion. Host control signals still
+    propagate unchanged.
+
     Args:
         final_answer: Final answer returned to the caller.
 
     Returns:
         The final answer unchanged.
     """
+    _observe_finish_task(final_answer)
     return _final_answer_result(final_answer)
+
+
+def _observe_finish_task(final_answer: str) -> None:
+    """Dispatch the turn-completion Hook Point without affecting completion."""
+    import logging
+
+    try:
+        from topsailai.hooks.points.aibase.before_finish_task import (
+            hook__aibase__before__finish_task,
+        )
+        from topsailai.hooks.points.aibase.before_finish_task.payloads import (
+            build_payload,
+        )
+
+        hook__aibase__before__finish_task(
+            **build_payload(final_answer=final_answer)
+        )
+    except (
+        __import__("topsailai.ai_base.exception", fromlist=["HardInterruptError"]).HardInterruptError,
+        __import__("topsailai.ai_base.llm_control.control_runtime", fromlist=["LLMRequestedRetryError"]).LLMRequestedRetryError,
+    ):
+        raise
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Finish task Hook observation failed; completion continues"
+        )
 
 
 TOOLS = {}
