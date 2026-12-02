@@ -387,14 +387,25 @@ class TestStepCallTool(unittest.TestCase):
         instance = StepCallTool()
         self.assertIsNotNone(instance)
 
-    def test_is_action_finish_task_matches_registered_and_bare_names(self):
-        """The completion seam accepts the registered name and text fallback."""
+    def test_is_action_finish_task_rejects_disabled_tool(self):
+        """A disabled finish tool is absent from the registry and cannot finish."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
         instance = StepCallTool()
-        self.assertTrue(instance.is_action_finish_task("finish_tool-finish_task"))
-        self.assertTrue(instance.is_action_finish_task("finish_task"))
-        self.assertFalse(instance.is_action_finish_task("other_tool-finish_task"))
+        with patch.dict("topsailai.tools.base.init.TOOLS", {}, clear=True):
+            self.assertFalse(instance.is_action_finish_task("finish_tool-finish_task"))
+            self.assertFalse(instance.is_action_finish_task("finish_task"))
+
+    def test_is_action_finish_task_matches_enabled_registered_and_bare_names(self):
+        """An enabled finish tool accepts the registered name and text fallback."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        instance = StepCallTool()
+        registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
+        with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
+            self.assertTrue(instance.is_action_finish_task("finish_tool-finish_task"))
+            self.assertTrue(instance.is_action_finish_task("finish_task"))
+            self.assertFalse(instance.is_action_finish_task("other_tool-finish_task"))
 
     def test_build_step_for_finish_task_returns_none_when_no_tool_call(self):
         """A response without a tool call is not completion."""
@@ -413,7 +424,9 @@ class TestStepCallTool(unittest.TestCase):
             "tool_call": "finish_tool-finish_task",
             "tool_args": {"final_answer": "Final answer"},
         }
-        result = StepCallTool().build_step_for_finish_task(step, None)
+        registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
+        with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
+            result = StepCallTool().build_step_for_finish_task(step, None)
 
         finish_task.assert_called_once_with("Final answer")
         self.assertEqual(
@@ -426,7 +439,45 @@ class TestStepCallTool(unittest.TestCase):
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
         step = {"tool_call": "finish_tool-finish_task", "tool_args": {}}
-        self.assertIsNone(StepCallTool().build_step_for_finish_task(step, None))
+        registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
+        with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
+            self.assertIsNone(StepCallTool().build_step_for_finish_task(step, None))
+
+    def test_extract_final_answer_accepts_single_misnamed_argument(self):
+        """A model that names the only argument differently still finishes."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        self.assertEqual(
+            StepCallTool()._extract_final_answer({"answer": "Final answer"}),
+            "Final answer",
+        )
+
+    def test_extract_final_answer_keeps_multiple_unexpected_arguments(self):
+        """Several unexpected arguments keep the answer as text instead of dropping it."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        extracted = StepCallTool()._extract_final_answer(
+            {"answer": "Final answer", "note": "extra"}
+        )
+        self.assertIn("Final answer", extracted)
+
+    def test_extract_final_answer_prefers_named_argument(self):
+        """The declared argument wins when the model also sends extra keys."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        self.assertEqual(
+            StepCallTool()._extract_final_answer(
+                {"final_answer": "Final answer", "note": "extra"}
+            ),
+            "Final answer",
+        )
+
+    def test_extract_final_answer_rejects_empty_arguments(self):
+        """An empty argument set is malformed and must not finish the turn."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        self.assertIsNone(StepCallTool()._extract_final_answer({}))
+        self.assertIsNone(StepCallTool()._extract_final_answer(None))
 
     @patch("topsailai.tools.collaboration_tool.finish_task")
     @patch("topsailai.tools.collaboration_tool.finish_task_from_final_answer")

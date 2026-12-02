@@ -235,14 +235,39 @@ class StepCallTool(StepCallBase):
     """
 
     def is_action_finish_task(self, action: str) -> bool:
-        """Return whether the action names the turn-completion tool."""
+        """Return whether the action names an enabled turn-completion tool."""
         from topsailai.tools.collaboration_tool import TOOL_FINISH_TASK
+        from topsailai.tools.base.init import TOOLS as registered_tools
 
         normalized_action = _normalize_tool_name(action or "")
-        return normalized_action in {
+        finish_names = {
             _normalize_tool_name(TOOL_FINISH_TASK),
             _normalize_tool_name(f"finish_tool-{TOOL_FINISH_TASK}"),
         }
+        if normalized_action not in finish_names:
+            return False
+        # A disabled tool is absent from the registry, so the Agent cannot call
+        # it and a same-named action must not end the turn.
+        return any(
+            _normalize_tool_name(name) in finish_names
+            for name in registered_tools
+        )
+
+    def _extract_final_answer(self, func_args: dict):
+        """Extract the final answer while tolerating LLM argument mistakes.
+
+        A model may name the argument differently, so a single argument is
+        accepted whatever its key is. Multiple unexpected arguments are kept as
+        text instead of discarding the answer. An empty argument set is a
+        malformed call and yields None so the turn does not finish empty.
+        """
+        if not func_args:
+            return None
+        if "final_answer" in func_args:
+            return func_args["final_answer"]
+        if len(func_args) == 1:
+            return list(func_args.values())[0]
+        return str(func_args)
 
     def build_step_for_finish_task(self, step, rsp_msg_obj) -> dict | None:
         """Execute a valid finish tool and build the normal final-answer step."""
@@ -251,14 +276,14 @@ class StepCallTool(StepCallBase):
             return None
         if not self.is_action_finish_task(tool_call_info.func_name):
             return None
-        if "final_answer" not in tool_call_info.func_args:
+        final_answer = self._extract_final_answer(tool_call_info.func_args)
+        if final_answer is None:
             return None
         from topsailai.tools.collaboration_tool import finish_task
 
-        final_answer = finish_task(tool_call_info.func_args["final_answer"])
         return {
             "step_name": STEP_NAME_FINAL_ANSWER,
-            "raw_text": final_answer,
+            "raw_text": finish_task(final_answer),
         }
 
     def hook_pre_step(self, step, rsp_msg_obj) -> dict | None:

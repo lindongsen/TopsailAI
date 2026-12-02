@@ -517,6 +517,22 @@ class ToolCallsScenario:
         """Return a second harmless deterministic tool result."""
         return f"OTHER-{value}"
 
+    def _register_finish_tool(self) -> None:
+        """Register the real finish tool so the Agent can actually call it.
+
+        The finish tool ships disabled, so it is absent from the registry and
+        the Agent cannot see or invoke it. A scenario that drives an
+        Agent-initiated completion must enable it explicitly, otherwise it
+        would only prove that a scripted name is intercepted.
+        """
+        from topsailai.tools.collaboration_tool import TOOL_FINISH_TASK, finish_task
+        from topsailai.tools.base.init import CONN_CHAR
+
+        name = f"finish_tool{CONN_CHAR}{TOOL_FINISH_TASK}"
+        if name not in self._registered_tools:
+            self._registered_tools[name] = tool_registry.TOOLS.get(name)
+        tool_registry.TOOLS[name] = finish_task
+
     def _register_tools(self) -> dict[str, Any]:
         """Register temporary tools and remember every displaced registry entry."""
         tools = {"safe_tool": self._safe_tool, "other_tool": self._other_tool}
@@ -548,6 +564,7 @@ class ToolCallsScenario:
     def run_finish_task_turn(self, session_id: str, final_answer: str) -> None:
         """Run one real agent turn whose only native call is the finish tool."""
         self.script_finish_task_call(final_answer)
+        self._register_finish_tool()
         self._restart_scripted_server()
         try:
             self._run_agent(session_id, "finish the turn")
