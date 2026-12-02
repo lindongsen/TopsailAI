@@ -877,6 +877,7 @@ The skill hub is controlled by several environment variables. They are documente
 | `TOPSAILAI_SEARCH_SKILLS_MAX_DEPTH` | `5` | Maximum recursion depth when searching for plugin skills. Also used by `skill_repo.list_skills()` when scanning `FOLDER_SKILL`. |
 | `TOPSAILAI_DISABLED_SKILLS` | `""` | Skills to disable. |
 | `TOPSAILAI_LOAD_OVERVIEW_INTO_PROMPT_SKILLS` | `""` | Skills whose overview should be loaded into the prompt. Can be a `;`-separated list of skill names or `*` for all. |
+| `TOPSAILAI_SKILL_LOAD_PRINT_ENABLED` | `1` | Whether the `Skill loaded:` message is printed to stdout when a skill is parsed. Truthy values print it; `0` suppresses stdout only, while the `INFO` log record is always written. |
 | `TOPSAILAI_SESSION_LOCK_ON_SKILLS` | `""` | Lock session before calling these skills. |
 | `TOPSAILAI_SESSION_REFRESH_ON_SKILLS` | `""` | Refresh session after calling these skills. |
 | `TOPSAILAI_CALL_SKILL_TIMEOUT_MAP` | `"ai-community=86400"` | Skill call timeout map. Format: `skill_folder=timeout` separated by `;`. |

@@ -774,6 +774,10 @@ TOPSAILAI_SEARCH_SKILLS_MAX_DEPTH=5
 # folder basename, or a folder path/prefix. Use * to disable all skills.
 TOPSAILAI_DISABLED_SKILLS=""
 TOPSAILAI_LOAD_OVERVIEW_INTO_PROMPT_SKILLS=""
+# Whether the "Skill loaded:" message is printed to stdout when a skill is
+# parsed. Truthy values (1, true, yes, on, enabled; case-insensitive) print it;
+# 0 suppresses stdout only. The matching INFO log record is always written.
+TOPSAILAI_SKILL_LOAD_PRINT_ENABLED=1
 
 # Lock session before calling these skills
 TOPSAILAI_SESSION_LOCK_ON_SKILLS=""
