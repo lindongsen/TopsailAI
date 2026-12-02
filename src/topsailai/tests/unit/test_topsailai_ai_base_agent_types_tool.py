@@ -500,6 +500,106 @@ class TestStepCallTool(unittest.TestCase):
         )
         self.assertEqual(str(agent.messages).count("Final answer"), 1)
 
+
+    def test_normalize_finish_steps_selects_longest_and_merges_shorter_text(self):
+        """The longest final wins while existing thought and shorter finals survive."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        steps, final_answer = StepCallTool()._normalize_finish_steps(
+            [
+                {"step_name": "thought", "raw_text": "Existing thought"},
+                {"step_name": "final_answer", "raw_text": "Short final"},
+                {
+                    "step_name": "final_answer",
+                    "raw_text": "The longest final answer from content",
+                },
+            ],
+            None,
+            "Tool final",
+        )
+
+        self.assertEqual(final_answer, "The longest final answer from content")
+        self.assertEqual(
+            steps,
+            [
+                {
+                    "step_name": "thought",
+                    "raw_text": "Existing thought\n\nShort final\n\nTool final",
+                },
+                {
+                    "step_name": "final_answer",
+                    "raw_text": "The longest final answer from content",
+                },
+            ],
+        )
+
+    def test_normalize_finish_steps_uses_content_when_tool_has_no_arguments(self):
+        """A parameterless finish call can use the final text in the same response."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        steps, final_answer = StepCallTool()._normalize_finish_steps(
+            [{"step_name": "final_answer", "raw_text": "Content answer"}],
+            None,
+            None,
+        )
+
+        self.assertEqual(final_answer, "Content answer")
+        self.assertEqual(
+            steps,
+            [{"step_name": "final_answer", "raw_text": "Content answer"}],
+        )
+
+    def test_normalize_finish_steps_keeps_first_equal_length_candidate(self):
+        """Equal-length candidates use stable response order and keep the other as thought."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        steps, final_answer = StepCallTool()._normalize_finish_steps(
+            [
+                {"step_name": "final_answer", "raw_text": "first"},
+                {"step_name": "final_answer", "raw_text": "other"},
+            ],
+            None,
+            None,
+        )
+
+        self.assertEqual(final_answer, "first")
+        self.assertEqual(
+            steps,
+            [
+                {"step_name": "thought", "raw_text": "other"},
+                {"step_name": "final_answer", "raw_text": "first"},
+            ],
+        )
+
+    def test_normalize_finish_steps_rejects_empty_candidates(self):
+        """No tool argument and no final content cannot complete the turn."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        self.assertEqual(
+            StepCallTool()._normalize_finish_steps(
+                [{"step_name": "thought", "raw_text": "Still working"}],
+                None,
+                None,
+            ),
+            (None, None),
+        )
+
+    def test_finish_response_steps_falls_back_when_content_is_malformed(self):
+        """Malformed provider content preserves the already parsed response steps."""
+        from types import SimpleNamespace
+
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        response = [{"step_name": "final_answer", "raw_text": "Parsed answer"}]
+
+        self.assertEqual(
+            StepCallTool()._finish_response_steps(
+                response,
+                SimpleNamespace(content="not valid json"),
+            ),
+            response,
+        )
+
     @patch("topsailai.tools.collaboration_tool.finish_task_by_loop")
     def test_build_step_for_finish_task_rejects_when_master_switch_is_off(
         self, finish_by_loop

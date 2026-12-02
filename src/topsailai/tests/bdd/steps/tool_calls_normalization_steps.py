@@ -546,3 +546,33 @@ def then_tc_norm_finish_answer_is_one_final_message(tc_norm_ctx, final_answer: s
     assert final_steps == [
         {"step_name": "final_answer", "raw_text": final_answer}
     ], final_message
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" returns mixed finish content "{content_answer}" and tool answer "{tool_answer}"'))
+def when_tc_norm_mixed_finish_with_tool_answer(
+    tc_norm_ctx, session_id: str, content_answer: str, tool_answer: str
+):
+    """Drive mixed finish content with an explicit tool argument."""
+    tc_norm_ctx.run_mixed_finish_response(session_id, tool_answer, content_answer)
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" returns mixed finish content "{content_answer}" and no tool answer'))
+def when_tc_norm_mixed_finish_without_tool_answer(
+    tc_norm_ctx, session_id: str, content_answer: str
+):
+    """Drive mixed finish content with a parameterless finish tool call."""
+    tc_norm_ctx.run_mixed_finish_response(session_id, None, content_answer)
+
+
+@then(parsers.parse('the mixed finish message keeps thought "{thought_text}"'))
+def then_tc_norm_mixed_finish_keeps_thought(tc_norm_ctx, thought_text: str):
+    """Assert existing and demoted final text remains in the merged thought."""
+    final_message = tc_norm_ctx.agent.messages[-1]
+    steps = json.loads(final_message["content"])
+    thoughts = [
+        step.get("raw_text", "")
+        for step in steps
+        if step.get("step_name") == "thought"
+    ]
+    assert len(thoughts) == 1, final_message
+    assert thought_text in thoughts[0], final_message

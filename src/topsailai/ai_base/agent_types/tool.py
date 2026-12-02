@@ -278,27 +278,99 @@ class StepCallTool(StepCallBase):
             return list(func_args.values())[0]
         return str(func_args)
 
-    def build_step_for_finish_task(self, step, rsp_msg_obj) -> dict | None:
-        """Convert a valid finish tool call into the normal final-answer step.
+    def _finish_response_steps(self, response: list, rsp_msg_obj) -> list:
+        """Return the model's original content steps for finish normalization."""
+        content = getattr(rsp_msg_obj, "content", None) if rsp_msg_obj else None
+        if isinstance(content, str) and content.strip():
+            try:
+                parsed = json_load(content)
+            except Exception as error:
+                logger.warning(
+                    "Failed to parse finish_task response content; using parsed steps: %s",
+                    error,
+                )
+            else:
+                if isinstance(parsed, dict):
+                    return [parsed]
+                if isinstance(parsed, list):
+                    return parsed
+        return response if isinstance(response, list) else []
 
-        The LLM response has already been appended to the Agent messages before
-        this conversion runs. Replace that assistant tool-call message in place
-        with the standard final-answer message so the answer remains visible
-        exactly once and follows the same completion path as a direct final.
-        """
+    def _normalize_finish_steps(
+        self, response: list, rsp_msg_obj, tool_final_answer
+    ) -> tuple[list, str] | tuple[None, None]:
+        """Select the longest final text and merge all remaining text as thought."""
+        source_steps = self._finish_response_steps(response, rsp_msg_obj)
+        thoughts = []
+        candidates = []
+        for source_step in source_steps:
+            if not isinstance(source_step, dict):
+                continue
+            step_name = str(source_step.get(MSG_KEY_STEP_NAME, ""))
+            raw_text = source_step.get(MSG_KEY_RAW_TEXT)
+            if raw_text is None:
+                continue
+            text = raw_text if isinstance(raw_text, str) else str(raw_text)
+            if not text:
+                continue
+            if step_name == STEP_NAME_THOUGHT:
+                thoughts.append(text)
+            elif step_name.startswith("final"):
+                candidates.append(text)
+
+        if tool_final_answer is not None:
+            tool_text = (
+                tool_final_answer
+                if isinstance(tool_final_answer, str)
+                else str(tool_final_answer)
+            )
+            if tool_text:
+                candidates.append(tool_text)
+        if not candidates:
+            return None, None
+
+        final_answer = max(candidates, key=len)
+        selected = False
+        for candidate in candidates:
+            if not selected and candidate == final_answer:
+                selected = True
+                continue
+            thoughts.append(candidate)
+
+        unique_thoughts = []
+        for thought in thoughts:
+            if thought == final_answer or thought in unique_thoughts:
+                continue
+            unique_thoughts.append(thought)
+
+        final_steps = []
+        if unique_thoughts:
+            final_steps.append({
+                MSG_KEY_STEP_NAME: STEP_NAME_THOUGHT,
+                MSG_KEY_RAW_TEXT: "\n\n".join(unique_thoughts),
+            })
+        final_steps.append({
+            MSG_KEY_STEP_NAME: STEP_NAME_FINAL_ANSWER,
+            MSG_KEY_RAW_TEXT: final_answer,
+        })
+        return final_steps, final_answer
+
+    def build_step_for_finish_task(
+        self, step, rsp_msg_obj, response: list | None = None
+    ) -> dict | None:
+        """Normalize a finish tool call into one standard final-answer message."""
         tool_call_info = self.get_tool_call_info(step, rsp_msg_obj)
         if not tool_call_info:
             return None
         if not self.is_action_finish_task(tool_call_info.func_name):
             return None
-        final_answer = self._extract_final_answer(tool_call_info.func_args)
-        if final_answer is None:
+        tool_final_answer = self._extract_final_answer(tool_call_info.func_args)
+        final_steps, final_answer = self._normalize_finish_steps(
+            response or [], rsp_msg_obj, tool_final_answer
+        )
+        if final_steps is None:
             return None
 
-        final_step = {
-            MSG_KEY_STEP_NAME: STEP_NAME_FINAL_ANSWER,
-            MSG_KEY_RAW_TEXT: final_answer,
-        }
         agent = get_agent_object()
         if agent is not None and hasattr(agent, "messages") and agent.messages:
             assistant_message = agent.messages[-1]
@@ -306,21 +378,40 @@ class StepCallTool(StepCallBase):
                 assistant_message.get("role") == ROLE_ASSISTANT
                 and assistant_message.get("tool_calls")
             ):
-                assistant_message["content"] = to_json_str([final_step])
+                assistant_message["content"] = to_json_str(final_steps)
                 assistant_message["tool_calls"] = None
+                notice = "Normalized finish_task tool call as one final-answer message"
+                print_tool.print_step(notice, need_format=False)
                 logger.info(
-                    "Converted finish_task tool call to final_answer message: answer_length=%d",
-                    len(final_answer) if isinstance(final_answer, str) else 0,
+                    "%s: answer_length=%d thought_count=%d",
+                    notice,
+                    len(final_answer),
+                    len(final_steps) - 1,
                 )
+                try:
+                    from topsailai.events import record_event
+
+                    record_event(
+                        "agent.finish_task.message_normalized",
+                        {
+                            "answer_length": len(final_answer),
+                            "thought_count": len(final_steps) - 1,
+                        },
+                    )
+                except Exception:
+                    logger.exception("Failed to record finish_task normalization event")
 
         return {
-            **final_step,
+            MSG_KEY_STEP_NAME: STEP_NAME_FINAL_ANSWER,
+            MSG_KEY_RAW_TEXT: final_answer,
             "from_finish_task": True,
         }
 
-    def hook_pre_step(self, step, rsp_msg_obj) -> dict | None:
+    def hook_pre_step(
+        self, step, rsp_msg_obj, response: list | None = None
+    ) -> dict | None:
         """Convert the finish tool before ordinary action execution."""
-        return self.build_step_for_finish_task(step, rsp_msg_obj)
+        return self.build_step_for_finish_task(step, rsp_msg_obj, response)
 
     def execute_step_action(self, step, tools, rsp_msg_obj, **_):
         """
@@ -825,7 +916,7 @@ class StepCallTool(StepCallBase):
         step_name = None
         try:
             # hook
-            new_step = self.hook_pre_step(step, rsp_msg_obj)
+            new_step = self.hook_pre_step(step, rsp_msg_obj, response)
             if new_step:
                 step = new_step
 

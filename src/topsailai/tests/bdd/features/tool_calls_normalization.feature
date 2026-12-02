@@ -178,3 +178,22 @@ Feature: Tool calls remain valid across persistence and request boundaries
     And the second tool-calls normalization request keeps direct answer "Preserve this answer" as thought
     And the second tool-calls normalization request tells the agent to call finish_task
     And the finish tool answer "BDD corrected finish answer" appears once as the final Agent message
+
+
+  Scenario: A mixed finish response selects the longer tool argument
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_mixed_tool_longest" returns mixed finish content "Content candidate" and tool answer "The longest answer comes from the tool argument"
+    Then the tool-calls normalization turn returns the finish tool answer "The longest answer comes from the tool argument"
+    And the mixed finish message keeps thought "Existing mixed thought"
+    And the mixed finish message keeps thought "Short mixed final"
+    And the mixed finish message keeps thought "Content candidate"
+    And the finish tool answer "The longest answer comes from the tool argument" appears once as the final Agent message
+
+
+  Scenario: A parameterless mixed finish response selects the longest content final
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_mixed_content_longest" returns mixed finish content "The longest answer comes from response content" and no tool answer
+    Then the tool-calls normalization turn returns the finish tool answer "The longest answer comes from response content"
+    And the mixed finish message keeps thought "Existing mixed thought"
+    And the mixed finish message keeps thought "Short mixed final"
+    And the finish tool answer "The longest answer comes from response content" appears once as the final Agent message

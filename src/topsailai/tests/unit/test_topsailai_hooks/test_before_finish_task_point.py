@@ -164,7 +164,11 @@ def test_tool_based_finish_dispatches_the_hook_exactly_once(monkeypatch):
     converted = instance.build_step_for_finish_task(step, None)
 
     # The conversion alone must not report a completion.
-    assert converted == {"step_name": "final_answer", "raw_text": "Tool answer"}
+    assert converted == {
+        "step_name": "final_answer",
+        "raw_text": "Tool answer",
+        "from_finish_task": True,
+    }
     assert calls == []
 
     instance.complete_final(converted)

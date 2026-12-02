@@ -624,6 +624,48 @@ class ToolCallsScenario:
             else:
                 os.environ[FINISH_TASK_SWITCH] = previous
 
+
+    def run_mixed_finish_response(
+        self,
+        session_id: str,
+        tool_answer: str | None,
+        content_answer: str,
+    ) -> None:
+        """Run one native finish call with thought and final content in the same reply."""
+        arguments = {} if tool_answer is None else {"final_answer": tool_answer}
+        finish_call = {
+            "id": "call_bdd_mixed_finish",
+            "type": "function",
+            "function": {
+                "name": "finish_tool-finish_task",
+                "arguments": json.dumps(arguments),
+            },
+        }
+        content = json.dumps([
+            {"step_name": "thought", "raw_text": "Existing mixed thought"},
+            {"step_name": "final_answer", "raw_text": "Short mixed final"},
+            {"step_name": "final_answer", "raw_text": content_answer},
+        ])
+        self._register_finish_tool()
+        self.server_owner.close()
+        self.server_owner = ServerOwner.start(
+            tool_call_responses=((finish_call,),),
+            tool_call_content=content,
+        )
+        self._point_client_at_server()
+
+        previous = os.environ.get(FINISH_TASK_SWITCH)
+        os.environ[FINISH_TASK_SWITCH] = "1"
+        try:
+            self._run_agent(session_id, "normalize a mixed finish response")
+        except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
+            self.error = error
+        finally:
+            if previous is None:
+                os.environ.pop(FINISH_TASK_SWITCH, None)
+            else:
+                os.environ[FINISH_TASK_SWITCH] = previous
+
     def reproduce_native_incident(self) -> None:
         """Produce a native pair, persist its legacy degradation, then replay it."""
         self.script_tool_calls("safe_tool")
