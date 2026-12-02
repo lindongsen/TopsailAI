@@ -167,3 +167,14 @@ Feature: Tool calls remain valid across persistence and request boundaries
     Then the tool-calls normalization turn returns the finish tool answer "BDD finish answer"
     And the tool-calls normalization mock server received exactly 1 completion requests
     And the tool-calls normalization turn ended without executing the finish tool as an ordinary action
+    And the finish tool answer "BDD finish answer" appears once as the final Agent message
+
+
+  Scenario: A direct final is preserved as thought until the finish tool ends the turn
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_direct_final" first returns direct answer "Preserve this answer" and then finishes through the finish tool with "BDD corrected finish answer"
+    Then the tool-calls normalization turn returns the finish tool answer "BDD corrected finish answer"
+    And the tool-calls normalization mock server received exactly 2 completion requests
+    And the second tool-calls normalization request keeps direct answer "Preserve this answer" as thought
+    And the second tool-calls normalization request tells the agent to call finish_task
+    And the finish tool answer "BDD corrected finish answer" appears once as the final Agent message

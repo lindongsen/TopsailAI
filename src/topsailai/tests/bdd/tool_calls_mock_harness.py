@@ -105,9 +105,13 @@ class ServerOwner:
         tool_call_content: str | None = None,
         reply: str | None = None,
         stream_tool_call_deltas=None,
+        tool_call_responses=None,
+        complete_response_replies=None,
     ) -> "ServerOwner":
         """Start one mock server on an operating-system-assigned port."""
-        scripted = (tool_calls,) if tool_calls is not None else None
+        scripted = tool_call_responses
+        if scripted is None and tool_calls is not None:
+            scripted = (tool_calls,)
         reply = reply or json.dumps([{"step_name": "final_answer", "raw_text": "done"}])
         config = MockServerConfig(
             port=0,
@@ -118,6 +122,7 @@ class ServerOwner:
             stream_tool_call_deltas=stream_tool_call_deltas,
             tool_call_responses=scripted,
             tool_call_response_content=tool_call_content,
+            complete_response_replies=complete_response_replies,
         )
         server = create_server(config)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -576,6 +581,41 @@ class ToolCallsScenario:
         os.environ[FINISH_TASK_SWITCH] = "1"
         try:
             self._run_agent(session_id, "finish the turn")
+        except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
+            self.error = error
+        finally:
+            if previous is None:
+                os.environ.pop(FINISH_TASK_SWITCH, None)
+            else:
+                os.environ[FINISH_TASK_SWITCH] = previous
+
+    def run_direct_final_then_finish_task(
+        self, session_id: str, direct_answer: str, final_answer: str
+    ) -> None:
+        """Reject one bare final, then finish through the real native tool call."""
+        finish_call = {
+            "id": "call_bdd_finish_after_direct_final",
+            "type": "function",
+            "function": {
+                "name": "finish_tool-finish_task",
+                "arguments": json.dumps({"final_answer": final_answer}),
+            },
+        }
+        direct_reply = json.dumps(
+            [{"step_name": "final_answer", "raw_text": direct_answer}]
+        )
+        self._register_finish_tool()
+        self.server_owner.close()
+        self.server_owner = ServerOwner.start(
+            tool_call_responses=(None, (finish_call,)),
+            complete_response_replies=(direct_reply,),
+        )
+        self._point_client_at_server()
+
+        previous = os.environ.get(FINISH_TASK_SWITCH)
+        os.environ[FINISH_TASK_SWITCH] = "1"
+        try:
+            self._run_agent(session_id, "finish only through the required tool")
         except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
             self.error = error
         finally:

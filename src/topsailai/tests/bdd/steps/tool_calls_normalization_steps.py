@@ -486,3 +486,63 @@ def then_tc_norm_finish_not_ordinary_action(tc_norm_ctx):
         and message.get("tool_call_id") == "call_bdd_runtime_1"
         for message in messages
     ), messages
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" first returns direct answer "{direct_answer}" and then finishes through the finish tool with "{final_answer}"'))
+def when_tc_norm_direct_final_then_finish(
+    tc_norm_ctx, session_id: str, direct_answer: str, final_answer: str
+):
+    """Drive a bare final followed by one real native finish-tool call."""
+    tc_norm_ctx.run_direct_final_then_finish_task(
+        session_id, direct_answer, final_answer
+    )
+
+
+@then(parsers.parse('the second tool-calls normalization request keeps direct answer "{direct_answer}" as thought'))
+def then_tc_norm_direct_final_is_thought(tc_norm_ctx, direct_answer: str):
+    """Assert the rejected answer remains visible as thought at the HTTP boundary."""
+    messages = tc_norm_ctx.state()["request_bodies"][1]["body"]["messages"]
+    matching = [
+        message
+        for message in messages
+        if direct_answer in str(message.get("content", ""))
+    ]
+    assert len(matching) == 1, messages
+    assert '"step_name": "thought"' in matching[0]["content"], matching[0]
+    assert '"step_name": "final_answer"' not in matching[0]["content"], matching[0]
+
+
+@then("the second tool-calls normalization request tells the agent to call finish_task")
+def then_tc_norm_requests_finish_tool(tc_norm_ctx):
+    """Assert the corrective observation reached the provider over real HTTP."""
+    messages = tc_norm_ctx.state()["request_bodies"][1]["body"]["messages"]
+    corrections = [
+        message
+        for message in messages
+        if "only way to end this turn" in str(message.get("content", ""))
+        and "finish_task" in str(message.get("content", ""))
+    ]
+    assert len(corrections) == 1, messages
+
+
+@then(parsers.parse('the finish tool answer "{final_answer}" appears once as the final Agent message'))
+def then_tc_norm_finish_answer_is_one_final_message(tc_norm_ctx, final_answer: str):
+    """Assert finish_task replaces its tool-call message without duplication."""
+    messages = tc_norm_ctx.agent.messages
+    matching = [
+        message
+        for message in messages
+        if final_answer in str(message.get("content", ""))
+    ]
+    assert len(matching) == 1, messages
+    final_message = matching[0]
+    assert final_message.get("role") == "assistant", final_message
+    assert not final_message.get("tool_calls"), final_message
+    final_steps = [
+        step
+        for step in json.loads(final_message["content"])
+        if step.get("step_name") == "final_answer"
+    ]
+    assert final_steps == [
+        {"step_name": "final_answer", "raw_text": final_answer}
+    ], final_message

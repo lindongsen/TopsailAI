@@ -281,11 +281,10 @@ class StepCallTool(StepCallBase):
     def build_step_for_finish_task(self, step, rsp_msg_obj) -> dict | None:
         """Convert a valid finish tool call into the normal final-answer step.
 
-        This only rewrites the step. Completion itself, including the single
-        ``finish_task_by_loop`` call, belongs to ``complete_final``, which every
-        completion path funnels through. Calling the loop function here as well
-        would report one completion twice, and would report a completion that
-        never happens when the final step is later converted back to a thought.
+        The LLM response has already been appended to the Agent messages before
+        this conversion runs. Replace that assistant tool-call message in place
+        with the standard final-answer message so the answer remains visible
+        exactly once and follows the same completion path as a direct final.
         """
         tool_call_info = self.get_tool_call_info(step, rsp_msg_obj)
         if not tool_call_info:
@@ -296,9 +295,27 @@ class StepCallTool(StepCallBase):
         if final_answer is None:
             return None
 
+        final_step = {
+            MSG_KEY_STEP_NAME: STEP_NAME_FINAL_ANSWER,
+            MSG_KEY_RAW_TEXT: final_answer,
+        }
+        agent = get_agent_object()
+        if agent is not None and hasattr(agent, "messages") and agent.messages:
+            assistant_message = agent.messages[-1]
+            if (
+                assistant_message.get("role") == ROLE_ASSISTANT
+                and assistant_message.get("tool_calls")
+            ):
+                assistant_message["content"] = to_json_str([final_step])
+                assistant_message["tool_calls"] = None
+                logger.info(
+                    "Converted finish_task tool call to final_answer message: answer_length=%d",
+                    len(final_answer) if isinstance(final_answer, str) else 0,
+                )
+
         return {
-            "step_name": STEP_NAME_FINAL_ANSWER,
-            "raw_text": final_answer,
+            **final_step,
+            "from_finish_task": True,
         }
 
     def hook_pre_step(self, step, rsp_msg_obj) -> dict | None:
@@ -345,6 +362,7 @@ class StepCallTool(StepCallBase):
             self.complete_final(
                 {
                     "raw_text": str(e),
+                    "from_agent_final_answer": True,
                 }
             )
             return e
@@ -640,6 +658,64 @@ class StepCallTool(StepCallBase):
 
         return text
 
+    def _reject_direct_final(self, step: dict) -> bool:
+        """Keep a direct final as thought and ask the Agent to use finish_task."""
+        allowed_source = step.get("from_finish_task") or step.get("from_agent_final_answer")
+        if allowed_source or not self.is_action_finish_task("finish_task"):
+            return False
+
+        final_answer = step.get(MSG_KEY_RAW_TEXT, "")
+        step[MSG_KEY_STEP_NAME] = STEP_NAME_THOUGHT
+        agent = get_agent_object()
+        if agent is not None and hasattr(agent, "messages") and agent.messages:
+            final_msg = agent.messages[-1]
+            final_steps = self._parse_message_content(final_msg)
+            matched = False
+            for candidate in final_steps:
+                if not isinstance(candidate, dict):
+                    continue
+                if not str(candidate.get(MSG_KEY_STEP_NAME, "")).startswith("final"):
+                    continue
+                if candidate.get(MSG_KEY_RAW_TEXT, "") != final_answer:
+                    continue
+                candidate[MSG_KEY_STEP_NAME] = STEP_NAME_THOUGHT
+                matched = True
+                break
+            if matched:
+                final_msg["content"] = to_json_str(final_steps)
+
+        correction = (
+            "The previous final_answer was kept as a thought because finish_task "
+            "is enabled and is the only way to end this turn. Check whether the "
+            "current stage is complete. Continue working if anything remains; "
+            "otherwise call finish_task with the final answer."
+        )
+        self.user_msg = {
+            MSG_KEY_STEP_NAME: STEP_NAME_OBSERVATION,
+            MSG_KEY_RAW_TEXT: correction,
+        }
+        self.tool_msg = None
+        self.code = self.CODE_STEP_FINAL
+
+        print_tool.print_warning(correction)
+        logger.warning(
+            "Rejected direct final_answer while finish_task is required: answer_length=%d",
+            len(final_answer) if isinstance(final_answer, str) else 0,
+        )
+        try:
+            from topsailai.events import record_event
+
+            record_event(
+                "agent.finish_task.direct_final_rejected",
+                {
+                    "answer_length": len(final_answer) if isinstance(final_answer, str) else 0,
+                    "finish_task_required": True,
+                },
+            )
+        except Exception:
+            logger.exception("Failed to record direct final rejection event")
+        return True
+
     def complete_final(self, step:dict, **_):
         """
         Handle the final answer step.
@@ -653,6 +729,9 @@ class StepCallTool(StepCallBase):
             step (dict): The final step dictionary containing the raw text result.
             **_ : Additional keyword arguments (ignored).
         """
+        if self._reject_direct_final(step):
+            return
+
         # Handle final answer step - complete the task
         try:
             self._merge_preceding_thoughts_into_final()
