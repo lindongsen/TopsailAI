@@ -28,8 +28,11 @@ def _final_answer_result(final_answer: str) -> str:
     return final_answer
 
 
-def finish_task(final_answer: str) -> str:
+def finish_task_by_agent(final_answer: str) -> str:
     """Agent tool that finishes the current turn with a final answer.
+
+    This is the Agent-facing entry point. It is registered as the
+    ``finish_task`` tool, so the Agent can call it directly.
 
     Args:
         final_answer: Final answer returned to the caller.
@@ -40,12 +43,12 @@ def finish_task(final_answer: str) -> str:
     return _final_answer_result(final_answer)
 
 
-def finish_task_from_final_answer(final_answer: str) -> str:
-    """Finish a turn when the Agent loop receives a final-answer step.
+def finish_task_by_loop(final_answer: str) -> str:
+    """Finish a turn when the Agent loop itself decides the turn is complete.
 
     Internal use only: the Agent loop calls this function directly and it is
     never registered as a tool, so the Agent cannot invoke it. Agent-initiated
-    completion must go through ``finish_task`` instead.
+    completion must go through ``finish_task_by_agent`` instead.
 
     Args:
         final_answer: Final answer returned to the caller.

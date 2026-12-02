@@ -246,8 +246,13 @@ class StepCallTool(StepCallBase):
         }
         if normalized_action not in finish_names:
             return False
-        # A disabled tool is absent from the registry, so the Agent cannot call
-        # it and a same-named action must not end the turn.
+        if env_tool.EnvReaderInstance.check_bool(
+            "TOPSAILAI_FINISH_TASK_ENABLED", False
+        ):
+            return True
+        # The tool can also be enabled through TOPSAILAI_ENABLED_TOOLS, which
+        # registers it. A registered tool must never run as an ordinary action,
+        # so registration counts as enablement too.
         return any(
             _normalize_tool_name(name) in finish_names
             for name in registered_tools
@@ -279,11 +284,11 @@ class StepCallTool(StepCallBase):
         final_answer = self._extract_final_answer(tool_call_info.func_args)
         if final_answer is None:
             return None
-        from topsailai.tools.collaboration_tool import finish_task
+        from topsailai.tools.collaboration_tool import finish_task_by_loop
 
         return {
             "step_name": STEP_NAME_FINAL_ANSWER,
-            "raw_text": finish_task(final_answer),
+            "raw_text": finish_task_by_loop(final_answer),
         }
 
     def hook_pre_step(self, step, rsp_msg_obj) -> dict | None:
@@ -671,9 +676,9 @@ class StepCallTool(StepCallBase):
                 final_msg["content"] = to_json_str(final_steps)
         else:
             self.result = self._strip_task_manifest(self.result)
-        from topsailai.tools.collaboration_tool import finish_task_from_final_answer
+        from topsailai.tools.collaboration_tool import finish_task_by_loop
 
-        self.result = finish_task_from_final_answer(self.result)
+        self.result = finish_task_by_loop(self.result)
         self.code = self.CODE_TASK_FINAL
         return
 

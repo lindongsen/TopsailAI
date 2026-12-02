@@ -67,20 +67,26 @@ if __name__ == "__main__":
 
 
 class TestFinishTask(unittest.TestCase):
-    """Test cases for the shared turn-completion function."""
+    """Test cases for the shared turn-completion functions."""
 
-    def test_finish_task_returns_final_answer_unchanged(self):
-        """The shared completion function preserves the caller-visible answer."""
-        from topsailai.tools.collaboration_tool import finish_task
+    def test_finish_task_by_agent_returns_final_answer_unchanged(self):
+        """The Agent-facing function preserves the caller-visible answer."""
+        from topsailai.tools.collaboration_tool import finish_task_by_agent
 
-        self.assertEqual(finish_task("final answer"), "final answer")
+        self.assertEqual(finish_task_by_agent("final answer"), "final answer")
 
-    def test_finish_tool_registers_shared_function_with_required_schema(self):
-        """The Agent tool exposes the same function and requires final_answer."""
-        from topsailai.tools.collaboration_tool import finish_task
+    def test_finish_task_by_loop_returns_final_answer_unchanged(self):
+        """The loop-facing function preserves the caller-visible answer."""
+        from topsailai.tools.collaboration_tool import finish_task_by_loop
+
+        self.assertEqual(finish_task_by_loop("final answer"), "final answer")
+
+    def test_finish_tool_registers_agent_function_with_required_schema(self):
+        """The Agent tool exposes the Agent-facing function only."""
+        from topsailai.tools.collaboration_tool import finish_task_by_agent
         from topsailai.tools.finish_tool import TOOLS, TOOLS_INFO
 
-        self.assertIs(TOOLS["finish_task"], finish_task)
+        self.assertIs(TOOLS["finish_task"], finish_task_by_agent)
         parameters = TOOLS_INFO["finish_task"]["function"]["parameters"]
         self.assertEqual(parameters["required"], ["final_answer"])
         self.assertFalse(parameters["additionalProperties"])

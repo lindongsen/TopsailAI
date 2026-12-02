@@ -11,6 +11,7 @@ Author: mm-m25
 """
 
 import json
+import os
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -407,6 +408,32 @@ class TestStepCallTool(unittest.TestCase):
             self.assertTrue(instance.is_action_finish_task("finish_task"))
             self.assertFalse(instance.is_action_finish_task("other_tool-finish_task"))
 
+    def test_is_action_finish_task_honors_enable_switch_without_registration(self):
+        """The switch alone enables completion even when the tool is unregistered."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        instance = StepCallTool()
+        with patch.dict("topsailai.tools.base.init.TOOLS", {}, clear=True):
+            with patch.dict(os.environ, {"TOPSAILAI_FINISH_TASK_ENABLED": "1"}):
+                self.assertTrue(
+                    instance.is_action_finish_task("finish_tool-finish_task")
+                )
+                self.assertTrue(instance.is_action_finish_task("finish_task"))
+                self.assertFalse(
+                    instance.is_action_finish_task("other_tool-finish_task")
+                )
+
+    def test_is_action_finish_task_rejects_when_switch_is_off(self):
+        """An explicit off value keeps a same-named action from ending the turn."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        instance = StepCallTool()
+        with patch.dict("topsailai.tools.base.init.TOOLS", {}, clear=True):
+            with patch.dict(os.environ, {"TOPSAILAI_FINISH_TASK_ENABLED": "0"}):
+                self.assertFalse(
+                    instance.is_action_finish_task("finish_tool-finish_task")
+                )
+
     def test_build_step_for_finish_task_returns_none_when_no_tool_call(self):
         """A response without a tool call is not completion."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
@@ -414,12 +441,12 @@ class TestStepCallTool(unittest.TestCase):
         instance = StepCallTool()
         self.assertIsNone(instance.build_step_for_finish_task({}, None))
 
-    @patch("topsailai.tools.collaboration_tool.finish_task")
-    def test_build_step_for_finish_task_calls_agent_tool(self, finish_task):
-        """A valid finish call executes the Agent-only tool before completion."""
+    @patch("topsailai.tools.collaboration_tool.finish_task_by_loop")
+    def test_build_step_for_finish_task_calls_loop_function(self, finish_by_loop):
+        """A valid finish call uses the internal function, never the Agent tool."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
-        finish_task.side_effect = lambda final_answer: final_answer
+        finish_by_loop.side_effect = lambda final_answer: final_answer
         step = {
             "tool_call": "finish_tool-finish_task",
             "tool_args": {"final_answer": "Final answer"},
@@ -428,7 +455,7 @@ class TestStepCallTool(unittest.TestCase):
         with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
             result = StepCallTool().build_step_for_finish_task(step, None)
 
-        finish_task.assert_called_once_with("Final answer")
+        finish_by_loop.assert_called_once_with("Final answer")
         self.assertEqual(
             result,
             {"step_name": "final_answer", "raw_text": "Final answer"},
@@ -479,20 +506,20 @@ class TestStepCallTool(unittest.TestCase):
         self.assertIsNone(StepCallTool()._extract_final_answer({}))
         self.assertIsNone(StepCallTool()._extract_final_answer(None))
 
-    @patch("topsailai.tools.collaboration_tool.finish_task")
-    @patch("topsailai.tools.collaboration_tool.finish_task_from_final_answer")
+    @patch("topsailai.tools.collaboration_tool.finish_task_by_agent")
+    @patch("topsailai.tools.collaboration_tool.finish_task_by_loop")
     def test_complete_final_uses_only_loop_wrapper_and_preserves_result(
-        self, finish_from_final, agent_finish_task
+        self, finish_by_loop, finish_by_agent
     ):
         """Normal final output stays distinguishable from the Agent tool path."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
-        finish_from_final.side_effect = lambda final_answer: final_answer
+        finish_by_loop.side_effect = lambda final_answer: final_answer
         instance = StepCallTool()
         instance.complete_final({"raw_text": "Final answer"})
 
-        finish_from_final.assert_called_once_with("Final answer")
-        agent_finish_task.assert_not_called()
+        finish_by_loop.assert_called_once_with("Final answer")
+        finish_by_agent.assert_not_called()
         self.assertEqual(instance.result, "Final answer")
         self.assertEqual(instance.code, instance.CODE_TASK_FINAL)
 

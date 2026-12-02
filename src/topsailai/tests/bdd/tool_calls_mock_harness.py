@@ -525,13 +525,16 @@ class ToolCallsScenario:
         Agent-initiated completion must enable it explicitly, otherwise it
         would only prove that a scripted name is intercepted.
         """
-        from topsailai.tools.collaboration_tool import TOOL_FINISH_TASK, finish_task
+        from topsailai.tools.collaboration_tool import (
+            TOOL_FINISH_TASK,
+            finish_task_by_agent,
+        )
         from topsailai.tools.base.init import CONN_CHAR
 
         name = f"finish_tool{CONN_CHAR}{TOOL_FINISH_TASK}"
         if name not in self._registered_tools:
             self._registered_tools[name] = tool_registry.TOOLS.get(name)
-        tool_registry.TOOLS[name] = finish_task
+        tool_registry.TOOLS[name] = finish_task_by_agent
 
     def _register_tools(self) -> dict[str, Any]:
         """Register temporary tools and remember every displaced registry entry."""
