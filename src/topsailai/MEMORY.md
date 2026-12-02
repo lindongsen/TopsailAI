@@ -156,3 +156,24 @@ capacity symptom to be solved by retention policy, cross-host ownership, or manu
 operator action — never by weakening the authorization predicate. Recording the
 decision stops a future agent from reading the same measurements as a bug report
 and "fixing" a correct guard into a data-loss path.
+
+## Every TopsailAI-owned environment variable must be documented in both required places
+
+Trigger: `TOPSAILAI_SKILL_LOAD_PRINT_ENABLED` was added to `docs/Environment_Variables.md`
+but not to `env_template`, and the Human found the gap by reading `env_template` itself:
+"我是发现 env_template 没有才提出来的，环境变量必配的位置有两个：docs/Environment_Variables.md 和 env_template".
+
+Action: when adding, renaming, or changing the semantics of a TopsailAI-owned environment
+variable, update BOTH `docs/Environment_Variables.md` and `env_template` in the same logical
+unit. Neither one alone satisfies the requirement. `env_template` carries the variable with a
+short comment and its default assignment; `docs/Environment_Variables.md` carries the
+reference row. A variable read only by a standalone script or its helper modules is
+script-owned and stays out of both, per `scripts/README.md`.
+
+Why this prevents recurrence: `env_template` is the tracked template that a deployed
+`{TOPSAILAI_HOME}/.env` symlinks to, so it is the file a human actually reads and edits when
+configuring a node. A variable documented only in the reference table is invisible at the
+place configuration happens, and the omission is silent — the code works because the default
+is compiled in, so no test fails and nothing looks wrong. Requiring both locations makes the
+configuration surface and the reference agree, and makes the gap detectable by reading either
+file.
