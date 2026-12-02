@@ -67,11 +67,20 @@ if __name__ == "__main__":
 
 
 class TestFinishTask(unittest.TestCase):
-    """Test cases for finish_task function."""
+    """Test cases for the shared turn-completion function."""
 
-    def test_finish_task_rejects_direct_execution(self):
-        """finish_task is a hook marker and must not execute as a normal tool."""
+    def test_finish_task_returns_final_answer_unchanged(self):
+        """The shared completion function preserves the caller-visible answer."""
         from topsailai.tools.collaboration_tool import finish_task
 
-        with self.assertRaisesRegex(Exception, "BUG: no need execute the tool"):
-            finish_task("final answer")
+        self.assertEqual(finish_task("final answer"), "final answer")
+
+    def test_finish_tool_registers_shared_function_with_required_schema(self):
+        """The Agent tool exposes the same function and requires final_answer."""
+        from topsailai.tools.collaboration_tool import finish_task
+        from topsailai.tools.finish_tool import TOOLS, TOOLS_INFO
+
+        self.assertIs(TOOLS["finish_task"], finish_task)
+        parameters = TOOLS_INFO["finish_task"]["function"]["parameters"]
+        self.assertEqual(parameters["required"], ["final_answer"])
+        self.assertFalse(parameters["additionalProperties"])

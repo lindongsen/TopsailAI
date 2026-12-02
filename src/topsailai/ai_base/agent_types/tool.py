@@ -234,32 +234,35 @@ class StepCallTool(StepCallBase):
     2. "complete", complete all
     """
 
-    def is_action_finish_task(self, action:str) -> bool:
-        """ The action will end task """
-        return False
-        #from topsailai.tools.collaboration_tool import ACTION_FINISH_TASK
-        #return action.endswith(ACTION_FINISH_TASK)
+    def is_action_finish_task(self, action: str) -> bool:
+        """Return whether the action names the turn-completion tool."""
+        from topsailai.tools.collaboration_tool import TOOL_FINISH_TASK
 
-    def build_step_for_finish_task(self, step, rsp_msg_obj) -> dict|None:
-        """ return new step """
+        normalized_action = _normalize_tool_name(action or "")
+        return normalized_action in {
+            _normalize_tool_name(TOOL_FINISH_TASK),
+            _normalize_tool_name(f"finish_tool-{TOOL_FINISH_TASK}"),
+        }
+
+    def build_step_for_finish_task(self, step, rsp_msg_obj) -> dict | None:
+        """Execute a valid finish tool and build the normal final-answer step."""
         tool_call_info = self.get_tool_call_info(step, rsp_msg_obj)
         if not tool_call_info:
             return None
         if not self.is_action_finish_task(tool_call_info.func_name):
             return None
-        content = ""
-        if len(tool_call_info.func_args) == 1:
-            content = list(tool_call_info.func_args.values())[0]
-        else:
-            content = str(tool_call_info.func_args)
+        if "final_answer" not in tool_call_info.func_args:
+            return None
+        from topsailai.tools.collaboration_tool import finish_task
+
+        final_answer = finish_task(tool_call_info.func_args["final_answer"])
         return {
-            "step_name": "final_answer",
-            "raw_text": content
+            "step_name": STEP_NAME_FINAL_ANSWER,
+            "raw_text": final_answer,
         }
 
-    def hook_pre_step(self, step, rsp_msg_obj) -> dict|None:
-        """ return new step """
-        # case: action is finish_task
+    def hook_pre_step(self, step, rsp_msg_obj) -> dict | None:
+        """Convert the finish tool before ordinary action execution."""
         return self.build_step_for_finish_task(step, rsp_msg_obj)
 
     def execute_step_action(self, step, tools, rsp_msg_obj, **_):
@@ -643,6 +646,9 @@ class StepCallTool(StepCallBase):
                 final_msg["content"] = to_json_str(final_steps)
         else:
             self.result = self._strip_task_manifest(self.result)
+        from topsailai.tools.collaboration_tool import finish_task_from_final_answer
+
+        self.result = finish_task_from_final_answer(self.result)
         self.code = self.CODE_TASK_FINAL
         return
 

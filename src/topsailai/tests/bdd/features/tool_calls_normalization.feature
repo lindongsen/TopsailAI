@@ -159,3 +159,11 @@ Feature: Tool calls remain valid across persistence and request boundaries
     Then the tool-calls normalization conversation completes without a bad request error
     And the tool-calls normalization mock server received exactly 1 completion requests
     And the dangling human decision reaches the provider as thought instead of a native tool call
+
+
+  Scenario: The finish tool ends the turn and returns its final answer unchanged
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_finish_tool" finishes the turn through the finish tool with "BDD finish answer"
+    Then the tool-calls normalization turn returns the finish tool answer "BDD finish answer"
+    And the tool-calls normalization mock server received exactly 1 completion requests
+    And the tool-calls normalization turn ended without executing the finish tool as an ordinary action

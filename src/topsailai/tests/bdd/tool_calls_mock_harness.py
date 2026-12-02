@@ -156,6 +156,7 @@ class ToolCallsScenario:
         self.conn = f"sqlite:///{self.database_path}"
         self.server_owner = ServerOwner.start()
         self.scripted_tool_names: list[str] = []
+        self.scripted_tool_arguments: dict[str, dict[str, Any]] = {}
         self.stream_tool_call_deltas = None
         self.tool_call_response_content: str | None = None
         self.first_parsed_response: list[dict[str, Any]] | None = None
@@ -411,6 +412,13 @@ class ToolCallsScenario:
         self.scripted_tool_names = [name.strip() for name in names.split(",") if name.strip()]
         assert self.scripted_tool_names
 
+    def script_finish_task_call(self, final_answer: str) -> None:
+        """Configure one native finish-tool call carrying the supplied answer."""
+        self.script_tool_calls("finish_tool-finish_task")
+        self.scripted_tool_arguments["finish_tool-finish_task"] = {
+            "final_answer": final_answer
+        }
+
     def script_mixed_tool_response(self) -> None:
         """Configure native calls with thought and final-answer text in one response."""
         self.script_tool_calls("safe_tool")
@@ -442,7 +450,12 @@ class ToolCallsScenario:
             {
                 "id": f"call_bdd_runtime_{index}",
                 "type": "function",
-                "function": {"name": name, "arguments": json.dumps({"value": index})},
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(
+                        self.scripted_tool_arguments.get(name, {"value": index})
+                    ),
+                },
             }
             for index, name in enumerate(self.scripted_tool_names, start=1)
         )
@@ -531,6 +544,15 @@ class ToolCallsScenario:
         self.agents.append(agent)
         self.result = agent.run(RecordingStep4ReAct(self), message)
         return agent
+
+    def run_finish_task_turn(self, session_id: str, final_answer: str) -> None:
+        """Run one real agent turn whose only native call is the finish tool."""
+        self.script_finish_task_call(final_answer)
+        self._restart_scripted_server()
+        try:
+            self._run_agent(session_id, "finish the turn")
+        except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
+            self.error = error
 
     def reproduce_native_incident(self) -> None:
         """Produce a native pair, persist its legacy degradation, then replay it."""

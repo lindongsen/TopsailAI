@@ -462,3 +462,27 @@ def then_tc_norm_selected_model_received(tc_norm_ctx, model: str):
     """Assert the switched model name crossed the real HTTP request boundary."""
     body = tc_norm_ctx.state()["request_bodies"][-1]["body"]
     assert body["model"] == model, body
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" finishes the turn through the finish tool with "{final_answer}"'))
+def when_tc_norm_finish_tool(tc_norm_ctx, session_id: str, final_answer: str):
+    """Drive one real native turn whose only call is the finish tool."""
+    tc_norm_ctx.run_finish_task_turn(session_id, final_answer)
+
+
+@then(parsers.parse('the tool-calls normalization turn returns the finish tool answer "{final_answer}"'))
+def then_tc_norm_finish_answer(tc_norm_ctx, final_answer: str):
+    """Assert the finish tool answer is returned unchanged to the caller."""
+    assert tc_norm_ctx.error is None, repr(tc_norm_ctx.error)
+    assert tc_norm_ctx.result == final_answer, repr(tc_norm_ctx.result)
+
+
+@then("the tool-calls normalization turn ended without executing the finish tool as an ordinary action")
+def then_tc_norm_finish_not_ordinary_action(tc_norm_ctx):
+    """Assert the finish call short-circuited before ordinary tool execution."""
+    messages = tc_norm_ctx.received_messages()
+    assert not any(
+        message.get("role") == "tool"
+        and message.get("tool_call_id") == "call_bdd_runtime_1"
+        for message in messages
+    ), messages

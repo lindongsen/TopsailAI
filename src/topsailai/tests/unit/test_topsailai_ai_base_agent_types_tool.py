@@ -387,28 +387,61 @@ class TestStepCallTool(unittest.TestCase):
         instance = StepCallTool()
         self.assertIsNotNone(instance)
 
-    def test_is_action_finish_task_returns_false(self):
-        """Test is_action_finish_task always returns False."""
+    def test_is_action_finish_task_matches_registered_and_bare_names(self):
+        """The completion seam accepts the registered name and text fallback."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
-        
+
         instance = StepCallTool()
-        self.assertFalse(instance.is_action_finish_task("any_action"))
+        self.assertTrue(instance.is_action_finish_task("finish_tool-finish_task"))
+        self.assertTrue(instance.is_action_finish_task("finish_task"))
+        self.assertFalse(instance.is_action_finish_task("other_tool-finish_task"))
 
     def test_build_step_for_finish_task_returns_none_when_no_tool_call(self):
-        """Test build_step_for_finish_task returns None when no tool call info."""
+        """A response without a tool call is not completion."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
-        
-        instance = StepCallTool()
-        result = instance.build_step_for_finish_task({}, None)
-        self.assertIsNone(result)
 
-    def test_complete_final_sets_result_and_code(self):
-        """Test complete_final sets result and CODE_TASK_FINAL."""
+        instance = StepCallTool()
+        self.assertIsNone(instance.build_step_for_finish_task({}, None))
+
+    @patch("topsailai.tools.collaboration_tool.finish_task")
+    def test_build_step_for_finish_task_calls_agent_tool(self, finish_task):
+        """A valid finish call executes the Agent-only tool before completion."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
-        
+
+        finish_task.side_effect = lambda final_answer: final_answer
+        step = {
+            "tool_call": "finish_tool-finish_task",
+            "tool_args": {"final_answer": "Final answer"},
+        }
+        result = StepCallTool().build_step_for_finish_task(step, None)
+
+        finish_task.assert_called_once_with("Final answer")
+        self.assertEqual(
+            result,
+            {"step_name": "final_answer", "raw_text": "Final answer"},
+        )
+
+    def test_build_step_for_finish_task_rejects_missing_final_answer(self):
+        """A malformed finish tool call cannot silently finish with empty text."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        step = {"tool_call": "finish_tool-finish_task", "tool_args": {}}
+        self.assertIsNone(StepCallTool().build_step_for_finish_task(step, None))
+
+    @patch("topsailai.tools.collaboration_tool.finish_task")
+    @patch("topsailai.tools.collaboration_tool.finish_task_from_final_answer")
+    def test_complete_final_uses_only_loop_wrapper_and_preserves_result(
+        self, finish_from_final, agent_finish_task
+    ):
+        """Normal final output stays distinguishable from the Agent tool path."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        finish_from_final.side_effect = lambda final_answer: final_answer
         instance = StepCallTool()
         instance.complete_final({"raw_text": "Final answer"})
-        
+
+        finish_from_final.assert_called_once_with("Final answer")
+        agent_finish_task.assert_not_called()
         self.assertEqual(instance.result, "Final answer")
         self.assertEqual(instance.code, instance.CODE_TASK_FINAL)
 

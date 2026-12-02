@@ -11,35 +11,53 @@ from topsailai.ai_base.agent_types.exception import (
 )
 
 ACTION_FINISH_TASK = "await_or_transfer_task"
+TOOL_FINISH_TASK = "finish_task"
 
-def await_or_transfer_task(task:str):
-    """
-    tool_call in following Scenarios:
-    - When a certain stage or step is completed.
-      example:
-        awaiting something from x;
-        execute the next step by x;
-        execute something by x;
+
+def await_or_transfer_task(task: str):
+    """Request completion of a collaboration stage or transfer to another task.
 
     Args:
-        task (str): complete task content
+        task: Completed task content.
     """
     raise AgentFinalAnswer(task)
 
 
-def finish_task(final_answer:str):
-    """ output final answer and finish task.
+def _final_answer_result(final_answer: str) -> str:
+    """Return the caller-visible final answer unchanged."""
+    return final_answer
+
+
+def finish_task(final_answer: str) -> str:
+    """Agent tool that finishes the current turn with a final answer.
 
     Args:
-        final_answer: str
+        final_answer: Final answer returned to the caller.
+
+    Returns:
+        The final answer unchanged.
     """
-    # no need execute this tool, set hook in ai_base.agent_types
-    raise Exception("BUG: no need execute the tool")
+    return _final_answer_result(final_answer)
 
 
-TOOLS = dict(
-)
+def finish_task_from_final_answer(final_answer: str) -> str:
+    """Finish a turn when the Agent loop receives a final-answer step.
 
-FLAG_TOOL_ENABLED = False # env_tool.EnvReaderInstance.check_bool("TOPSAILAI_COLLABORATION_MODE", False)
+    Internal use only: the Agent loop calls this function directly and it is
+    never registered as a tool, so the Agent cannot invoke it. Agent-initiated
+    completion must go through ``finish_task`` instead.
+
+    Args:
+        final_answer: Final answer returned to the caller.
+
+    Returns:
+        The final answer unchanged.
+    """
+    return _final_answer_result(final_answer)
+
+
+TOOLS = {}
+
+FLAG_TOOL_ENABLED = False
 
 PROMPT = prompt_tool.read_prompt("work_mode/sop/collaboration.md")
