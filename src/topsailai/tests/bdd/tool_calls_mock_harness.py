@@ -38,6 +38,7 @@ UNOWNED_MISSING_ID_RESULT = "UNOWNED-MISSING-ID-XYZ"
 UNOWNED_BLANK_ID_RESULT = "UNOWNED-BLANK-ID-XYZ"
 PAIRED_RESULT = "PAIRED-RESULT-XYZ"
 OBSERVATION_TEXT = "OBSERVATION-TEXT-XYZ"
+FINISH_TASK_SWITCH = "TOPSAILAI_TOOL_FINISH_TASK_ENABLED"
 
 
 class SDKToolCallFixture:
@@ -569,10 +570,19 @@ class ToolCallsScenario:
         self.script_finish_task_call(final_answer)
         self._register_finish_tool()
         self._restart_scripted_server()
+        # The master switch is the first gate, so the capability must be enabled
+        # for the turn to be able to end through the tool.
+        previous = os.environ.get(FINISH_TASK_SWITCH)
+        os.environ[FINISH_TASK_SWITCH] = "1"
         try:
             self._run_agent(session_id, "finish the turn")
         except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
             self.error = error
+        finally:
+            if previous is None:
+                os.environ.pop(FINISH_TASK_SWITCH, None)
+            else:
+                os.environ[FINISH_TASK_SWITCH] = previous
 
     def reproduce_native_incident(self) -> None:
         """Produce a native pair, persist its legacy degradation, then replay it."""

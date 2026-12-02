@@ -388,50 +388,61 @@ class TestStepCallTool(unittest.TestCase):
         instance = StepCallTool()
         self.assertIsNotNone(instance)
 
-    def test_is_action_finish_task_rejects_disabled_tool(self):
-        """A disabled finish tool is absent from the registry and cannot finish."""
-        from topsailai.ai_base.agent_types.tool import StepCallTool
+    def test_is_action_finish_task_rejects_when_master_switch_is_off(self):
+        """The master switch decides whether the capability exists at all.
 
-        instance = StepCallTool()
-        with patch.dict("topsailai.tools.base.init.TOOLS", {}, clear=True):
-            self.assertFalse(instance.is_action_finish_task("finish_tool-finish_task"))
-            self.assertFalse(instance.is_action_finish_task("finish_task"))
-
-    def test_is_action_finish_task_matches_enabled_registered_and_bare_names(self):
-        """An enabled finish tool accepts the registered name and text fallback."""
+        Even a registered tool cannot finish a turn while the switch is off,
+        because the capability is not offered to the Agent.
+        """
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
         instance = StepCallTool()
         registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
         with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
-            self.assertTrue(instance.is_action_finish_task("finish_tool-finish_task"))
-            self.assertTrue(instance.is_action_finish_task("finish_task"))
-            self.assertFalse(instance.is_action_finish_task("other_tool-finish_task"))
+            with patch.dict(
+                os.environ, {"TOPSAILAI_TOOL_FINISH_TASK_ENABLED": "0"}
+            ):
+                self.assertFalse(
+                    instance.is_action_finish_task("finish_tool-finish_task")
+                )
+                self.assertFalse(instance.is_action_finish_task("finish_task"))
 
-    def test_is_action_finish_task_honors_enable_switch_without_registration(self):
-        """The switch alone enables completion even when the tool is unregistered."""
+    def test_is_action_finish_task_rejects_unregistered_tool_when_switch_is_on(self):
+        """The switch enables the capability; the registry decides usability.
+
+        A tool reaches the registry only after is_tool_enabled() accepted it, so
+        an unregistered tool is unreachable by the Agent. Treating the switch as
+        sufficient would let a same-named action end the turn even when the
+        operator disabled the tool through TOPSAILAI_DISABLED_TOOLS.
+        """
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
         instance = StepCallTool()
         with patch.dict("topsailai.tools.base.init.TOOLS", {}, clear=True):
-            with patch.dict(os.environ, {"TOPSAILAI_FINISH_TASK_ENABLED": "1"}):
+            with patch.dict(
+                os.environ, {"TOPSAILAI_TOOL_FINISH_TASK_ENABLED": "1"}
+            ):
+                self.assertFalse(
+                    instance.is_action_finish_task("finish_tool-finish_task")
+                )
+                self.assertFalse(instance.is_action_finish_task("finish_task"))
+
+    def test_is_action_finish_task_matches_enabled_registered_and_bare_names(self):
+        """Both gates open: the registered name and the bare name are accepted."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        instance = StepCallTool()
+        registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
+        with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
+            with patch.dict(
+                os.environ, {"TOPSAILAI_TOOL_FINISH_TASK_ENABLED": "1"}
+            ):
                 self.assertTrue(
                     instance.is_action_finish_task("finish_tool-finish_task")
                 )
                 self.assertTrue(instance.is_action_finish_task("finish_task"))
                 self.assertFalse(
                     instance.is_action_finish_task("other_tool-finish_task")
-                )
-
-    def test_is_action_finish_task_rejects_when_switch_is_off(self):
-        """An explicit off value keeps a same-named action from ending the turn."""
-        from topsailai.ai_base.agent_types.tool import StepCallTool
-
-        instance = StepCallTool()
-        with patch.dict("topsailai.tools.base.init.TOOLS", {}, clear=True):
-            with patch.dict(os.environ, {"TOPSAILAI_FINISH_TASK_ENABLED": "0"}):
-                self.assertFalse(
-                    instance.is_action_finish_task("finish_tool-finish_task")
                 )
 
     def test_build_step_for_finish_task_returns_none_when_no_tool_call(self):
@@ -453,13 +464,37 @@ class TestStepCallTool(unittest.TestCase):
         }
         registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
         with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
-            result = StepCallTool().build_step_for_finish_task(step, None)
+            with patch.dict(
+                os.environ, {"TOPSAILAI_TOOL_FINISH_TASK_ENABLED": "1"}
+            ):
+                result = StepCallTool().build_step_for_finish_task(step, None)
 
         finish_by_loop.assert_called_once_with("Final answer")
         self.assertEqual(
             result,
             {"step_name": "final_answer", "raw_text": "Final answer"},
         )
+
+    @patch("topsailai.tools.collaboration_tool.finish_task_by_loop")
+    def test_build_step_for_finish_task_rejects_when_master_switch_is_off(
+        self, finish_by_loop
+    ):
+        """A registered tool cannot finish while the master switch is off."""
+        from topsailai.ai_base.agent_types.tool import StepCallTool
+
+        step = {
+            "tool_call": "finish_tool-finish_task",
+            "tool_args": {"final_answer": "Final answer"},
+        }
+        registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
+        with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
+            with patch.dict(
+                os.environ, {"TOPSAILAI_TOOL_FINISH_TASK_ENABLED": "0"}
+            ):
+                result = StepCallTool().build_step_for_finish_task(step, None)
+
+        self.assertIsNone(result)
+        finish_by_loop.assert_not_called()
 
     def test_build_step_for_finish_task_rejects_missing_final_answer(self):
         """A malformed finish tool call cannot silently finish with empty text."""
@@ -468,7 +503,12 @@ class TestStepCallTool(unittest.TestCase):
         step = {"tool_call": "finish_tool-finish_task", "tool_args": {}}
         registry = {"finish_tool-finish_task": lambda final_answer: final_answer}
         with patch.dict("topsailai.tools.base.init.TOOLS", registry, clear=True):
-            self.assertIsNone(StepCallTool().build_step_for_finish_task(step, None))
+            with patch.dict(
+                os.environ, {"TOPSAILAI_TOOL_FINISH_TASK_ENABLED": "1"}
+            ):
+                self.assertIsNone(
+                    StepCallTool().build_step_for_finish_task(step, None)
+                )
 
     def test_extract_final_answer_accepts_single_misnamed_argument(self):
         """A model that names the only argument differently still finishes."""

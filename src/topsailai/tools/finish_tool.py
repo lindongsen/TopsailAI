@@ -15,7 +15,7 @@ from topsailai.utils import env_tool
 # registered, so the Agent cannot see or call it, and a same-named action does
 # not end the turn. Default is off.
 FLAG_TOOL_ENABLED = env_tool.EnvReaderInstance.check_bool(
-    "TOPSAILAI_FINISH_TASK_ENABLED", False
+    "TOPSAILAI_TOOL_FINISH_TASK_ENABLED", False
 )
 
 

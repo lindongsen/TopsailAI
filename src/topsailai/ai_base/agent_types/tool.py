@@ -236,6 +236,14 @@ class StepCallTool(StepCallBase):
 
     def is_action_finish_task(self, action: str) -> bool:
         """Return whether the action names an enabled turn-completion tool."""
+        # The switch is the first gate: when it is off the capability is not
+        # offered, so no action may end the turn. Checking it before the imports
+        # also keeps a disabled capability from loading the tool modules.
+        if not env_tool.EnvReaderInstance.check_bool(
+            "TOPSAILAI_TOOL_FINISH_TASK_ENABLED", False
+        ):
+            return False
+
         from topsailai.tools.collaboration_tool import TOOL_FINISH_TASK
         from topsailai.tools.base.init import TOOLS as registered_tools
 
@@ -246,13 +254,9 @@ class StepCallTool(StepCallBase):
         }
         if normalized_action not in finish_names:
             return False
-        if env_tool.EnvReaderInstance.check_bool(
-            "TOPSAILAI_FINISH_TASK_ENABLED", False
-        ):
-            return True
-        # The tool can also be enabled through TOPSAILAI_ENABLED_TOOLS, which
-        # registers it. A registered tool must never run as an ordinary action,
-        # so registration counts as enablement too.
+        # A tool reaches the registry only after is_tool_enabled() accepted it,
+        # so an unregistered tool cannot be called and a same-named action must
+        # not end the turn.
         return any(
             _normalize_tool_name(name) in finish_names
             for name in registered_tools
