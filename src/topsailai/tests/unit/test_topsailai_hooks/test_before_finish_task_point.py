@@ -132,3 +132,42 @@ def test_hook_report_is_ignored_even_when_unavailable(monkeypatch):
     )
 
     assert finish_task_by_loop("answer") == "answer"
+
+
+def test_tool_based_finish_dispatches_the_hook_exactly_once(monkeypatch):
+    """A tool-based finish must observe one completion, not two.
+
+    The step conversion and the completion funnel both used to call the loop
+    function, so the Hook fired twice for a single tool-based finish. The
+    conversion now only rewrites the step, leaving completion to
+    ``complete_final``.
+    """
+    from topsailai.ai_base.agent_types.tool import StepCallTool
+
+    calls = []
+    monkeypatch.setattr(
+        "topsailai.hooks.points.aibase.before_finish_task.hook__aibase__before__finish_task",
+        lambda **payload: calls.append(payload),
+    )
+    monkeypatch.setenv("TOPSAILAI_TOOL_FINISH_TASK_ENABLED", "1")
+    monkeypatch.setattr(
+        "topsailai.tools.base.init.TOOLS",
+        {"finish_tool-finish_task": lambda final_answer: final_answer},
+        raising=False,
+    )
+
+    instance = StepCallTool()
+    step = {
+        "tool_call": "finish_tool-finish_task",
+        "tool_args": {"final_answer": "Tool answer"},
+    }
+    converted = instance.build_step_for_finish_task(step, None)
+
+    # The conversion alone must not report a completion.
+    assert converted == {"step_name": "final_answer", "raw_text": "Tool answer"}
+    assert calls == []
+
+    instance.complete_final(converted)
+
+    assert calls == [{"final_answer_present": True, "final_answer_length": 11}]
+    assert instance.result == "Tool answer"

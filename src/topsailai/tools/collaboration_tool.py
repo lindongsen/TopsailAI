@@ -28,18 +28,29 @@ def _final_answer_result(final_answer: str) -> str:
     return final_answer
 
 
-def finish_task_by_agent(final_answer: str) -> str:
+def finish_task_by_agent(final_answer: str = None) -> str:
     """Agent tool that finishes the current turn with a final answer.
 
     This is the Agent-facing entry point. It is registered as the
     ``finish_task`` tool, so the Agent can call it directly.
 
     Args:
-        final_answer: Final answer returned to the caller.
+        final_answer: Final answer returned to the caller. It is required. A
+            call without it, or with an empty value, does not finish the turn:
+            the tool returns a correction message instead, so the Agent can
+            retry with the answer it intended to give.
 
     Returns:
-        The final answer unchanged.
+        The final answer unchanged, or a correction message when the answer is
+        missing or empty.
     """
+    if not isinstance(final_answer, str) or not final_answer.strip():
+        return (
+            "finish_task was not completed: the required argument "
+            "'final_answer' is missing or empty. Call finish_task again with "
+            "the final answer text, or continue working if the task is not "
+            "finished yet."
+        )
     return _final_answer_result(final_answer)
 
 

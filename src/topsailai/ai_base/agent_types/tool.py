@@ -279,7 +279,14 @@ class StepCallTool(StepCallBase):
         return str(func_args)
 
     def build_step_for_finish_task(self, step, rsp_msg_obj) -> dict | None:
-        """Execute a valid finish tool and build the normal final-answer step."""
+        """Convert a valid finish tool call into the normal final-answer step.
+
+        This only rewrites the step. Completion itself, including the single
+        ``finish_task_by_loop`` call, belongs to ``complete_final``, which every
+        completion path funnels through. Calling the loop function here as well
+        would report one completion twice, and would report a completion that
+        never happens when the final step is later converted back to a thought.
+        """
         tool_call_info = self.get_tool_call_info(step, rsp_msg_obj)
         if not tool_call_info:
             return None
@@ -288,11 +295,10 @@ class StepCallTool(StepCallBase):
         final_answer = self._extract_final_answer(tool_call_info.func_args)
         if final_answer is None:
             return None
-        from topsailai.tools.collaboration_tool import finish_task_by_loop
 
         return {
             "step_name": STEP_NAME_FINAL_ANSWER,
-            "raw_text": finish_task_by_loop(final_answer),
+            "raw_text": final_answer,
         }
 
     def hook_pre_step(self, step, rsp_msg_obj) -> dict | None:

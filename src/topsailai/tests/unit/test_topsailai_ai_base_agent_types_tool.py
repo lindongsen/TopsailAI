@@ -454,7 +454,7 @@ class TestStepCallTool(unittest.TestCase):
 
     @patch("topsailai.tools.collaboration_tool.finish_task_by_loop")
     def test_build_step_for_finish_task_calls_loop_function(self, finish_by_loop):
-        """A valid finish call uses the internal function, never the Agent tool."""
+        """A valid finish call only rewrites the step; completion stays in complete_final."""
         from topsailai.ai_base.agent_types.tool import StepCallTool
 
         finish_by_loop.side_effect = lambda final_answer: final_answer
@@ -469,7 +469,9 @@ class TestStepCallTool(unittest.TestCase):
             ):
                 result = StepCallTool().build_step_for_finish_task(step, None)
 
-        finish_by_loop.assert_called_once_with("Final answer")
+        # complete_final owns the single completion call, so this conversion
+        # must not report a completion of its own.
+        finish_by_loop.assert_not_called()
         self.assertEqual(
             result,
             {"step_name": "final_answer", "raw_text": "Final answer"},

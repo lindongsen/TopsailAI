@@ -75,6 +75,20 @@ class TestFinishTask(unittest.TestCase):
 
         self.assertEqual(finish_task_by_agent("final answer"), "final answer")
 
+    def test_finish_task_by_agent_returns_correction_when_answer_missing(self):
+        """A missing or blank answer returns guidance instead of raising."""
+        from topsailai.tools.collaboration_tool import finish_task_by_agent
+
+        for value in (None, "", "   ", 0, []):
+            with self.subTest(value=value):
+                message = finish_task_by_agent(value)
+                self.assertIsInstance(message, str)
+                self.assertIn("finish_task was not completed", message)
+                self.assertIn("final_answer", message)
+                # The correction must not leak a Python signature error.
+                self.assertNotIn("positional argument", message)
+                self.assertNotIn("Traceback", message)
+
     def test_finish_task_by_loop_returns_final_answer_unchanged(self):
         """The loop-facing function preserves the caller-visible answer."""
         from topsailai.tools.collaboration_tool import finish_task_by_loop
