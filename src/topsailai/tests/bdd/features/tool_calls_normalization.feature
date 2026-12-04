@@ -197,3 +197,30 @@ Feature: Tool calls remain valid across persistence and request boundaries
     And the mixed finish message keeps thought "Existing mixed thought"
     And the mixed finish message keeps thought "Short mixed final"
     And the finish tool answer "The longest answer comes from response content" appears once as the final Agent message
+
+
+  Scenario: A mixed finish response selects the longer content final
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_mixed_content_wins" returns mixed finish content "The content final is clearly the longest candidate" longer than tool answer "Short tool answer"
+    Then the tool-calls normalization turn returns the finish tool answer "The content final is clearly the longest candidate"
+    And the mixed finish message keeps thought "Existing mixed thought"
+    And the mixed finish message keeps thought "Short mixed final"
+    And the mixed finish message keeps thought "Short tool answer"
+    And the finish tool answer "The content final is clearly the longest candidate" appears once as the final Agent message
+
+
+  Scenario: A mixed finish response with equal length candidates keeps the first one
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_mixed_equal_length" returns mixed finish content "Equal answer A" equal to tool answer "Equal answer B"
+    Then the tool-calls normalization turn returns the finish tool answer "Equal answer A"
+    And the mixed finish message keeps exactly one thought containing "Equal answer B"
+    And the finish tool answer "Equal answer A" appears once as the final Agent message
+
+
+  Scenario: An empty finish call is rejected and the turn continues
+    Given a tool-calls normalization environment with a private mock LLM server
+    When the tool-calls normalization session "bdd_tc_empty_finish" returns an empty finish call and then finishes with "BDD answer after rejection"
+    Then the tool-calls normalization turn returns the finish tool answer "BDD answer after rejection"
+    And the tool-calls normalization mock server received exactly 2 completion requests
+    And the first mixed finish request did not complete the turn
+    And the finish tool answer "BDD answer after rejection" appears once as the final Agent message

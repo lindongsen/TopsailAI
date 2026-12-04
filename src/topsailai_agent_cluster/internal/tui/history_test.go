@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"topsailai_agent_cluster/internal/protocol"
 )
@@ -338,6 +339,63 @@ func TestCommandRunnerHistoryRendersJoinColumns(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("table missing %q: %q", want, text)
 		}
+	}
+}
+
+// TestHistoryTableRendersProviderRecordTimes proves the history table prints the
+// provider's own creation and update times.
+//
+// The assertion is the exact rendered date and clock text, not a substring of the
+// epoch value. A bare clock layout would satisfy a looser check while making a
+// session from an earlier day look like it happened today, and a raw epoch number
+// would satisfy "the value is present" while being unreadable. Pinning the
+// rendered form is the only assertion that distinguishes the three.
+func TestHistoryTableRendersProviderRecordTimes(t *testing.T) {
+	created := time.Date(2026, 11, 15, 9, 12, 23, 0, time.Local)
+	modified := time.Date(2026, 11, 15, 9, 18, 37, 0, time.Local)
+	view := HistoryView{Rows: []HistoryViewRow{{
+		No:                  1,
+		ProviderSessionID:   "wa-1",
+		ProviderDisplayName: "past work",
+		CreatedAtMS:         created.UnixMilli(),
+		ModifiedAtMS:        modified.UnixMilli(),
+		Resumable:           true,
+	}}}
+	var out strings.Builder
+	if err := RenderHistory(&out, view, TableOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"CREATED_AT", "MODIFIED_AT", "2026-11-15 09:12:23", "2026-11-15 09:18:37"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("history table missing %q: %q", want, text)
+		}
+	}
+}
+
+// TestHistoryTableRendersUnreportedTimesAsDash proves a timestamp the provider
+// never reported renders as the unreported marker.
+//
+// A zero would read as a real instant at the epoch, and an empty cell would read
+// as a formatting gap rather than as an absent observation. Each cell is asserted
+// by its own key, because a single rendered dash proves nothing: the other column
+// supplies one, so a raw epoch in this column would still leave the table
+// containing a dash. Breaking this column to print the raw value must fail here,
+// and it does not fail a whole-table substring check.
+func TestHistoryTableRendersUnreportedTimesAsDash(t *testing.T) {
+	row := HistoryViewRow{No: 1, ProviderSessionID: "wa-1", Resumable: true}
+	cells := historyCells(row, nil)
+	for _, key := range []string{"created_at", "modified_at"} {
+		if cells[key] != unreportedTime {
+			t.Fatalf("%s cell=%q, want %q", key, cells[key], unreportedTime)
+		}
+	}
+	var out strings.Builder
+	if err := RenderHistory(&out, HistoryView{Rows: []HistoryViewRow{row}}, TableOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "1970-01-01") {
+		t.Fatalf("an unreported time rendered as the epoch: %q", out.String())
 	}
 }
 

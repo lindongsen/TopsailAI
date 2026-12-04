@@ -523,6 +523,13 @@ class ToolCallsScenario:
         """Return a second harmless deterministic tool result."""
         return f"OTHER-{value}"
 
+    def _finish_tool_name(self) -> str:
+        """Return the registry name of the finish tool for this scenario."""
+        from topsailai.tools.collaboration_tool import TOOL_FINISH_TASK
+        from topsailai.tools.base.init import CONN_CHAR
+
+        return f"finish_tool{CONN_CHAR}{TOOL_FINISH_TASK}"
+
     def _register_finish_tool(self) -> None:
         """Register the real finish tool so the Agent can actually call it.
 
@@ -531,24 +538,30 @@ class ToolCallsScenario:
         Agent-initiated completion must enable it explicitly, otherwise it
         would only prove that a scripted name is intercepted.
         """
-        from topsailai.tools.collaboration_tool import (
-            TOOL_FINISH_TASK,
-            finish_task_by_agent,
-        )
-        from topsailai.tools.base.init import CONN_CHAR
+        from topsailai.tools.collaboration_tool import finish_task_by_agent
 
-        name = f"finish_tool{CONN_CHAR}{TOOL_FINISH_TASK}"
+        name = self._finish_tool_name()
         if name not in self._registered_tools:
             self._registered_tools[name] = tool_registry.TOOLS.get(name)
         tool_registry.TOOLS[name] = finish_task_by_agent
 
     def _register_tools(self) -> dict[str, Any]:
-        """Register temporary tools and remember every displaced registry entry."""
+        """Register temporary tools and remember every displaced registry entry.
+
+        When the finish tool has already been registered for this scenario it is
+        added to the Agent's own tool list as well. Registering it only in the
+        global registry is not enough: an Agent that does not receive it in
+        ``tools`` cannot execute it, so a parameterless finish call would fail
+        with an unknown-tool observation instead of the tool's own correction.
+        """
         tools = {"safe_tool": self._safe_tool, "other_tool": self._other_tool}
         for name, function in tools.items():
             if name not in self._registered_tools:
                 self._registered_tools[name] = tool_registry.TOOLS.get(name)
             tool_registry.TOOLS[name] = function
+        finish_name = self._finish_tool_name()
+        if finish_name in tool_registry.TOOLS:
+            tools[finish_name] = tool_registry.TOOLS[finish_name]
         return tools
 
     def _run_agent(self, session_id: str, message: str) -> AgentRun:
@@ -630,6 +643,8 @@ class ToolCallsScenario:
         session_id: str,
         tool_answer: str | None,
         content_answer: str,
+        thoughts: tuple[str, ...] = ("Existing mixed thought",),
+        extra_finals: tuple[str, ...] = ("Short mixed final",),
     ) -> None:
         """Run one native finish call with thought and final content in the same reply."""
         arguments = {} if tool_answer is None else {"final_answer": tool_answer}
@@ -641,11 +656,16 @@ class ToolCallsScenario:
                 "arguments": json.dumps(arguments),
             },
         }
-        content = json.dumps([
-            {"step_name": "thought", "raw_text": "Existing mixed thought"},
-            {"step_name": "final_answer", "raw_text": "Short mixed final"},
-            {"step_name": "final_answer", "raw_text": content_answer},
-        ])
+        steps = [
+            {"step_name": "thought", "raw_text": thought} for thought in thoughts
+        ]
+        steps.extend(
+            {"step_name": "final_answer", "raw_text": final}
+            for final in extra_finals
+        )
+        if content_answer:
+            steps.append({"step_name": "final_answer", "raw_text": content_answer})
+        content = json.dumps(steps)
         self._register_finish_tool()
         self.server_owner.close()
         self.server_owner = ServerOwner.start(
@@ -658,6 +678,56 @@ class ToolCallsScenario:
         os.environ[FINISH_TASK_SWITCH] = "1"
         try:
             self._run_agent(session_id, "normalize a mixed finish response")
+        except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
+            self.error = error
+        finally:
+            if previous is None:
+                os.environ.pop(FINISH_TASK_SWITCH, None)
+            else:
+                os.environ[FINISH_TASK_SWITCH] = previous
+
+    def run_empty_finish_then_valid_finish(
+        self, session_id: str, final_answer: str
+    ) -> None:
+        """Drive an empty finish call, then a valid one after the correction.
+
+        The first reply carries a parameterless finish call and no final text, so
+        it must not end the turn. The second reply is a valid call, which lets the
+        scenario terminate and proves the first reply was rejected rather than
+        silently accepted.
+        """
+        finish_name = self._finish_tool_name()
+        empty_call = {
+            "id": "call_bdd_empty_finish",
+            "type": "function",
+            "function": {
+                "name": finish_name,
+                "arguments": json.dumps({}),
+            },
+        }
+        valid_call = {
+            "id": "call_bdd_valid_finish",
+            "type": "function",
+            "function": {
+                "name": finish_name,
+                "arguments": json.dumps({"final_answer": final_answer}),
+            },
+        }
+        empty_content = json.dumps(
+            [{"step_name": "thought", "raw_text": "Still working on the task"}]
+        )
+        self._register_finish_tool()
+        self.server_owner.close()
+        self.server_owner = ServerOwner.start(
+            tool_call_responses=((empty_call,), (valid_call,)),
+            tool_call_content=empty_content,
+        )
+        self._point_client_at_server()
+
+        previous = os.environ.get(FINISH_TASK_SWITCH)
+        os.environ[FINISH_TASK_SWITCH] = "1"
+        try:
+            self._run_agent(session_id, "reject an empty finish call")
         except Exception as error:  # noqa: BLE001 - scenario asserts exact outcome
             self.error = error
         finally:

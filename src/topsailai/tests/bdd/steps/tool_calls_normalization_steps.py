@@ -576,3 +576,73 @@ def then_tc_norm_mixed_finish_keeps_thought(tc_norm_ctx, thought_text: str):
     ]
     assert len(thoughts) == 1, final_message
     assert thought_text in thoughts[0], final_message
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" returns mixed finish content "{content_answer}" longer than tool answer "{tool_answer}"'))
+def when_tc_norm_mixed_finish_content_longer(
+    tc_norm_ctx, session_id: str, content_answer: str, tool_answer: str
+):
+    """Drive a mixed finish where the content final is longer than the tool argument."""
+    tc_norm_ctx.run_mixed_finish_response(session_id, tool_answer, content_answer)
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" returns mixed finish content "{content_answer}" equal to tool answer "{tool_answer}"'))
+def when_tc_norm_mixed_finish_equal_length(
+    tc_norm_ctx, session_id: str, content_answer: str, tool_answer: str
+):
+    """Drive a mixed finish whose tool argument and content final have equal length.
+
+    The default extra thought and extra final are cleared so the candidate set
+    contains only the two equal-length texts; otherwise the default 17-character
+    final would win and the tie would never be exercised.
+    """
+    tc_norm_ctx.run_mixed_finish_response(
+        session_id,
+        tool_answer,
+        content_answer,
+        thoughts=(),
+        extra_finals=(),
+    )
+
+
+@when(parsers.parse('the tool-calls normalization session "{session_id}" returns an empty finish call and then finishes with "{final_answer}"'))
+def when_tc_norm_empty_finish_then_valid(tc_norm_ctx, session_id: str, final_answer: str):
+    """Drive an empty finish call followed by a valid one after the correction."""
+    tc_norm_ctx.run_empty_finish_then_valid_finish(session_id, final_answer)
+
+
+@then("the first mixed finish request did not complete the turn")
+def then_tc_norm_empty_finish_not_completed(tc_norm_ctx):
+    """Assert the empty finish call was rejected and a correction was injected.
+
+    A parameterless finish call carries no usable answer, so it is not converted
+    into a final step. It reaches ordinary tool execution, where the tool itself
+    returns a correction message as the observation. The second request must
+    therefore carry that correction and no final answer step.
+    """
+    bodies = tc_norm_ctx.state()["request_bodies"]
+    assert len(bodies) >= 2, bodies
+    second_messages = bodies[1]["body"]["messages"]
+    assert not any(
+        message.get("role") == "assistant"
+        and '"step_name": "final_answer"' in str(message.get("content", ""))
+        for message in second_messages
+    ), second_messages
+    assert any(
+        "finish_task was not completed" in str(message.get("content", ""))
+        for message in second_messages
+    ), second_messages
+
+
+@then(parsers.parse('the mixed finish message keeps exactly one thought containing "{thought_text}"'))
+def then_tc_norm_mixed_finish_single_thought(tc_norm_ctx, thought_text: str):
+    """Assert the merged thought is a single step that still carries the given text."""
+    final_message = tc_norm_ctx.agent.messages[-1]
+    steps = json.loads(final_message["content"])
+    thoughts = [
+        step.get("raw_text", "")
+        for step in steps
+        if step.get("step_name") == "thought"
+    ]
+    assert len(thoughts) == 1, final_message
+    assert thought_text in thoughts[0], final_message
