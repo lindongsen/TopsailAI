@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"topsailai_agent_cluster/internal/protocol"
 )
@@ -168,24 +169,47 @@ func assignHistoryRowNumbers(rows []HistoryViewRow) {
 // historyColumns is the history table layout. It is deliberately separate from
 // the session table, because a history row has no generation and no data-status
 // stamp, and reusing the session columns would imply fields it does not have.
+//
+// CREATED_AT and MODIFIED_AT are the provider's own record timestamps. They are
+// the only columns that answer "when did this session happen", which is the
+// question a bounded past-record view exists for: without them an operator can
+// order rows only by the provider's own row number, and cannot tell a session
+// from this morning from one from last month.
+//
+// The headers follow the derivation rule the endpoint table already uses for
+// OBSERVED_AT (observed_at_ms) and EXPIRES_AT (expires_at_ms): the wire field
+// name without its _ms suffix, uppercased. A human label therefore never ends in
+// _ms, because that suffix promises a millisecond count and a rendered date and
+// clock time is not one.
 var historyColumns = []tableColumn{
 	{key: columnNo, header: "NO", cap: 4},
 	{key: "provider_status", header: "PROVIDER_STATUS", cap: 16},
 	{key: columnName, header: "SESSION_NAME", cap: 64, wide: true},
 	{key: columnID, header: "SESSION_ID", cap: 36},
 	{key: columnWorkspace, header: "PROJECT_WORKSPACE", cap: workspaceColumnCap, grow: true, leftClip: true},
+	{key: "created_at", header: "CREATED_AT", cap: 19},
+	{key: "modified_at", header: "MODIFIED_AT", cap: 19},
 	{key: "live", header: "LIVE", cap: 8},
 	{key: "resumable", header: "RESUMABLE", cap: 24, warn: true},
 }
 
 // historyCells renders one history row into the keyed layout.
-func historyCells(row HistoryViewRow) map[string]string {
+//
+// The two timestamps use the date-and-clock layout rather than the table-cell
+// clock layout. A history row carries no stale marker, so a bare clock time would
+// make a session from an earlier day look like it happened today, and comparing
+// two rows would be impossible. A history table is also not the continuously
+// refreshed fleet table, so the width it spends on the date is width it can
+// afford.
+func historyCells(row HistoryViewRow, location *time.Location) map[string]string {
 	return map[string]string{
 		columnNo:          strconv.Itoa(row.No),
 		"provider_status": escapeCell(row.ProviderStatus),
 		columnName:        escapeCell(row.ProviderDisplayName),
 		columnID:          escapeCell(row.ProviderSessionID),
 		columnWorkspace:   escapeCell(row.ProviderProjectWorkspace),
+		"created_at":      escapeCell(formatDateTime(row.CreatedAtMS, location)),
+		"modified_at":     escapeCell(formatDateTime(row.ModifiedAtMS, location)),
 		"live":            historyLiveCell(row),
 		"resumable":       escapeCell(historyResumableCell(row)),
 	}
@@ -251,7 +275,7 @@ func RenderHistory(out io.Writer, view HistoryView, options TableOptions) error 
 	states := make([][]string, len(view.Rows))
 	rowStyles := make([]string, len(view.Rows))
 	for i, row := range view.Rows {
-		values := historyCells(row)
+		values := historyCells(row, options.Location)
 		cells[i] = projectCells(values, columns)
 		states[i] = make([]string, len(columns))
 		for j, column := range columns {

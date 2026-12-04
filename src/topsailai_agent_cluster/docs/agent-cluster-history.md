@@ -287,6 +287,37 @@ operator must inspect the endpoint inventory instead. `resume` is refused for th
 same reason, because the provider session is already running and resuming it would
 start a second runtime.
 
+## Implemented record timestamps
+
+The history table prints the provider's own creation and update times as
+`CREATED_AT` and `MODIFIED_AT`. They answer the question a bounded past-record
+view exists for: without them an operator can order rows only by the provider's
+own row number, and cannot tell a session from this morning from one from last
+month.
+
+The values were already carried end to end before the columns existed, so this
+change touched presentation only. The provider converts its own `create_time` and
+`modified_time_raw` fields (`providers/topsailai/src/query.go:316`), the protocol
+carries `created_at_ms` and `modified_at_ms` (`internal/protocol/history.go:41-42`),
+the adapter copies both (`internal/adapter/genericcli/adapter.go:479`), and
+`HistoryViewRow` already emitted them in `--json`. Only `historyColumns` omitted
+them, which is why `history --json` reported the times while the table did not.
+
+Three presentation rules follow, and each one is the existing convention rather
+than a new choice:
+
+- The header is the wire field name without its `_ms` suffix, uppercased. That is
+  the rule `OBSERVED_AT` (`observed_at_ms`) and `EXPIRES_AT` (`expires_at_ms`)
+  already follow, so a human label never promises a millisecond count.
+- The layout is the date-and-clock layout, not the table-cell clock layout. A
+  history row carries no stale marker, so a bare clock would make a session from an
+  earlier day look like it happened today and would make two rows incomparable.
+- A time the provider never reported renders as `-`, never as `0` and never as an
+  empty cell, because a zero reads as a real instant at the epoch.
+
+`--json` output is unchanged: it keeps the integer `*_at_ms` values, because a JSON
+field is a machine contract and a script reads the exact instant.
+
 ## Implemented surfaces
 
 These surfaces exist in the code. They follow the existing `launch-options` seam, which
