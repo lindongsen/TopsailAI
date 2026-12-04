@@ -1,5 +1,0 @@
----
-description: [malformed
----
-
-# Invalid content
