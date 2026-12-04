@@ -205,6 +205,30 @@ Feature: Tools accept string-typed parameters from the LLM
       | empty    |
       | null     |
 
+  Scenario Outline: insert_content_to_file rejects content that is not a usable string
+    Given a parameter test file named insert.txt with raw content esc:L1\nL2\nL3\n
+    When the tool insert_content_to_file is called on the test file with <token> content and parameter line_num set to 1
+    Then the tool returns a machine-readable parameter error
+    And the parameter error names the content parameter
+    And the numbered test file raw content is esc:L1\nL2\nL3\n
+
+    Examples: unusable content
+      | token |
+      | empty |
+      | null  |
+
+  Scenario: insert_content_to_file tells the model to pass a newline for a blank line
+    Given a parameter test file named insert.txt with raw content esc:L1\nL2\nL3\n
+    When the tool insert_content_to_file is called on the test file with empty content and parameter line_num set to 1
+    Then the tool returns a machine-readable parameter error
+    And the tool output contains insert a blank line
+
+  Scenario: insert_content_to_file inserts a blank line when the content is a newline
+    Given a parameter test file named insert.txt with raw content esc:L1\nL2\nL3\n
+    When the tool insert_content_to_file is called on the numbered test file with raw content esc:\n and parameter line_num set to 1
+    Then the tool call is accepted and produces a result
+    And the numbered test file raw content is esc:L1\n\nL2\nL3\n
+
   # --------------------------------------------------- read_file_around_line
   Scenario Outline: read_file_around_line accepts line arguments written as text
     When the tool read_file_around_line is called on the test file with parameters line_number set to <line_number> and context_num set to <context_num>

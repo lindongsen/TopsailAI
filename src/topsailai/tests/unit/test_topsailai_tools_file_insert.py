@@ -171,16 +171,74 @@ class TestFileToolInsertDataToFile:
         assert content == expected_content
 
     def test_insert_content_to_file_empty_data(self, test_file):
-        """Test inserting empty data"""
+        """An empty string is rejected instead of silently doing nothing.
+
+        The old contract accepted it as a no-op, but the call still terminated an
+        unterminated previous line, so the file changed while nothing was
+        inserted, and the returned empty diff was indistinguishable from a
+        failure. The rejection names ``content`` and tells the model to pass a
+        newline when a blank line was intended.
+        """
         initial_content = "Line 1\nLine 2\n"
         with open(test_file, 'w') as f:
             f.write(initial_content)
         result = insert_content_to_file(test_file, "", line_num=1, before_or_after="after")
-        assert isinstance(result, str)
-        # Empty data produces no diff changes
+        assert isinstance(result, dict)
+        assert result["status"] == "invalid_request"
+        assert "content" in result["reason"]
+        assert "\\n" in result["reason"]
         with open(test_file, 'r') as f:
             content = f.read()
         assert content == initial_content
+
+    def test_insert_content_to_file_empty_data_leaves_unterminated_file_untouched(self, test_file):
+        """A rejected empty insert must not terminate the previous line.
+
+        This is the case that made the old no-op harmful: the "do not glue onto
+        an unterminated line" branch ran even for empty data, so a file whose
+        last line had no ending gained one although nothing was inserted.
+        """
+        initial_content = "Line 1\nLine 2"
+        with open(test_file, 'w') as f:
+            f.write(initial_content)
+        result = insert_content_to_file(test_file, "", line_num=2, before_or_after="after")
+        assert isinstance(result, dict)
+        assert result["status"] == "invalid_request"
+        with open(test_file, 'rb') as f:
+            assert f.read() == initial_content.encode()
+
+    def test_insert_content_to_file_newline_inserts_a_blank_line(self, test_file):
+        """A newline is the supported way to insert a blank line."""
+        initial_content = "Line 1\nLine 2\n"
+        with open(test_file, 'w') as f:
+            f.write(initial_content)
+        result = insert_content_to_file(test_file, "\n", line_num=1, before_or_after="after")
+        assert isinstance(result, str)
+        assert "+" in result
+        with open(test_file, 'r') as f:
+            assert f.read() == "Line 1\n\nLine 2\n"
+
+    @pytest.mark.parametrize("bad_content", [None, 0, [], {}, False])
+    def test_insert_content_to_file_rejects_non_string_content(self, test_file, bad_content):
+        """A non-string content is a parameter error, never a raised TypeError."""
+        initial_content = "Line 1\nLine 2\n"
+        with open(test_file, 'w') as f:
+            f.write(initial_content)
+        result = insert_content_to_file(test_file, bad_content, line_num=1)
+        assert isinstance(result, dict)
+        assert result["status"] == "invalid_request"
+        assert "content" in result["reason"]
+        with open(test_file, 'r') as f:
+            assert f.read() == initial_content
+
+    @pytest.mark.parametrize("bad_path", [None, 123, [], {}])
+    def test_insert_content_to_file_rejects_non_string_file_path(self, bad_path):
+        """A non-string file_path is a parameter error, not an os error."""
+        result = insert_content_to_file(bad_path, "NEW", line_num=1)
+        assert isinstance(result, dict)
+        assert result["status"] == "invalid_request"
+        assert "file_path" in result["reason"]
+
     def test_insert_content_to_file_large_line_number_before(self, test_file):
         """Test inserting before a line number larger than file"""
         initial_content = "Line 1\nLine 2\nLine 3\n"
