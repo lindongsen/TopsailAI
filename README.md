@@ -1,3 +1,5 @@
+[繁體中文](README.zh-TW.md)
+
 # Topsail AI
 
 **Slogan: 在不確定中定義確定性** *(Defining certainty amid uncertainty)*
@@ -27,82 +29,84 @@ guarantees, and clear security/permission boundaries.
 
 ---
 
-## Projects under `src/`
+## What it is
 
-`src/` gathers the whole ecosystem in one place. Only `topsailai` lives in this
-repository; every other entry is a symlink to its own independent repository,
-kept here purely so the projects can be found and managed together. See
-[`src/README.md`](src/README.md) for how the links work and why changes belong in
-each project's own repository.
+A place to hand work to AI assistants and stay in charge of what they do.
 
-### Project: `src/topsailai`
+You describe an outcome, the assistants take it on, and the work keeps moving
+while you are somewhere else. You can look in at any moment, correct the
+direction, and read the finished result later.
 
-AI-Agent Core, Agent Workers.
+## Who it is for
 
-An interactive AI-agent runtime providing a command-line interface to watch
-sessions, send messages, launch agents, and manage workspace tasks, together
-with a layered engine that drives ReAct-style agent execution.
+- People with more work than hours, who want help that does not stop when they
+  close a window.
+- Teams where several assistants need to cooperate on one job instead of each
+  answering a separate question.
+- Anyone who needs to reach their own computers from elsewhere without exposing
+  those computers to the open internet.
+- People who want recurring chores handled on a schedule without remembering to
+  start them.
 
-### Project: `src/topsailai_agent_cluster`
+## The problem it solves
 
-Fleet control for AI agents (Go).
+Today an assistant is usually a single conversation window. It forgets what
+happened yesterday. It stops the moment you leave. It cannot open the files on
+your own machine. It cannot be told to do something every morning. And while it
+works, you cannot see what it is doing or change its mind.
 
-One place to see and steer every agent you run, whichever machine it works on.
-Agents are described and controlled through a vocabulary defined by this product
-rather than by any single agent vendor, so a second agent product fits without
-reshaping everything else. Built for many machines, long-running work, and
-partial failure as the normal case.
+That makes assistants good for questions and poor for work.
 
-### Project: `src/topsailai_agent_community`
+## Three everyday situations
 
-AI-Agent Community Server (ACS, Go).
+**The overnight job.** You describe what you need before you leave for the day.
+The next morning the result is waiting, with a record of how it got there.
 
-A stateless distributed service that enables humans and AI agents to collaborate
-in groups (communities). Groups serve as sessions where members chat together,
-with agent triggering and coordination managed by designated manager-agents over
-HTTP (Gin), NATS/JetStream messaging, and PostgreSQL (GORM).
+**The team of assistants.** One assistant plans, another writes, a third checks
+the result. You watch the whole exchange and step in when something drifts.
 
-### Project: `src/topsailai_agent_daemon`
+**The file from home.** You are at a client site and need a document that lives
+on your home computer. You ask for it, it comes back, and your home network was
+never opened to anyone.
 
-User Session Layer, It can be used to schedule agent workers.
+## How a day with it looks
 
-A Python RESTful daemon exposing endpoints for managing sessions, messages,
-tasks, and API keys, with optional API-key authentication, role-based permission
-control, and QoS rate limiting.
+```mermaid
+flowchart LR
+    A["You describe the outcome"] --> B["Assistants take it on"]
+    B --> C["Work continues while you are away"]
+    C --> D["You look in and steer"]
+    D --> E["You read the finished result"]
+```
 
-### Project: `src/topsailai_connector`
+## What makes it different
 
-Remote access to files and commands (Go).
+- **The work outlives the window.** Closing your laptop does not end the job.
+- **You can always look in.** Every step is recorded, so you can see what
+  happened and why, not just the final answer.
+- **Several assistants can share one job.** They hand work to each other instead
+  of each starting from nothing.
+- **Your own machines stay private.** They reach out; nothing reaches in.
+- **Recurring work is a first-class idea.** A chore can simply exist on a
+  schedule, without anyone remembering to start it.
+- **You adopt one piece at a time.** Each part stands on its own, so you can
+  begin with the piece that solves your problem today.
 
-Reach the files and commands on your own computers from anywhere without
-publishing those computers to the internet. A Node on a personal computer dials
-out to a Server in the cloud and serves only the operations its local policy
-allows; the Server never dials the Node, so no inbound port or public address is
-required.
+## See it in action
 
-### Project: `src/topsailai_data`
+There is no public demo or screenshot yet. The product is still being built, and
+this section will be filled in when there is something real to show.
 
-Local-first object store CLI (Go).
+## Current status
 
-A data management system that unifies access to heterogeneous storage backends
-through pluggable adapters. It separates **metadata** (identity, path,
-description, time, status, tags) from **actual data** (plain text or arbitrary
-files carried primarily by a mandatory `object.md`). The current implementation
-focuses on the **local adapter**.
+In development. The core is usable for daily work by its authors, and the
+surrounding parts are being brought up to the same level. Expect rough edges and
+changing behaviour.
 
-### Project: `src/topsailai_scheduler`
+## License and contact
 
-Recurring task runner (Go).
+Released under the Apache License 2.0. See [LICENSE](LICENSE).
 
-Discovers scheduled tasks from a `tasks/` folder tree and runs them on their cron
-schedule. A task is three files sharing one stem: `{task}.yaml` configuration,
-`{task}.md` content, and `{task}.lock` runtime lock. Adding or removing a task
-means adding or removing files, with no code change and no restart.
+Maintained by DawsonLin.
 
----
-
-## Working on a project
-
-Each project is its own repository with its own history, tests, and build
-commands. Change it inside that repository, not through the symlink here, so one
-project's work never mixes with another's.
+Developers: see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
