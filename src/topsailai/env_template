@@ -50,6 +50,14 @@ TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_SOURCE=file
 # where session_id falls back to env_tool.get_session_id() or "topsailai".
 TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_FILE=
 
+# Start the next turn automatically when an injected message is already waiting
+# at the post-turn wait, instead of blocking until a human types something.
+# Default is 0 (off), which keeps the original behaviour. Only the post-turn
+# wait is affected: a payload written after the check still waits for the next
+# human message. An auto-continued turn consumes one unit of the turn budget,
+# so a finite run still ends.
+TOPSAILAI_AUTO_CONTINUE_ON_INJECT_MESSAGE=0
+
 # =============================================================================
 # Session Auto-Rename
 # =============================================================================

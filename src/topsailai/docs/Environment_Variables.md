@@ -415,6 +415,7 @@ These variables configure the optional runtime message source that injects messa
 | `TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_ENABLED` | `"1"` | Master switch. `1` enables runtime message injection, `0` disables it. |
 | `TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_SOURCE` | `"file"` | Source type. Currently only `file` is implemented; further sources can be added without changing the agent core. |
 | `TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_FILE` | `""` | Path to the JSONL file consumed by the `file` source. When empty, a session-scoped file in the task folder is used. Each line must be a JSON object with at least `content`; `role` is optional and defaults to `user`. |
+| `TOPSAILAI_AUTO_CONTINUE_ON_INJECT_MESSAGE` | `"0"` | `1` lets an interactive session start the next turn on its own when an injected message is already waiting at the post-turn wait, instead of blocking until a human types something. `0` keeps the original behaviour. Only the post-turn wait is affected; a payload written after the check still waits for the next human message. An auto-continued turn consumes one unit of the turn budget, so a finite run still ends. |
 
 ### Behavior
 

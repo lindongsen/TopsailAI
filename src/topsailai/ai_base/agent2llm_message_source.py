@@ -40,6 +40,23 @@ class Agent2LLMMessageSource(ABC):
         """
         raise NotImplementedError
 
+    def has_pending_messages(self) -> bool:
+        """Return whether a payload is waiting, without consuming it.
+
+        ``consume_messages()`` reads and clears the underlying payload, so it
+        cannot be used to ask "is there anything to inject?". A caller that only
+        needs to decide whether to start another turn must use this method
+        instead, because consuming here would remove the payload before the
+        agent layer could inject and log it.
+
+        The default implementation reports nothing pending, so a source that
+        cannot answer the question keeps its previous behaviour.
+
+        Returns:
+            bool: ``True`` when at least one injectable message is waiting.
+        """
+        return False
+
     @abstractmethod
     def produce_message(
         self,

@@ -206,6 +206,54 @@ class FileAgent2LLMMessageSource(Agent2LLMMessageSource):
         self._last_digest = digest
         return messages
 
+    def has_pending_messages(self) -> bool:
+        """Report whether an injectable payload is waiting, without consuming it.
+
+        This mirrors the acceptance rules of :meth:`consume_messages` so the
+        answer matches what the next turn would actually inject:
+
+        * a missing, empty, or whitespace-only file has nothing pending;
+        * a payload whose digest equals the last consumed digest is skipped by
+          ``consume_messages`` and therefore also reports nothing pending;
+        * a payload with no parsable JSON object line injects nothing.
+
+        The file is never read destructively here. Clearing it would remove the
+        payload before the agent layer could inject and log it, so the caller
+        must treat this method as a pure query.
+
+        Returns:
+            bool: ``True`` when the next turn would inject at least one message.
+        """
+        if not self.file_path or not os.path.exists(self.file_path):
+            return False
+
+        try:
+            with open(self.file_path, "r", encoding="utf-8") as fd:
+                raw = fd.read()
+        except Exception as e:
+            logger.warning("failed to peek inject message file [%s]: %s", self.file_path, e)
+            return False
+
+        if not raw.strip():
+            return False
+
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        if digest == self._last_digest:
+            # consume_messages() would skip this payload as a duplicate, so
+            # reporting it as pending would start a turn that injects nothing.
+            return False
+
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                if isinstance(json.loads(line), dict):
+                    return True
+            except json.JSONDecodeError:
+                continue
+        return False
+
     def _clear_file(self) -> bool:
         """Truncate the file to empty. Return True on success."""
         try:
