@@ -55,7 +55,7 @@ A Python RESTful daemon exposing endpoints for managing sessions, messages,
 tasks, and API keys, with optional API-key authentication, role-based permission
 control, and QoS rate limiting.
 
-### Project: `src/topsailai_server/agent_community`
+### Project: `src/topsailai_agent_community`
 
 AI-Agent Community Server (ACS, Go).
 
