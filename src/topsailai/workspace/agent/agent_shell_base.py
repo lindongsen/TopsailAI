@@ -208,6 +208,96 @@ def _has_remaining_turn_budget(times, curr_count):
     return times == 0 or curr_count < times
 
 
+def _should_auto_continue_on_injected_message(*, interactive_enabled, times, curr_count):
+    """Return whether a pending injected message should start the next turn.
+
+    A turn that ends normally blocks on the input channel, so an injected
+    message (``/ctx.btw``) written while the agent was busy would sit unread
+    until a human typed something. This check lets the loop continue on its own
+    when a payload is already waiting.
+
+    Every gate must pass, because each one protects a different contract:
+
+    * the feature flag keeps existing sessions unchanged;
+    * ``interactive_enabled`` keeps non-interactive callers on their original
+      fail-fast, single-shot contract;
+    * the main-thread check keeps a worker thread (for example a subagent) from
+      driving the main conversation's loop;
+    * the turn budget keeps a finite run finite, so an auto-continued turn
+      consumes one unit of ``times`` exactly like a human-supplied message;
+    * the pending check must be non-destructive, because consuming the payload
+      here would remove it before the agent layer could inject and log it.
+
+    Args:
+        interactive_enabled (bool): Whether this run may wait for a human.
+        times (int): The configured turn budget.
+        curr_count (int): The 1-based index of the turn that just finished.
+
+    Returns:
+        bool: ``True`` when the loop should start another turn without reading
+        input.
+    """
+    if not interactive_enabled:
+        return False
+    if not thread_tool.is_main_thread():
+        return False
+    if not env_tool.EnvReaderInstance.check_bool(
+        "TOPSAILAI_AUTO_CONTINUE_ON_INJECT_MESSAGE", default=False
+    ):
+        return False
+    if not _has_remaining_turn_budget(times, curr_count):
+        return False
+
+    try:
+        from topsailai.ai_base.agent2llm_message_source import (
+            get_agent2llm_message_source,
+        )
+
+        source = get_agent2llm_message_source()
+        if source is None:
+            return False
+        return bool(source.has_pending_messages())
+    except Exception as e:
+        # A probe failure must never break the conversation loop; the session
+        # simply waits for a human as it did before this feature existed.
+        logger.warning("failed to probe pending injected messages: %s", e)
+        return False
+
+
+def _report_auto_continue(*, curr_count, times):
+    """Report that a turn was started by a pending injected message.
+
+    The event is rare and consequential: the loop continues without a human
+    message, so the operator must be able to see why the session did not stop
+    at the prompt. It is reported on all three channels the project requires
+    for a message-changing behaviour: a warning print (visible by default,
+    unlike ``print_step`` which is gated by debug mode), a log record carrying
+    the decision inputs, and a best-effort event record.
+
+    Args:
+        curr_count (int): The 1-based index of the turn that just finished.
+        times (int): The configured turn budget, ``0`` meaning unlimited.
+    """
+    print_warning(
+        "Injected message detected; continuing to the next turn without "
+        f"waiting for input [turn={curr_count} times={times}]"
+    )
+    logger.info(
+        "auto-continue on pending injected message: current_count=[%s] times=[%s]",
+        curr_count,
+        times,
+    )
+    try:
+        from topsailai.events import record_event
+
+        record_event(
+            "workspace.agent.auto_continue_on_injected_message",
+            {"current_count": curr_count, "times": times},
+        )
+    except Exception:
+        logger.exception("failed to record auto-continue event")
+
+
 def _may_abandon_turn(recoverable_error, *, has_turn_budget):
     """Return whether a recoverable failure may end only the current turn.
 
@@ -1174,6 +1264,22 @@ class AgentChat(AgentChatBase):
                     break
 
                 # next time
+                if _should_auto_continue_on_injected_message(
+                    interactive_enabled=interactive_enabled,
+                    times=times,
+                    curr_count=curr_count,
+                ):
+                    # An injected message (btw) is already waiting, so start the
+                    # next turn instead of blocking on the input channel. The
+                    # message must be cleared explicitly: the loop never resets
+                    # it between turns, so keeping the previous value would
+                    # replay the old request. An empty message is a supported
+                    # shape and lets the injected payload become the last user
+                    # message of the new turn.
+                    message = ""
+                    _report_auto_continue(curr_count=curr_count, times=times)
+                    continue
+
                 func_print_pre_input_message()
                 try:
                     while True:

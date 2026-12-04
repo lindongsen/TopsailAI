@@ -306,6 +306,117 @@ class TestFileAgent2LLMMessageSource(unittest.TestCase):
         self.assertEqual(os.path.getsize(self.file_path), 0)
 
 
+class TestFileAgent2LLMMessageSourceHasPendingMessages(unittest.TestCase):
+    """Test the non-destructive pending probe used by auto-continue.
+
+    The probe must answer exactly what the next turn would inject, because a
+    false positive starts a turn that injects nothing and a false negative
+    leaves a waiting payload unread until a human types something. It must also
+    never clear the file: consuming here would remove the payload before the
+    agent layer could inject and log it.
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.file_path = os.path.join(self.tmpdir, "inject_messages.jsonl")
+
+    def tearDown(self):
+        if os.path.exists(self.tmpdir):
+            shutil.rmtree(self.tmpdir)
+
+    def _write_lines(self, lines):
+        with open(self.file_path, "w", encoding="utf-8") as fd:
+            for line in lines:
+                fd.write(line + "\n")
+
+    def test_missing_file_reports_nothing_pending(self):
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertFalse(source.has_pending_messages())
+
+    def test_empty_file_reports_nothing_pending(self):
+        self._write_lines([])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertFalse(source.has_pending_messages())
+
+    def test_whitespace_only_file_reports_nothing_pending(self):
+        self._write_lines(["", "   "])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertFalse(source.has_pending_messages())
+
+    def test_valid_payload_reports_pending(self):
+        self._write_lines([json.dumps({"role": "user", "content": "btw"})])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertTrue(source.has_pending_messages())
+
+    def test_probe_does_not_clear_the_file(self):
+        """The probe must leave the payload for the agent layer to consume."""
+        self._write_lines([json.dumps({"role": "user", "content": "btw"})])
+        source = FileAgent2LLMMessageSource(self.file_path)
+
+        self.assertTrue(source.has_pending_messages())
+        self.assertGreater(os.path.getsize(self.file_path), 0)
+
+        # The payload is still injectable afterwards.
+        messages = list(source.consume_messages())
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["content"], "btw")
+
+    def test_duplicate_digest_reports_nothing_pending(self):
+        """A payload consume_messages would skip must not look pending."""
+        self._write_lines([json.dumps({"role": "user", "content": "btw"})])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertEqual(len(list(source.consume_messages())), 1)
+
+        # Rewrite the identical payload, as a retrying writer would.
+        self._write_lines([json.dumps({"role": "user", "content": "btw"})])
+
+        self.assertFalse(source.has_pending_messages())
+
+    def test_different_payload_after_consume_reports_pending(self):
+        self._write_lines([json.dumps({"role": "user", "content": "first"})])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertEqual(len(list(source.consume_messages())), 1)
+
+        self._write_lines([json.dumps({"role": "user", "content": "second"})])
+
+        self.assertTrue(source.has_pending_messages())
+
+    def test_invalid_lines_only_report_nothing_pending(self):
+        self._write_lines(["not-json", json.dumps(["list"])])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertFalse(source.has_pending_messages())
+
+    def test_invalid_lines_before_valid_line_report_pending(self):
+        self._write_lines([
+            "not-json",
+            json.dumps({"role": "user", "content": "valid"}),
+        ])
+        source = FileAgent2LLMMessageSource(self.file_path)
+        self.assertTrue(source.has_pending_messages())
+
+    def test_unreadable_file_reports_nothing_pending(self):
+        """A read failure must degrade to "wait for a human", never raise."""
+        self._write_lines([json.dumps({"role": "user", "content": "btw"})])
+        source = FileAgent2LLMMessageSource(self.file_path)
+
+        with patch("builtins.open", side_effect=OSError("synthetic read failure")):
+            self.assertFalse(source.has_pending_messages())
+
+    def test_default_base_source_reports_nothing_pending(self):
+        """A source that cannot answer keeps its previous behaviour."""
+        from topsailai.ai_base.agent2llm_message_source import Agent2LLMMessageSource
+
+        class _MinimalSource(Agent2LLMMessageSource):
+            def consume_messages(self):
+                return []
+
+            def produce_message(self, content, role=ROLE_USER,
+                                step_name=STEP_NAME_OBSERVATION):
+                return True
+
+        self.assertFalse(_MinimalSource().has_pending_messages())
+
+
 class TestFileAgent2LLMMessageSourceProduceMessage(unittest.TestCase):
     """Test produce_message interface on FileAgent2LLMMessageSource."""
 
