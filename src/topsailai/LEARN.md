@@ -1135,3 +1135,28 @@ the loop starts and a test must pin that it is emitted exactly once rather than 
 The verification that matters is per-path: drive each exit and assert its own reason text,
 since a test that only checks "a record was emitted" passes for every path including the
 ones that still report the wrong cause.
+
+## A capability note that describes a different host silently removes the strongest option
+
+Trigger: the note `note--topsailai--agent-sandbox-confinement` recorded that the host
+was an `ai-dev` container with `pause` as PID 1, no mount or user namespaces, and only
+chroot plus uid drop plus rlimits available. Measured on `topsail`, `/proc/1/comm` is
+`systemd`, `/.dockerenv` is absent, `systemd-detect-virt` reports `none`, `unshare -m`
+and `bwrap` both work, and `CapEff` includes `cap_sys_admin`. The note was therefore
+wrong about the host, and its conclusion — that systemd is unusable — was wrong with it.
+
+Action: before trusting a capability note, re-measure the two facts that decide the
+whole design: what PID 1 is, and whether the kernel facilities the note calls blocked
+are actually blocked. Record the host identity and the kernel version in the note
+itself, and re-probe rather than re-read when the host may have changed.
+
+Why this prevents recurrence: a capability matrix is a claim about one machine, but it
+reads as a claim about the product. The wrong entry did not look like an error — it
+looked like a measured result with evidence attached, so the natural response was to
+design around a limitation that did not exist. The cost is not a wrong sentence, it is
+a whole backend dropped from consideration: `systemd-run` transient services with
+`ProtectSystem=strict`, `ReadWritePaths=`, seccomp, capability bounding and cgroup
+limits all work here and were verified, and none of them would have been tried. The
+same trap applies to the reverse direction: a note that says a facility works is
+equally untrustworthy on a different host, so the probe must be a real attempt rather
+than a version check.
