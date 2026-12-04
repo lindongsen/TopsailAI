@@ -19,13 +19,9 @@ dependencies = [
     "tiktoken>=0.12.0",
 ]
 
-[tool.uv.workspace]
-members = [
-    "src/topsailai_agent_daemon",
-]
-
 [dependency-groups]
 dev = [
     "coverage>=7.14.3",
+    "pytest-bdd>=9.0.1",
 ]
 
