@@ -256,7 +256,7 @@ trailing `--yes` belongs to `apt-get`. Write the confirming `--yes` before `--`,
 | `--max-tokens <n>`, `-t <n>` | Maximum tokens per message; ceiling `200000`; `0` means no bound, and an absent value uses `5000` |
 | `--generation <g>` | Target generation, as an alternative to the positional slot |
 | `-s <id>`, `--session <id>` | Provider session identifier for `resume` |
-| `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required) |
+| `--profile <id>`, `--profile-revision <rev>` | Launch profile for `start` (both required); the id is a cluster resource ID `res_...`, see "Launching an agent non-interactively" |
 | `--folder <path>`, `--task <text>` | Working folder and literal initial task for `start` |
 | `--no-color`, `--no-truncate`, `--no-progress` | Presentation only; never change the data |
 | `--help`, `-h` | Detailed help for the command; same output as `help <command>`; exits `0` |
@@ -302,6 +302,71 @@ literal data. `exec` keeps its own `--` because the terminator is part of its sy
 | `model set` | `model set <endpoint> <model-profile-id-or-name>` | `--yes` |
 | `project add` | `project add <endpoint> <folder> [name]` | `--yes` |
 | `project remove` | `project remove <endpoint> <project-id>` | `--yes` |
+
+### Launching an agent non-interactively
+
+`start` works without the REPL wizard. The only hard part is the `--profile` value.
+
+**`--profile` takes a cluster resource ID (`res_...`), not an adapter ID and not a provider key.** Passing either of those fails with a different error code, and both exit 0, so the exit status tells you nothing:
+
+| Value passed | error_code | Meaning |
+|---|---|---|
+| `topsailai-default` (provider key) | `adapter_not_configured` | no mapping, and no adapter by that name |
+| `topsailai-local` (adapter ID) | `profile_not_found` | resolves as a resource but is not a launch profile |
+| `res_5e008617bdff66ddb4a97da1741921de` | `null` | works |
+
+**How to find the resource ID.** No CLI subcommand lists launch profiles, so the two supported ways are the interactive wizard and the Server read API. `start` in the REPL queries `GET /api/v1/launch-options?endpoint_id=<id>` and prints one numbered row per handler, and the same route can be called directly when a script needs the catalog. Reading the endpoint's own SQLite is the fallback when neither is reachable; the server container bind-mounts that file from the host:
+
+```bash
+python3 -c "
+import sqlite3
+c=sqlite3.connect('file:/opt/agent-cluster/data/endpoint/ac.topsail/endpoint.sqlite?mode=ro',uri=True)
+cur=c.cursor()
+cur.execute(\"SELECT adapter_id,provider_resource_key,resource_id FROM resource_mapping WHERE resource_kind='launch_profile'\")
+for r in cur.fetchall(): print(r)
+"
+```
+
+Observed on `ac.topsail` (2026-12-03), the only row:
+`('topsailai-local', 'topsailai-default', 'res_5e008617bdff66ddb4a97da1741921de')`
+
+The path is per endpoint: `/opt/agent-cluster/data/endpoint/{endpoint_id}/endpoint.sqlite`. Only `ac.topsail` had a directory at the time of measurement; the other endpoints are unverified.
+
+**`--profile-revision` is validated.** The current value is `topsailai-launch-v1` (`providers/topsailai/src/query.go:17`). A wrong revision returns `profile_revision_mismatch`, so it is a real check, not decoration.
+
+**Working command, single-line task:**
+
+```bash
+agent-cluster-cli start ac.topsail ignored \
+  --profile res_5e008617bdff66ddb4a97da1741921de \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --task "the task text" \
+  --yes
+```
+
+**Working command, multi-line task via stdin.** This is the form to prefer: the non-interactive form reads a multi-line task and terminates on a standalone `EOF` line or Ctrl+D. The accepted task is echoed verbatim before submission, so it can be checked. The REPL wizard reaches the same multi-line reader when `start.task>` is answered with an empty line, so neither surface is limited to one line.
+
+```bash
+printf 'line one\nline two\nline three\nEOF\n' | agent-cluster-cli start ac.topsail ignored \
+  --profile res_5e008617bdff66ddb4a97da1741921de \
+  --profile-revision topsailai-launch-v1 \
+  --folder /path/to/project \
+  --yes
+```
+
+An empty multi-line task is rejected rather than submitting nothing.
+
+**`startup_confirmed: false` is normal.** The receipt says `Launch submitted; startup is not confirmed`. Confirm in two steps:
+
+```bash
+agent-cluster-cli --json list --all | jq -r '.[] | select(.provider_session_id=="<sid>") | [.cluster_session_id,.state,.provider_generation] | @tsv'
+agent-cluster-cli --json messages ac.topsail <sid> -c 2000 | jq -r '.messages[] | "--- \(.role) ---\n\(.content)"'
+```
+
+The `messages` read is the real proof the task arrived. A session row alone is not.
+
+**`--json` is rejected only in interactive mode.** `interactive` refuses `--json` and `--yes` with exit `2`, but a non-interactive `start --json` emits exactly one JSON document and appends no rendered table, so a script should parse that document instead of the rendered receipt.
 
 ### Meta commands
 
