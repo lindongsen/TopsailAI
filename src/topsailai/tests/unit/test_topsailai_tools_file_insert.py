@@ -186,7 +186,12 @@ class TestFileToolInsertDataToFile:
         assert isinstance(result, dict)
         assert result["status"] == "invalid_request"
         assert "content" in result["reason"]
-        assert "\\n" in result["reason"]
+        # Assert on the stringified form the model actually receives: ``str(dict)``
+        # re-escapes a backslash, so a hint written as ``'\\n'`` reaches the model
+        # as ``'\\\\n'`` and points at a literal backslash-n instead of a newline.
+        model_text = str(result)
+        assert "pass a newline" in model_text
+        assert "\\" not in model_text
         with open(test_file, 'r') as f:
             content = f.read()
         assert content == initial_content

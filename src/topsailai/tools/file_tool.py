@@ -470,13 +470,8 @@ def insert_content_to_file(file_path: str, content: str, line_num: int, before_o
 
     Args:
         file_path (str): Path to the file to modify
-        content (str): Text to insert. MUST be a non-empty string; a non-string
-                       value is rejected with ``invalid_request`` and the file is
-                       left untouched. Pass ``"\\n"`` to insert a blank line,
-                       because an empty string is rejected rather than treated as
-                       a no-op: it produced no diff for the model to confirm, and
-                       it still terminated an unterminated previous line, so the
-                       file changed while nothing was inserted.
+        content (str): Text to insert. MUST be a non-empty string; pass a
+                       newline to insert a blank line.
         line_num (int): Line number to insert before/after (1-based)
         before_or_after (str, optional): Whether to insert "before" or "after" the line. Defaults to "after".
 
@@ -496,7 +491,7 @@ def insert_content_to_file(file_path: str, content: str, line_num: int, before_o
         return invalid_request(
             "content",
             content,
-            "must not be empty; pass '\\n' to insert a blank line",
+            "must not be empty; pass a newline to insert a blank line",
         )
     line_num, error = resolve_finite_int(line_num, "line_num")
     if error:
