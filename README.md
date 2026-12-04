@@ -47,7 +47,7 @@ description, time, status, tags) from **actual data** (plain text or arbitrary
 files carried primarily by a mandatory `object.md`). The current implementation
 focuses on the **local adapter**.
 
-### Project: `src/topsailai_server/agent_daemon`
+### Project: `src/topsailai_agent_daemon`
 
 User Session Layer, It can be used to schedule agent workers.
 

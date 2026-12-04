@@ -11,7 +11,7 @@ members = [
 [[package]]
 name = "agent-daemon"
 version = "0.1.0"
-source = { virtual = "src/topsailai_server/agent_daemon" }
+source = { virtual = "src/topsailai_agent_daemon" }
 dependencies = [
     { name = "fastapi" },
     { name = "uvicorn" },

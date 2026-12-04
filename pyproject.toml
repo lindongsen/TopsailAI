@@ -21,7 +21,7 @@ dependencies = [
 
 [tool.uv.workspace]
 members = [
-    "src/topsailai_server/agent_daemon",
+    "src/topsailai_agent_daemon",
 ]
 
 [dependency-groups]
