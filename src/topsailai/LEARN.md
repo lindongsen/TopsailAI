@@ -1210,3 +1210,29 @@ can silently alter another agent's results. The `--target` form keeps the change
 per-run. The trap is that the failure looks like a broken test file rather than a missing
 dependency, because the traceback points at a `conftest` plugin import; checking
 `pip list` and `pyproject.toml` before touching any test code is what separates the two.
+
+## A hint written for the model must be verified after the framework stringifies it
+
+Trigger: the empty-content rejection told the model `pass '\n' to insert a blank line`.
+The source literal held `'\\n'`, so `result["reason"]` carried one backslash, but
+`ai_base/agent_types/tool.py:136` does `result_str = str(result)`, and `str(dict)`
+re-escapes the backslash. Measured on the real return value:
+`reason.count("\\") == 1` while `str(result).count("\\") == 2`, so the model read
+`pass '\\n'` — a literal backslash-n, not a newline. A probe proved the two are not
+interchangeable: a real newline inserts a blank line (`'L1\n\nL2\n'`), while the
+two-character `"\\n"` inserts the text `\n` (`'L1\\n\nL2\n'`).
+
+Action: phrase a model-facing hint without a backslash when the meaning is "a newline"
+(`pass a newline to insert a blank line`), because that wording is correct regardless of
+how the framework renders the value. When a backslash is unavoidable, assert on
+`str(result)` rather than on `result["reason"]`, since only the stringified form is what
+the model receives.
+
+Why this prevents recurrence: the assertion `assert "\\n" in result["reason"]` passed for
+both the correct and the doubled form, so the test could not distinguish them and the
+defect shipped green. The raw dict value and the rendered text are two different
+artifacts, and a tool result crosses a stringification boundary before the model sees it.
+Any test that pins user-visible or model-visible text must assert at the boundary where
+that text is produced, and the negative control is what proves it: restoring the old hint
+made exactly one test fail with the doubled-backslash string, while the previous
+assertion had passed on both versions.
