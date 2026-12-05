@@ -50,10 +50,10 @@ class EventSourceFileHarness:
         self.approval_result = None
         self.approval_instance_id = None
         self.model = None
-
         # A streaming request is rejected by the mock provider unless the
-        # scenario supplies chunks, so the default stays non-streaming and
-        # only a scenario that drives a streaming path opts in.
+        # scenario supplies chunks, so the transport follows the chunks: a
+        # scenario that supplies them really drives the streaming path.
+        self.streaming = bool(stream_chunks)
         self.server = create_server(
             MockServerConfig(port=0, reply="bdd reply", stream_chunks=stream_chunks)
         )
@@ -83,11 +83,20 @@ class EventSourceFileHarness:
         reset_event_collector()
 
     def send_llm_request(self) -> None:
-        """Run one real LLM request through the real OpenAI-compatible client."""
+        """Run one real LLM request through the real OpenAI-compatible client.
+
+        ``for_stream`` is a parameter of ``LLMModel.chat()``, not an
+        environment switch read on this path, so the transport is chosen here
+        from the chunks the scenario supplied. A scenario that supplies chunks
+        therefore really exercises the streaming payload shape.
+        """
         from topsailai.ai_base.llm_base import LLMModel
 
         self.model = LLMModel()
-        self.model.chat([{"role": "user", "content": self.prompt_text}])
+        self.model.chat(
+            [{"role": "user", "content": self.prompt_text}],
+            for_stream=self.streaming,
+        )
 
     def interrupt_llm_request(self, exception_type: str) -> None:
         """Run the real chat lifecycle until its interrupt checkpoint raises."""

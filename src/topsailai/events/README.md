@@ -163,7 +163,7 @@ All configuration is read from environment variables via `events/config.py::Even
 | `TOPSAILAI_EVENTS_FILE_FSYNC` | `1` | Call `os.fsync()` after each file write. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED` | `1` | Enable raw LLM response event recording. `1` = enabled, `0` = disabled. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_MAX_PAYLOAD_BYTES` | `100000` | Maximum size in bytes for the JSON-encoded event payload. Responses exceeding this limit are progressively truncated. |
-| `TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW` | `1` | Include the raw provider response object in the event payload. `1` = include, `0` = omit. |
+| `TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW` | `1` | Include the raw provider response object in the event payload. `1` = include, `0` = omit. A streaming response never includes it, because its raw object repeats the recorded content and tool calls; only a non-streaming response carries it. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_STREAM_CHUNK_SAMPLE` | `0` | Number of stream chunks to sample into the event payload. `0` disables sampling. Positive values keep the first N and last N chunks. |
 
 ---
@@ -211,7 +211,7 @@ def my_tool(x: int) -> int:
 Emits:
 
 - `tool_call.start` with `tool_name` and `args`.
-- `tool_call.end` with `tool_name`, `args`, `success`, `result`, `duration_ms`, and `error_type`.
+- `tool_call.end` with `tool_name`, `success`, `result`, `duration_ms`, and `error_type`. The arguments are recorded once, by `tool_call.start`, so read the `start` record that immediately precedes the `end` record to see them together.
 
 #### Tool Approval Events
 
@@ -242,6 +242,12 @@ as `llm.response.raw` events from within `ai_base/llm_base.py`. The event is
 emitted after the full response (or the complete stream trunk) has been received,
 so streaming responses produce exactly one event per LLM call rather than one
 per chunk.
+
+A streaming payload records `content` and `tool_calls` directly and omits
+`raw_response`, because the raw object of a stream is synthesized from exactly
+those fields plus a constant `role`. A non-streaming payload keeps
+`raw_response`, which carries provider metadata such as `id`, `usage` and
+`choices` that no sibling field reproduces.
 
 The recording hook is isolated in a `try/except` block and never re-raises, so
 any failure in serialization or event buffering cannot affect the original LLM

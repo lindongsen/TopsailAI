@@ -43,6 +43,7 @@ class ExtendedEventSourceHarness(EventSourceFileHarness):
         directory,
         *,
         response_events_enabled: bool = False,
+        include_raw: bool = False,
         tool_warning_rules: str = "",
         thought_pattern_enabled: bool = False,
         thought_pattern_rules: str = "",
@@ -59,7 +60,7 @@ class ExtendedEventSourceHarness(EventSourceFileHarness):
             "TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED": (
                 "1" if response_events_enabled else "0"
             ),
-            "TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW": "0",
+            "TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW": "1" if include_raw else "0",
             "TOPSAILAI_TOOL_CALL_WARNING_RULES": tool_warning_rules,
             "TOPSAILAI_THOUGHT_LINE_PATTERN_ENABLED": (
                 "1" if thought_pattern_enabled else "0"

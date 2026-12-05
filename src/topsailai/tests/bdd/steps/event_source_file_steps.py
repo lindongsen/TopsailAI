@@ -189,6 +189,53 @@ def events_file_raw_enabled(bdd_tmp_path, monkeypatch):
 
 
 @given(
+    "an events file owned by this scenario with raw response events enabled and streaming",
+    target_fixture="events_file_state",
+)
+def events_file_raw_enabled_streaming(bdd_tmp_path, monkeypatch):
+    """Use a harness that records a streaming raw LLM response event.
+
+    The raw provider object is requested explicitly so the scenario proves the
+    streaming payload shape, not the switch default. The mock provider needs
+    chunks to answer a streaming request, so the reply is supplied as one chunk.
+    """
+    harness = ExtendedEventSourceHarness(
+        monkeypatch,
+        bdd_tmp_path,
+        response_events_enabled=True,
+        include_raw=True,
+        stream_chunks=("bdd reply",),
+    )
+    try:
+        yield harness
+    finally:
+        harness.close()
+
+
+@given(
+    "an events file owned by this scenario with raw response events enabled and the raw object requested",
+    target_fixture="events_file_state",
+)
+def events_file_raw_enabled_non_streaming(bdd_tmp_path, monkeypatch):
+    """Use a harness that records a non-streaming raw LLM response event.
+
+    This is the control for the streaming scenario: the same switch is on, so
+    the only difference is the transport, which is what decides whether the raw
+    provider object is recorded.
+    """
+    harness = ExtendedEventSourceHarness(
+        monkeypatch,
+        bdd_tmp_path,
+        response_events_enabled=True,
+        include_raw=True,
+    )
+    try:
+        yield harness
+    finally:
+        harness.close()
+
+
+@given(
     "an events file owned by this scenario with a repeated tool-call warning rule",
     target_fixture="events_file_state",
 )
@@ -266,6 +313,59 @@ def raw_response_omits_raw(events_file_state):
     """Assert the raw provider object is excluded when the switch is off."""
     record = events_file_state.of_type("llm.response.raw")[0]["payload"]
     assert "raw_response" not in record, record
+
+
+@then("the streaming raw response record reports the reply content")
+def streaming_raw_response_content(events_file_state):
+    """Assert the streaming record still carries the reply text and tool calls.
+
+    The streaming payload must keep every field that is not the duplicated raw
+    object, so this pins the surviving content rather than only the omission.
+    """
+    record = events_file_state.of_type("llm.response.raw")[0]["payload"]
+    assert record["is_stream"] is True, record
+    assert record["content"] == "bdd reply", record
+    assert record["model"] == "bdd-event-model", record
+    assert "tool_calls" in record, record
+
+
+@then("the streaming raw response record omits the raw provider object")
+def streaming_raw_response_omits_raw(events_file_state):
+    """Assert a streaming record never duplicates its own sibling fields.
+
+    The raw provider object is requested by the scenario, so its absence here
+    is caused by the streaming transport and not by the switch being off.
+    """
+    record = events_file_state.of_type("llm.response.raw")[0]["payload"]
+    assert "raw_response" not in record, record
+
+
+@then("the non-streaming raw response record keeps the raw provider object")
+def non_streaming_raw_response_keeps_raw(events_file_state):
+    """Assert a non-streaming record still carries the provider object.
+
+    Non-streaming responses hold id, choices and usage that no sibling field
+    reproduces, so this is the control that proves the omission is scoped to
+    streaming only.
+    """
+    record = events_file_state.of_type("llm.response.raw")[0]["payload"]
+    assert record["is_stream"] is False, record
+    assert "raw_response" in record, record
+    assert record["raw_response"], record
+
+
+@then("the tool call start record reports the tool arguments")
+def tool_call_start_reports_args(events_file_state):
+    """Assert the start record is the single owner of the tool arguments."""
+    start = events_file_state.of_type("tool_call.start")[0]["payload"]
+    assert start["args"] == {"path": events_file_state.tool_argument}, start
+
+
+@then("the tool call end record omits the tool arguments")
+def tool_call_end_omits_args(events_file_state):
+    """Assert the end record does not repeat the arguments the start owns."""
+    end = events_file_state.of_type("tool_call.end")[0]["payload"]
+    assert "args" not in end, end
 
 
 @then("the tool-call warning record reports the tool name and count")

@@ -36,6 +36,8 @@ Feature: Recorded events reach the on-disk events file
     Then the events file holds exactly one "tool_call.start" record
     And the events file holds exactly one "tool_call.end" record
     And the tool call end record reports success
+    And the tool call start record reports the tool arguments
+    And the tool call end record omits the tool arguments
 
   Scenario: An approval decision writes paired records sharing one instance id
     Given an events file owned by this scenario
@@ -63,6 +65,19 @@ Feature: Recorded events reach the on-disk events file
     Then the events file holds exactly one "llm.response.raw" record
     And the raw response record reports the reply content
     And the raw response record omits the raw provider object
+
+  Scenario: A streaming raw response record omits the duplicated raw object
+    Given an events file owned by this scenario with raw response events enabled and streaming
+    When a real LLM request completes successfully
+    Then the events file holds exactly one "llm.response.raw" record
+    And the streaming raw response record reports the reply content
+    And the streaming raw response record omits the raw provider object
+
+  Scenario: A non-streaming raw response record keeps the raw provider object
+    Given an events file owned by this scenario with raw response events enabled and the raw object requested
+    When a real LLM request completes successfully
+    Then the events file holds exactly one "llm.response.raw" record
+    And the non-streaming raw response record keeps the raw provider object
 
   Scenario: A repeated tool call writes a warning record
     Given an events file owned by this scenario with a repeated tool-call warning rule
