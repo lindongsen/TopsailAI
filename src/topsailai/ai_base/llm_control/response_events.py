@@ -101,7 +101,11 @@ class LLMResponseEventMixin:
                 "tool_calls": self._serialize_llm_response_event_tool_calls(message),
             }
 
-            if include_raw:
+            # A streaming raw_response is byte-equivalent to the sibling
+            # content and tool_calls fields plus a constant role, so recording
+            # it only duplicates the same information. Non-streaming responses
+            # keep it because they carry id, choices and usage.
+            if include_raw and not is_stream:
                 payload["raw_response"] = self._serialize_llm_response_event_raw(
                     response
                 )

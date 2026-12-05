@@ -19,7 +19,7 @@ class ResponseEventHost(LLMResponseEventMixin):
 
 
 def test_response_event_mixin_builds_provider_neutral_payload():
-    """The mixin serializes content, tool calls, raw data, and samples."""
+    """A streaming payload omits raw_response because it duplicates siblings."""
     tool_call = SimpleNamespace(
         id="call-1",
         type="function",
@@ -52,11 +52,32 @@ def test_response_event_mixin_builds_provider_neutral_payload():
                 "type": "function",
                 "function": {"name": "lookup", "arguments": '{"id":1}'},
             }],
-            "raw_response": {"id": "response-1"},
             "sampled_chunks": [{"chunk": 1}],
         },
         source="ai_base.llm_base",
     )
+
+
+def test_response_event_mixin_keeps_raw_response_when_not_streaming():
+    """A non-streaming payload keeps raw_response because it carries usage."""
+    response = SimpleNamespace(
+        message=SimpleNamespace(content="answer", tool_calls=None),
+        to_dict=lambda: {"id": "response-2", "usage": {"total_tokens": 7}},
+    )
+
+    with patch(
+        "topsailai.ai_base.llm_control.response_events.env_tool"
+    ) as env_tool, patch("topsailai.events.record_event") as record_event:
+        env_tool.EnvReaderInstance.check_bool.side_effect = [True, True]
+        env_tool.EnvReaderInstance.get.return_value = 100000
+        ResponseEventHost()._record_llm_response_event(response, is_stream=False)
+
+    payload = record_event.call_args.kwargs["payload"]
+    assert payload["is_stream"] is False
+    assert payload["raw_response"] == {
+        "id": "response-2",
+        "usage": {"total_tokens": 7},
+    }
 
 
 def test_response_event_mixin_is_safe_and_honors_disabled_mode():

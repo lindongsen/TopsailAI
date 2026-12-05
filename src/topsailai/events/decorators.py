@@ -60,11 +60,12 @@ def record_tool_call_events(
             try:
                 result = func(*args, **kwargs)
                 duration_ms = (time.perf_counter() - start_time) * 1000
+                # tool_call.start already carries the tool args, so the end
+                # record omits them instead of writing the same payload twice.
                 coll.record(
                     "tool_call.end",
                     {
                         "tool_name": effective_tool_name,
-                        "args": tool_args,
                         "success": True,
                         "result": _safe_result(result),
                         "duration_ms": duration_ms,
@@ -79,7 +80,6 @@ def record_tool_call_events(
                     "tool_call.end",
                     {
                         "tool_name": effective_tool_name,
-                        "args": tool_args,
                         "success": False,
                         "error": str(exc),
                         "error_type": type(exc).__name__,

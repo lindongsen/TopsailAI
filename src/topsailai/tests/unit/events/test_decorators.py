@@ -78,6 +78,7 @@ def test_record_tool_call_events_payload_has_duration_ms():
 
 
 def test_record_tool_call_events_payload_args_is_original_dict():
+    """tool_call.start carries the args and tool_call.end omits them."""
     collector = FakeCollector()
     original_args = {"a": 1, "b": 2}
 
@@ -86,9 +87,11 @@ def test_record_tool_call_events_payload_args_is_original_dict():
         return args
 
     with_args_tool(None, original_args, tool_name="with_args")
+    start_payload = collector.events[0]["payload"]
     end_payload = collector.events[1]["payload"]
-    assert end_payload["args"] is original_args
-    assert end_payload["args"] == {"a": 1, "b": 2}
+    assert start_payload["args"] is original_args
+    assert start_payload["args"] == {"a": 1, "b": 2}
+    assert "args" not in end_payload
 
 
 def test_record_tool_call_events_payload_truncates_large_result():
