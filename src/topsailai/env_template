@@ -815,6 +815,27 @@ TOPSAILAI_SANDBOX_SETTINGS=""
 TOPSAILAI_CMD_ENV_KEYS=""
 
 # =============================================================================
+# Process Confinement
+# =============================================================================
+# Master switch for local process confinement.
+# Off unless set to 1, true, yes, or on (case-insensitive).
+# Any other value, including a typo, leaves the process unconfined.
+TOPSAILAI_SANDBOX_ENABLED=""
+
+# Configuration file used to confine the agent process.
+# Ignored when TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT is set.
+# A path that does not exist aborts startup instead of running unconfined.
+TOPSAILAI_SANDBOX_PNUT_TOML_FILE=""
+
+# Literal configuration text used to confine the agent process.
+# Takes precedence over the file variable and the project configuration file.
+TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT=""
+
+# Runtime only. Set to 1 inside the sandbox to prevent re-entry.
+# Do not set manually.
+TOPSAILAI_SANDBOX_ACTIVE=""
+
+# =============================================================================
 # CLI Configuration
 # =============================================================================
 

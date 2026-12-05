@@ -352,6 +352,19 @@ These variables configure the optional tool-call approval gate. When enabled, ea
 | `TOPSAILAI_SANDBOX_SETTINGS` | `""` | Sandbox environment settings. Multiple configurations separated by `;`. Each sandbox is key-value pairs separated by `,`, e.g. `tag=ai,protocol=ssh,node=hostname;tag=ai,protocol=docker,node=host,name=container`. Supported protocols: `ssh`, `docker`. |
 | `TOPSAILAI_CMD_ENV_KEYS` | `""` | Environment keys to pass to sandbox commands, separated by `;`. |
 
+## Process Confinement
+
+Local confinement wraps the agent process so the kernel refuses writes outside the project. Independent of the remote sandbox above.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TOPSAILAI_SANDBOX_ENABLED` | `""` | Master switch. Confinement is off unless this is `1`, `true`, `yes`, or `on`, case-insensitive; any other value including a typo leaves the process unconfined. When off, no configuration file is read or written. |
+| `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` | `""` | Configuration file used to confine the process. Ignored when the content variable is set. A path that does not exist aborts startup instead of running unconfined. |
+| `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` | `""` | Literal configuration text used to confine the process. Takes precedence over the file variable and over the project configuration file. |
+| `TOPSAILAI_SANDBOX_ACTIVE` | `""` | Runtime only. Set to `1` inside the sandbox to prevent re-entry. Do not set manually. |
+
+Confinement is off by default. When enabled, resolution order is content, then file, then the project configuration file, then no confinement. The confinement binary is taken from the agent workspace `bin` folder when present, otherwise from the command search path.
+
 ## CLI Configuration
 
 | Variable | Default | Description |

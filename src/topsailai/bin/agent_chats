@@ -8,7 +8,6 @@
 #    @SYSTEM_PROMPT: file or content;
 
 export TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS=1
-export TOPSAILAI_PWD=${PWD}
 
 BASE_NAME=$(basename "$0")
 ARG1=$1
@@ -31,7 +30,18 @@ Example:
 }
 
 CWD=$(dirname "$(readlink -f $0)")
+. "${CWD}/_sandbox_exec.sh"
+
+# Capture the caller's directory before entering the sandbox. The kernel
+# check keeps a re-exec inside the sandbox from overwriting it with the
+# project directory, even when a custom configuration omits the latch.
+_sandbox_inside || export TOPSAILAI_PWD=${PWD}
+
 cd "${CWD}/../"
+
+# Enter the sandbox before any interpreter is chosen, so the confined
+# environment is in place when run_cli picks its runner.
+sandbox_reexec "${CWD}/$(basename "$0")" "$@"
 
 function error_quit() {
     echo "ERROR: $*"
