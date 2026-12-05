@@ -11,6 +11,9 @@ import re
 import sys
 
 from cli_topsailai.paths import get_topsailai_home
+from cli_topsailai.runtime_events import (
+    DEFAULT_HEARTBEAT_INTERVAL, RuntimeEventsRequest, parse_event_types, run_events,
+)
 from cli_topsailai.runtime_info import RuntimeInfoRequest, run_info
 from cli_topsailai.runtime_operations import (
     MESSAGE_LIMIT, RuntimeRequest, RuntimeResult, execute_log_follow,
@@ -76,7 +79,7 @@ def build_parser(control_actions=None):
     handler_list = ", ".join(handlers)
     parser = RuntimeParser(
         prog="topsailai runtime", allow_abbrev=False,
-        description="Execute one exact send, btw, control, logs, info or stop operation",
+        description="Execute one exact send, btw, control, logs, events, info or stop operation",
         epilog=(
             "Examples:\n"
             "  topsailai runtime send -s SESSION -p PID -m 'hello'\n"
@@ -84,6 +87,8 @@ def build_parser(control_actions=None):
             "  topsailai runtime control get_session_messages -s SESSION -a '{}' --json\n"
             "  topsailai runtime logs -s SESSION -p PID -n 100 --json\n"
             "  topsailai runtime logs -s SESSION -p PID -n 100 -f\n"
+            "  topsailai runtime events -s SESSION -p PID --max-events 20\n"
+            "  topsailai runtime events -s SESSION -p PID -f --event-types 'tool_call.*'\n"
             "  topsailai runtime info -s SESSION -p PID\n"
             "  topsailai runtime stop -s SESSION -p PID\n"
             "  topsailai runtime stop -s SESSION --all --json\n"
@@ -121,10 +126,21 @@ def build_parser(control_actions=None):
                               "exclusive with --pid"))
     parser.add_argument("--stdin", action="store_true", help="read bounded non-TTY UTF-8 input")
     parser.add_argument("-f", "--follow", action="store_true",
-                        help="keep printing appended log records until interrupted")
+                        help=("logs: keep printing appended records until "
+                              "interrupted. events: reconnect after a link drop "
+                              "and keep streaming until the target process exits"))
+    parser.add_argument("--event-types", dest="event_types", type=str,
+                        help=("events: comma-separated filter patterns such as "
+                              "'tool_call.*,llm.*'; omitted means every type"))
+    parser.add_argument("--max-events", dest="max_events", type=int,
+                        help=("events: exit after this many events. Mutually "
+                              "exclusive with --follow"))
+    parser.add_argument("--heartbeat-interval", dest="heartbeat_interval", type=float,
+                        help=(f"events: seconds between heartbeats "
+                              f"(default {DEFAULT_HEARTBEAT_INTERVAL})"))
     parser.add_argument(
         "positionals", nargs="*", metavar="ACTION",
-        help="send, btw, control ACTION_NAME, logs, info, or stop",
+        help="send, btw, control ACTION_NAME, logs, events, info, or stop",
     )
     return parser
 
@@ -132,7 +148,8 @@ def build_parser(control_actions=None):
 def _json_requested(argv):
     """Recognize option tokens without mistaking consumed values for flags."""
     value_flags = {"-s", "--session-id", "--session_id", "-p", "--pid",
-                   "--timeout", "-n", "--lines", "-i", "--instruction", "-m", "--message", "-a", "--args"}
+                   "--timeout", "-n", "--lines", "-i", "--instruction", "-m", "--message", "-a", "--args",
+                   "--event-types", "--max-events", "--heartbeat-interval"}
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -177,6 +194,47 @@ def normalize(args):
     instruction = getattr(args, "instruction", None)
     message = getattr(args, "message", None)
     payload_text = getattr(args, "payload_text", None)
+    if args.positionals and args.positionals[0] == "events":
+        # ``events`` streams one process's event channel, so it accepts the two
+        # selectors, the stdout kind, the filter, the event limit, the follow
+        # switch and the transport budget. Every delivery and log option is
+        # rejected instead of being silently ignored, because a caller who
+        # passed a message or a line count expected a different operation.
+        # ``--json`` is rejected as well: events are already one JSON object per
+        # line, so a single-result envelope would be a second, contradictory
+        # format. Both selectors are required, including in follow mode, because
+        # one session may run several agents and each owns its own event socket;
+        # a PID that is pinned also makes "the agent exited" a decidable event.
+        if (len(args.positionals) != 1 or instruction is not None
+                or message is not None or payload_text is not None
+                or args.stdin or hasattr(args, "lines")
+                or args.graceful or args.all_pids or args.json):
+            raise RuntimeUsageError("Invalid events arguments")
+        if session_id is None or pid is None:
+            raise RuntimeUsageError("events requires both a session and a PID")
+        max_events = getattr(args, "max_events", None)
+        if max_events is not None and (type(max_events) is not int or max_events <= 0):
+            raise RuntimeUsageError("Event limit must be a positive integer")
+        if args.follow and max_events is not None:
+            # One option says "never exit", the other says "exit after N"; a
+            # caller who passed both expected neither behavior.
+            raise RuntimeUsageError("Follow and an event limit are mutually exclusive")
+        heartbeat = getattr(args, "heartbeat_interval", None)
+        if heartbeat is not None and (not math.isfinite(heartbeat) or heartbeat <= 0):
+            raise RuntimeUsageError("Heartbeat interval must be positive and finite")
+        try:
+            event_types = parse_event_types(getattr(args, "event_types", None))
+        except ValueError as exc:
+            # A filter that names no pattern is a usage error, not a silent
+            # request for every type.
+            raise RuntimeUsageError(str(exc)) from exc
+        return RuntimeEventsRequest(
+            session_id=session_id, pid=pid, is_task=args.is_task,
+            event_types=event_types,
+            max_events=max_events, follow=args.follow,
+            heartbeat_interval=(heartbeat if heartbeat is not None
+                                else DEFAULT_HEARTBEAT_INTERVAL),
+            timeout=timeout)
     if args.positionals and args.positionals[0] == "info":
         # ``info`` publishes one workspace item, so it accepts only the two
         # selectors and the transport budget. Every delivery and log option is
@@ -353,6 +411,16 @@ def run_runtime_cli(argv, *, stdin=None, executor=None, home_resolver=None,
                 all_pids=request.all_pids,
             )
         follow_mode = request.follow
+        if isinstance(request, RuntimeEventsRequest):
+            # ``events`` streams one JSON line per event, so it has no single
+            # result envelope and returns before one is built. With ``follow``
+            # it reconnects until the target process is gone, which makes an
+            # interrupt its normal exit, exactly like ``logs -f``.
+            home = (home_resolver or get_topsailai_home)()
+            return run_events(
+                request, Path(home) / "workspace" / "task",
+                emit=print,
+                warn=lambda message: print(message, file=sys.stderr))
         if args.stdin:
             request.message = _read_stdin(sys.stdin if stdin is None else stdin)
         home = (home_resolver or get_topsailai_home)()
