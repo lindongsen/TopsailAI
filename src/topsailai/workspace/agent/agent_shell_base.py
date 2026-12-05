@@ -65,8 +65,11 @@ from topsailai.workspace.input_tool import (
     get_message,
     input_message,
     input_yes,
+    reset_idle_wakeup,
+    set_idle_wakeup,
     SPLIT_LINE,
 )
+from topsailai.utils.input_tool import InputWakeup
 from topsailai.workspace import lock_tool
 from topsailai.workspace.agent.agent_chat_base import AgentChatBase
 from topsailai.workspace.plugin_instruction.base.cache import bind_instruction_agent
@@ -208,13 +211,11 @@ def _has_remaining_turn_budget(times, curr_count):
     return times == 0 or curr_count < times
 
 
-def _should_auto_continue_on_injected_message(*, interactive_enabled, times, curr_count):
-    """Return whether a pending injected message should start the next turn.
+def _probe_pending_injected_message(*, interactive_enabled, times, curr_count):
+    """Return the registered message source when a payload is waiting.
 
-    A turn that ends normally blocks on the input channel, so an injected
-    message (``/ctx.btw``) written while the agent was busy would sit unread
-    until a human typed something. This check lets the loop continue on its own
-    when a payload is already waiting.
+    This is the single gate used by both the turn-boundary check and the idle
+    wakeup callback, so the two cannot disagree about whether work is waiting.
 
     Every gate must pass, because each one protects a different contract:
 
@@ -234,19 +235,19 @@ def _should_auto_continue_on_injected_message(*, interactive_enabled, times, cur
         curr_count (int): The 1-based index of the turn that just finished.
 
     Returns:
-        bool: ``True`` when the loop should start another turn without reading
-        input.
+        object | None: The message source when a turn should start without
+        input, otherwise ``None``.
     """
     if not interactive_enabled:
-        return False
+        return None
     if not thread_tool.is_main_thread():
-        return False
+        return None
     if not env_tool.EnvReaderInstance.check_bool(
         "TOPSAILAI_AUTO_CONTINUE_ON_INJECT_MESSAGE", default=False
     ):
-        return False
+        return None
     if not _has_remaining_turn_budget(times, curr_count):
-        return False
+        return None
 
     try:
         from topsailai.ai_base.agent2llm_message_source import (
@@ -255,13 +256,107 @@ def _should_auto_continue_on_injected_message(*, interactive_enabled, times, cur
 
         source = get_agent2llm_message_source()
         if source is None:
-            return False
-        return bool(source.has_pending_messages())
+            return None
+        if not source.has_pending_messages():
+            return None
+        return source
     except Exception as e:
         # A probe failure must never break the conversation loop; the session
         # simply waits for a human as it did before this feature existed.
         logger.warning("failed to probe pending injected messages: %s", e)
-        return False
+        return None
+
+
+def _should_auto_continue_on_injected_message(*, interactive_enabled, times, curr_count):
+    """Return whether a pending injected message should start the next turn.
+
+    A turn that ends normally blocks on the input channel, so an injected
+    message (``/ctx.btw``) written while the agent was busy would sit unread
+    until a human typed something. This check lets the loop continue on its own
+    when a payload is already waiting.
+
+    Args:
+        interactive_enabled (bool): Whether this run may wait for a human.
+        times (int): The configured turn budget.
+        curr_count (int): The 1-based index of the turn that just finished.
+
+    Returns:
+        bool: ``True`` when the loop should start another turn without reading
+        input.
+    """
+    return (
+        _probe_pending_injected_message(
+            interactive_enabled=interactive_enabled,
+            times=times,
+            curr_count=curr_count,
+        )
+        is not None
+    )
+
+
+def _build_idle_wakeup_callback(*, interactive_enabled, times, curr_count):
+    """Build the callback that wakes an idle input wait for a waiting payload.
+
+    The callback is installed only on the turn boundary's input wait, so a
+    session that never reaches that wait keeps its original blocking behaviour.
+
+    One payload must produce at most one wakeup. Without that bound the loop
+    spins: wake, return to the boundary, fail the gate, block, wake again. The
+    digest recorded here is what makes the second wakeup for the same payload
+    return ``False``, so the loop blocks instead of spinning. A new payload has
+    a new digest and wakes again.
+
+    A source that cannot report a digest never wakes. That is the safe default:
+    the wait blocks exactly as it did before this feature existed, so an
+    incomplete source degrades to the previous behaviour instead of spinning.
+
+    Args:
+        interactive_enabled (bool): Whether this run may wait for a human.
+        times (int): The configured turn budget.
+        curr_count (int): The 1-based index of the turn that just finished.
+
+    Returns:
+        callable | None: A zero-argument callback returning ``True`` when the
+        wait must hand control back, or ``None`` when the feature is off so the
+        input wait keeps its single blocking ``select()``.
+    """
+    if not interactive_enabled:
+        return None
+    if not thread_tool.is_main_thread():
+        return None
+    if not env_tool.EnvReaderInstance.check_bool(
+        "TOPSAILAI_AUTO_CONTINUE_ON_INJECT_MESSAGE", default=False
+    ):
+        return None
+    if not _has_remaining_turn_budget(times, curr_count):
+        return None
+
+    woken_digest = None
+
+    def _on_idle():
+        nonlocal woken_digest
+        source = _probe_pending_injected_message(
+            interactive_enabled=interactive_enabled,
+            times=times,
+            curr_count=curr_count,
+        )
+        if source is None:
+            return False
+        try:
+            digest = source.pending_digest()
+        except Exception as e:
+            logger.warning("failed to read pending injected digest: %s", e)
+            return False
+        if digest is None:
+            return False
+        if digest == woken_digest:
+            # This payload already woke the wait once and the boundary did not
+            # consume it, so waking again would only spin.
+            return False
+        woken_digest = digest
+        return True
+
+    return _on_idle
 
 
 def _report_auto_continue(*, curr_count, times):
@@ -1281,6 +1376,18 @@ class AgentChat(AgentChatBase):
                     continue
 
                 func_print_pre_input_message()
+                # The wakeup callback is installed only here, on the turn
+                # boundary's own input wait. A session that never reaches this
+                # wait keeps its original single blocking select(). It travels
+                # in a context variable so ``input_message`` keeps its locked
+                # signature and every existing caller and test double keeps
+                # working unchanged.
+                on_idle = _build_idle_wakeup_callback(
+                    interactive_enabled=interactive_enabled,
+                    times=times,
+                    curr_count=curr_count,
+                )
+                wakeup_token = set_idle_wakeup(on_idle)
                 try:
                     while True:
                         message = input_message(hook=self.hook_instruction)
@@ -1288,12 +1395,29 @@ class AgentChat(AgentChatBase):
                         if message:
                             message = self.format_message(message)
                             break
+                except InputWakeup:
+                    # A payload is waiting, so start the next turn instead of
+                    # blocking until a human types. This is the same shape as
+                    # the check above: an empty message is a supported value and
+                    # lets the injected payload become the last user message of
+                    # the new turn. The callback applies every gate before it
+                    # wakes, and its digest guard stops a payload that the
+                    # boundary does not consume from waking the wait again, so
+                    # this path cannot spin.
+                    message = ""
+                    _report_auto_continue(curr_count=curr_count, times=times)
+                    continue
                 except EOFError:
                     # The input channel is closed, so no next message can
                     # arrive. End the session instead of reprinting the prompt
                     # without bound.
                     exit_reason = "input channel closed"
                     break
+                finally:
+                    # The callback must not outlive the wait that owns it, or a
+                    # later wait in the same context would wake for a payload
+                    # this boundary already handled.
+                    reset_idle_wakeup(wakeup_token)
 
         # hook answer
         self.hook_for_answer(answer)
