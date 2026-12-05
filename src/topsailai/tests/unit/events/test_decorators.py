@@ -78,7 +78,11 @@ def test_record_tool_call_events_payload_has_duration_ms():
 
 
 def test_record_tool_call_events_payload_args_is_original_dict():
-    """tool_call.start carries the args and tool_call.end omits them."""
+    """tool_call.start carries the args and tool_call.end omits them.
+
+    Both records carry the same call_id, which is how a reader finds the
+    arguments that belong to a given end record.
+    """
     collector = FakeCollector()
     original_args = {"a": 1, "b": 2}
 
@@ -92,6 +96,8 @@ def test_record_tool_call_events_payload_args_is_original_dict():
     assert start_payload["args"] is original_args
     assert start_payload["args"] == {"a": 1, "b": 2}
     assert "args" not in end_payload
+    assert start_payload["call_id"] == end_payload["call_id"]
+    assert start_payload["call_id"]
 
 
 def test_record_tool_call_events_payload_truncates_large_result():

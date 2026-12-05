@@ -86,6 +86,15 @@ def exactly_two_records(events_file_state, event_type):
     ]
 
 
+@then(parsers.parse('the events file holds exactly four "{event_type}" records'))
+def exactly_four_records(events_file_state, event_type):
+    """Assert the file holds exactly four records of the requested type."""
+    records = events_file_state.of_type(event_type)
+    assert len(records) == 4, [
+        (record["event_type"], record["payload"]) for record in events_file_state.events()
+    ]
+
+
 @then("both LLM request records share one operation id")
 def llm_operation_ids_match(events_file_state):
     """Assert the start and end records belong to the same logical request."""
@@ -366,6 +375,102 @@ def tool_call_end_omits_args(events_file_state):
     """Assert the end record does not repeat the arguments the start owns."""
     end = events_file_state.of_type("tool_call.end")[0]["payload"]
     assert "args" not in end, end
+
+
+@then("both tool call records share one call id")
+def tool_call_records_share_call_id(events_file_state):
+    """Assert the start and end records of one call carry the same call id."""
+    start = events_file_state.of_type("tool_call.start")[0]["payload"]
+    end = events_file_state.of_type("tool_call.end")[0]["payload"]
+    assert start["call_id"] == end["call_id"], (start, end)
+    assert start["call_id"], start
+
+
+@when("a real tool call executes another real tool call")
+def real_nested_tool_call(events_file_state):
+    """Drive a real tool call whose body invokes a second real tool call."""
+    events_file_state.execute_nested_tool()
+
+
+@then("every tool call end record pairs with its own start record")
+def every_end_pairs_with_its_start(events_file_state):
+    """Assert each end record finds the start record that owns its arguments.
+
+    The records interleave for nested calls, so this pairing can only succeed
+    through the call id and never through record position.
+    """
+    starts = {
+        record["payload"]["call_id"]: record["payload"]
+        for record in events_file_state.of_type("tool_call.start")
+    }
+    ends = events_file_state.of_type("tool_call.end")
+    assert ends, "no tool call end record was written"
+    for record in ends:
+        payload = record["payload"]
+        assert payload["call_id"] in starts, payload
+        assert starts[payload["call_id"]]["tool_name"] == payload["tool_name"], payload
+
+
+@then("the nested tool call records interleave so position cannot pair them")
+def nested_records_interleave(events_file_state):
+    """Assert the outer end record is not preceded by its own start record."""
+    records = [
+        record
+        for record in events_file_state.events()
+        if record["event_type"].startswith("tool_call.")
+    ]
+    order = [(record["event_type"], record["payload"]["tool_name"]) for record in records]
+    assert order == [
+        ("tool_call.start", "bdd_outer_tool"),
+        ("tool_call.start", "bdd_inner_tool"),
+        ("tool_call.end", "bdd_inner_tool"),
+        ("tool_call.end", "bdd_outer_tool"),
+    ], order
+    outer_end = records[3]
+    preceding = records[2]
+    assert preceding["event_type"] == "tool_call.end", preceding
+    assert preceding["payload"]["call_id"] != outer_end["payload"]["call_id"]
+
+
+@then("the nested tool call start records carry their own arguments")
+def nested_start_records_carry_own_args(events_file_state):
+    """Assert each nested start record owns the arguments of its own call."""
+    starts = {
+        record["payload"]["tool_name"]: record["payload"]
+        for record in events_file_state.of_type("tool_call.start")
+    }
+    assert starts["bdd_outer_tool"]["args"] == {"label": "L1"}, starts
+    assert starts["bdd_inner_tool"]["args"] == {"depth": "L1"}, starts
+
+
+@when("several real tool calls execute at the same time")
+def real_concurrent_tool_calls(events_file_state):
+    """Drive several real tool calls from separate threads at once."""
+    events_file_state.execute_concurrent_tools(4)
+
+
+@then("no tool call record pairs with a record from another call")
+def no_cross_paired_tool_calls(events_file_state):
+    """Assert concurrent calls keep their own arguments and results.
+
+    Every thread shares one collector, so a positional or name-based pairing
+    would confuse two calls that happen to run at the same moment.
+    """
+    starts = {
+        record["payload"]["call_id"]: record["payload"]
+        for record in events_file_state.of_type("tool_call.start")
+    }
+    ends = events_file_state.of_type("tool_call.end")
+    assert len(starts) == events_file_state.concurrent_tool_count, starts
+    assert len(ends) == events_file_state.concurrent_tool_count, ends
+    for record in ends:
+        payload = record["payload"]
+        start = starts[payload["call_id"]]
+        assert start["tool_name"] == payload["tool_name"], (start, payload)
+        index = payload["tool_name"].rsplit("_", 1)[1]
+        assert start["args"] == {
+            "path": f"{events_file_state.tool_argument}-{index}"
+        }, start
 
 
 @then("the tool-call warning record reports the tool name and count")

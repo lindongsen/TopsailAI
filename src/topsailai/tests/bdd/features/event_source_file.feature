@@ -38,6 +38,23 @@ Feature: Recorded events reach the on-disk events file
     And the tool call end record reports success
     And the tool call start record reports the tool arguments
     And the tool call end record omits the tool arguments
+    And both tool call records share one call id
+
+  Scenario: A nested tool call pairs its records by call id
+    Given an events file owned by this scenario
+    When a real tool call executes another real tool call
+    Then the events file holds exactly two "tool_call.start" records
+    And the events file holds exactly two "tool_call.end" records
+    And the nested tool call records interleave so position cannot pair them
+    And every tool call end record pairs with its own start record
+    And the nested tool call start records carry their own arguments
+
+  Scenario: Concurrent tool calls never pair across calls
+    Given an events file owned by this scenario
+    When several real tool calls execute at the same time
+    Then the events file holds exactly four "tool_call.start" records
+    And the events file holds exactly four "tool_call.end" records
+    And no tool call record pairs with a record from another call
 
   Scenario: An approval decision writes paired records sharing one instance id
     Given an events file owned by this scenario

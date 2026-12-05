@@ -49,6 +49,7 @@ class EventSourceFileHarness:
         self.tool_result = None
         self.approval_result = None
         self.approval_instance_id = None
+        self.concurrent_tool_count = 0
         self.model = None
         # A streaming request is rejected by the mock provider unless the
         # scenario supplies chunks, so the transport follows the chunks: a
@@ -141,6 +142,72 @@ class EventSourceFileHarness:
         self.tool_result = exec_tool_func(
             _bdd_tool, {"path": self.tool_argument}, tool_name="bdd_tool"
         )
+
+    def execute_nested_tool(self) -> None:
+        """Run one real tool call that invokes another real tool call.
+
+        The inner call is made from inside the outer tool body, so the records
+        interleave as ``start outer, start inner, end inner, end outer``. This
+        is the shape that makes positional pairing impossible.
+        """
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        def _inner_tool(depth: str = "") -> str:
+            """Return a marker that names the nesting depth it received."""
+            return f"inner {depth}"
+
+        def _outer_tool(label: str = "") -> str:
+            """Invoke the inner tool through the same decorated entry point."""
+            return exec_tool_func(
+                _inner_tool, {"depth": label}, tool_name="bdd_inner_tool"
+            )
+
+        self.tool_result = exec_tool_func(
+            _outer_tool, {"label": "L1"}, tool_name="bdd_outer_tool"
+        )
+
+    def execute_concurrent_tools(self, count: int = 4) -> None:
+        """Run several real tool calls at once through one shared collector.
+
+        Every thread uses the same process-wide collector, which is what the
+        real agent does when it fans out work, so this proves the records of
+        different calls cannot be confused with each other.
+        """
+        import threading
+
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        errors: list[BaseException] = []
+
+        def _worker(index: int) -> None:
+            """Run one tool call whose name and argument encode its index."""
+
+            def _worker_tool(path: str = "") -> str:
+                """Return a marker that names the worker it belongs to."""
+                return f"worker {index}"
+
+            try:
+                exec_tool_func(
+                    _worker_tool,
+                    {"path": f"{self.tool_argument}-{index}"},
+                    tool_name=f"bdd_worker_{index}",
+                )
+            except BaseException as error:  # noqa: BLE001 - reported below
+                errors.append(error)
+
+        threads = [
+            threading.Thread(target=_worker, args=(index,), daemon=True)
+            for index in range(count)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        if any(thread.is_alive() for thread in threads):
+            raise AssertionError("concurrent tool-call threads did not finish")
+        if errors:
+            raise AssertionError(f"concurrent tool call failed: {errors[0]!r}")
+        self.concurrent_tool_count = count
 
     def approve_tool(self) -> None:
         """Run the real approval ASK branch and approve it from another thread."""

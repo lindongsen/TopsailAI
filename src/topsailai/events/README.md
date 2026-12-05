@@ -210,8 +210,8 @@ def my_tool(x: int) -> int:
 
 Emits:
 
-- `tool_call.start` with `tool_name` and `args`.
-- `tool_call.end` with `tool_name`, `success`, `result`, `duration_ms`, and `error_type`. The arguments are recorded once, by `tool_call.start`, so read the `start` record that immediately precedes the `end` record to see them together.
+- `tool_call.start` with `call_id`, `tool_name` and `args`.
+- `tool_call.end` with `call_id`, `tool_name`, `success`, `result`, `duration_ms`, and `error_type`. The arguments are recorded once, by `tool_call.start`, so pair the two records by `call_id` to see them together. Pairing by position is unreliable: tool calls nest, unrelated events interleave, concurrent agents share one collector, and the bounded buffer can drop either record independently, so an `end` whose `start` was dropped is visible as a `call_id` with no matching `start` instead of being silently mis-paired.
 
 #### Tool Approval Events
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import time
+import uuid
 from typing import Any, Callable, Optional
 
 from topsailai.events.collector import get_event_collector
@@ -51,9 +52,20 @@ def record_tool_call_events(
             if tool_args is None:
                 tool_args = {}
 
+            # Both records carry this identifier so a reader pairs them by
+            # identity instead of by position. Position is not a reliable key:
+            # tool calls nest, unrelated events interleave, concurrent agents
+            # share one collector, and the bounded buffer can drop either
+            # record independently.
+            call_id = uuid.uuid4().hex
+
             coll.record(
                 "tool_call.start",
-                {"tool_name": effective_tool_name, "args": tool_args},
+                {
+                    "call_id": call_id,
+                    "tool_name": effective_tool_name,
+                    "args": tool_args,
+                },
                 flush=flush,
             )
             start_time = time.perf_counter()
@@ -65,6 +77,7 @@ def record_tool_call_events(
                 coll.record(
                     "tool_call.end",
                     {
+                        "call_id": call_id,
                         "tool_name": effective_tool_name,
                         "success": True,
                         "result": _safe_result(result),
@@ -79,6 +92,7 @@ def record_tool_call_events(
                 coll.record(
                     "tool_call.end",
                     {
+                        "call_id": call_id,
                         "tool_name": effective_tool_name,
                         "success": False,
                         "error": str(exc),
