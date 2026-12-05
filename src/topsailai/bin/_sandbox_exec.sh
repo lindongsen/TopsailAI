@@ -179,8 +179,20 @@ _sandbox_layout() {
       fi
     done
     if [ -n "${elf}" ]; then
-      local lib
-      lib="$(ldd "${elf}" 2>/dev/null | awk '/libpython/ { print $3 }')"
+      local lib="" _line _arrow _addr
+      while IFS= read -r _line; do
+        case "${_line}" in
+          *libpython*)
+            # ldd prints "\tlibpython3.13.so.1.0 => /path/to/lib (0x0000)".
+            # The path is the third whitespace-separated field, so it is read
+            # into its own variable instead of taking the last token, which is
+            # the load address.
+            read -r _ _arrow lib _addr <<< "${_line}"
+            [ -n "${lib}" ] && [ "${lib}" != "not" ] && break
+            lib=""
+            ;;
+        esac
+      done <<< "$(ldd "${elf}" 2>/dev/null)"
       if [ -n "${lib}" ]; then
         lib="$(readlink -f "${lib}" 2>/dev/null)"
         if [ -n "${lib}" ]; then
@@ -366,8 +378,8 @@ _sandbox_scratch() {
   local body="$1"
   local dir
   dir="$(_sandbox_scratch_dir)" || return 1
-  local sum
-  sum="$(printf '%s' "${body}" | cksum | awk '{ print $1 }')"
+  local sum _rest
+  read -r sum _rest <<< "$(printf '%s' "${body}" | cksum)"
   local out="${dir}/pnut.${sum}.toml"
   # The body is written byte for byte. Appending a newline would make the file
   # differ from the content the operator supplied, and the checksum that names
@@ -390,8 +402,8 @@ _sandbox_scratch_from_file() {
   local source="$1"
   local dir
   dir="$(_sandbox_scratch_dir)" || return 1
-  local sum
-  sum="$(cksum < "${source}" | awk '{ print $1 }')" || return 1
+  local sum _rest
+  read -r sum _rest <<< "$(cksum < "${source}")" || return 1
   local out="${dir}/pnut.${sum}.toml"
   if [ "${source}" != "${out}" ]; then
     mv -f "${source}" "${out}" || {
