@@ -57,12 +57,14 @@ STOP_REJECTED = "rejected"
 STOP_UNREACHABLE = "unreachable"
 STOP_TIMEOUT = "timeout"
 
-#: Event types the ``--no-tool-calls`` shorthand excludes. It names the two
+#: Event types the ``--no-tool-calls`` shorthand excludes. It names the
 #: payload kinds explicitly instead of using ``tool_call.*``, because that
 #: prefix would also drop ``tool_call.warning``, which is a diagnostic about
 #: repeated calls rather than tool output. A caller who asked to hide tool
-#: payloads did not ask to hide warnings about them.
-NO_TOOL_CALL_EXCLUSIONS = ("tool_call.start", "tool_call.end")
+#: payloads did not ask to hide warnings about them. ``tool_call.denied``
+#: belongs here because it carries the refused call's arguments, so it is a
+#: payload rather than a diagnostic.
+NO_TOOL_CALL_EXCLUSIONS = ("tool_call.start", "tool_call.end", "tool_call.denied")
 
 
 @dataclass

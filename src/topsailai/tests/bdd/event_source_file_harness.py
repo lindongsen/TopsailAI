@@ -49,6 +49,7 @@ class EventSourceFileHarness:
         self.tool_result = None
         self.approval_result = None
         self.approval_instance_id = None
+        self.denial_error = None
         self.concurrent_tool_count = 0
         self.model = None
         # A streaming request is rejected by the mock provider unless the
@@ -291,6 +292,100 @@ class EventSourceFileHarness:
         )
         thread.join(timeout=5.0)
         self.approval_instance_id = transport.instances[0].id
+
+    def deny_tool(self) -> None:
+        """Run the real approval ASK branch and deny it from another thread.
+
+        A denied call never reaches ``record_tool_call_events``, so this drives
+        the path where the arguments would otherwise exist nowhere durable.
+        """
+        from topsailai.ai_base.tool_approval import decorator as approval_decorator
+        from topsailai.ai_base.tool_approval.exceptions import ToolApprovalDeniedError
+        from topsailai.ai_base.tool_approval.instance import ApprovalDecision
+        from topsailai.ai_base.tool_approval.transport import ApprovalTransport
+
+        class _RecordingTransport(ApprovalTransport):
+            """Transport that records requests and resolves them on demand."""
+
+            def __init__(self):
+                self.instances = []
+                self.request_ready = threading.Event()
+                self._lock = threading.Lock()
+                self._events = {}
+
+            def send_request(self, instance):
+                """Record the request and signal that it is ready to resolve."""
+                self.instances.append(instance)
+                with self._lock:
+                    self._events[instance.id] = threading.Event()
+                self.request_ready.set()
+
+            def wait_response(self, instance, timeout=None):
+                """Block until the decision is resolved or the timeout expires."""
+                with self._lock:
+                    event = self._events.get(instance.id)
+                if event is None:
+                    return instance.status
+                effective = timeout if timeout is not None else instance.timeout
+                if event.wait(timeout=effective):
+                    return instance.status
+                return instance.STATUS_TIMEOUT
+
+            def on_resolved(self, instance):
+                """Wake the waiter for a resolved instance."""
+                with self._lock:
+                    event = self._events.pop(instance.id, None)
+                if event is not None:
+                    event.set()
+
+            def supports_external_resolution(self):
+                """Allow another thread to deny while the caller waits."""
+                return True
+
+        transport = _RecordingTransport()
+        self.monkeypatch.setattr(
+            approval_decorator, "_get_default_transport", lambda: transport, raising=True
+        )
+        self.monkeypatch.setattr(
+            approval_decorator.ToolApprovalInstance,
+            "decide",
+            lambda self: ApprovalDecision(
+                action=ApprovalDecision.ASK,
+                rule=SimpleNamespace(name="bdd-deny-rule"),
+                timeout=5.0,
+                policy="deny",
+            ),
+            raising=True,
+        )
+
+        from topsailai.ai_base.tool_approval.decorator import with_tool_approval
+
+        def _danger_tool(tool_func, args, tool_name=None, **kwargs):
+            """Stand-in tool body that must never run when approval refuses."""
+            return "denied-run"
+
+        decorated = with_tool_approval(_danger_tool)
+
+        def _deny_later():
+            """Deny the pending request once the transport has it."""
+            if transport.request_ready.wait(timeout=5.0):
+                transport.instances[0].deny()
+
+        thread = threading.Thread(target=_deny_later, daemon=True)
+        thread.start()
+        try:
+            decorated(
+                tool_func=_danger_tool,
+                args={"path": self.tool_argument},
+                tool_name="bdd_danger_tool",
+            )
+        except ToolApprovalDeniedError as error:
+            self.denial_error = error
+        else:
+            raise AssertionError("a denied call must raise ToolApprovalDeniedError")
+        thread.join(timeout=5.0)
+        self.approval_instance_id = transport.instances[0].id
+
 
     def flush(self) -> None:
         """Flush the production collector so the file holds every record."""

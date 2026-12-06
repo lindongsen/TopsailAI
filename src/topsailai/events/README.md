@@ -212,6 +212,8 @@ Emits:
 
 - `tool_call.start` with `call_id`, `tool_name` and `args`.
 - `tool_call.end` with `call_id`, `tool_name`, `success`, `result`, `duration_ms`, and `error_type`. The arguments are recorded once, by `tool_call.start`, so pair the two records by `call_id` to see them together. Pairing by position is unreliable: tool calls nest, unrelated events interleave, concurrent agents share one collector, and the bounded buffer can drop either record independently, so an `end` whose `start` was dropped is visible as a `call_id` with no matching `start` instead of being silently mis-paired.
+- `tool_call.denied` with `tool_name`, `args`, `instance_id`, `rule_name`, `status`, and `decision_by`, emitted by the approval gate when a call is refused. It carries no `call_id`, because a refused call produces neither `start` nor `end` and a generated identifier would pair with nothing. Join it to `tool_approval.request` and `tool_approval.decision` by `instance_id` to see which rule matched and who refused. `decision_by` distinguishes a human refusal (`user`) from a timeout resolved by policy (`policy`), because a timeout is converted into `denied` and the status alone cannot tell them apart.
+- `tool_call.warning` with `tool_call`, `tool_args`, `count`, `agent_role`, `max_calls`, `window_seconds`, and `warning`, emitted when one tool is called repeatedly inside a window. It is a diagnostic about repeated use rather than tool output, so `--no-tool-calls` keeps it visible.
 
 #### Tool Approval Events
 

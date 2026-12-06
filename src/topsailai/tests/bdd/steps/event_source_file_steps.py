@@ -149,6 +149,59 @@ def approval_decision_status(events_file_state, status):
     assert decision["status"] == status, decision
 
 
+@when("a real approval request is denied by the human")
+def real_approval_denied(events_file_state):
+    """Drive the real approval ASK branch and deny it from another thread."""
+    events_file_state.deny_tool()
+
+
+@then("the denied call record reports the refused tool arguments")
+def denied_record_reports_arguments(events_file_state):
+    """Assert the refused arguments survive in the events file.
+
+    A denied call never reaches ``record_tool_call_events``, so this record is
+    the only durable place the arguments can appear.
+    """
+    denied = events_file_state.of_type("tool_call.denied")[0]["payload"]
+    assert denied["args"] == {"path": events_file_state.tool_argument}, denied
+    assert denied["tool_name"] == "bdd_danger_tool", denied
+
+
+@then("the denied call record joins the approval records by instance id")
+def denied_record_joins_approval(events_file_state):
+    """Assert one instance id links the refusal to its request and decision."""
+    denied = events_file_state.of_type("tool_call.denied")[0]["payload"]
+    request = events_file_state.of_type("tool_approval.request")[0]["payload"]
+    decision = events_file_state.of_type("tool_approval.decision")[0]["payload"]
+    assert denied["instance_id"] == request["instance_id"] == decision["instance_id"]
+    assert denied["instance_id"] == events_file_state.approval_instance_id
+
+
+@then("the denied call record carries no call id")
+def denied_record_has_no_call_id(events_file_state):
+    """Assert the refusal carries no call_id.
+
+    A refused call produces neither ``tool_call.start`` nor ``tool_call.end``,
+    so a generated identifier would pair with nothing.
+    """
+    denied = events_file_state.of_type("tool_call.denied")[0]["payload"]
+    assert "call_id" not in denied, denied
+
+
+@then(parsers.parse('the denied call record attributes the refusal to "{decision_by}"'))
+def denied_record_decision_by(events_file_state, decision_by):
+    """Assert the record names who refused the call."""
+    denied = events_file_state.of_type("tool_call.denied")[0]["payload"]
+    assert denied["decision_by"] == decision_by, denied
+
+
+@then("the denied call wrote no tool call start or end record")
+def denied_call_wrote_no_start_or_end(events_file_state):
+    """Assert a refused call never produces the executed-call records."""
+    assert events_file_state.of_type("tool_call.start") == []
+    assert events_file_state.of_type("tool_call.end") == []
+
+
 @then("no LLM request record contains the prompt text")
 def llm_records_exclude_prompt(events_file_state):
     """Assert prompt text never reaches the operational event file."""

@@ -64,6 +64,16 @@ Feature: Recorded events reach the on-disk events file
     And both approval records share one instance id
     And the approval decision record reports status "approved"
 
+  Scenario: A denied call records the arguments it was refused for
+    Given an events file owned by this scenario
+    When a real approval request is denied by the human
+    Then the events file holds exactly one "tool_call.denied" record
+    And the denied call record reports the refused tool arguments
+    And the denied call record joins the approval records by instance id
+    And the denied call record carries no call id
+    And the denied call record attributes the refusal to "user"
+    And the denied call wrote no tool call start or end record
+
   Scenario: Operational records never carry prompt text or approval arguments
     Given an events file owned by this scenario
     When a real LLM request completes successfully

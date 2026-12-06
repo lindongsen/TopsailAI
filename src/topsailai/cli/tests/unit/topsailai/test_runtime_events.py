@@ -490,12 +490,16 @@ class TestIsExcluded:
         """The shorthand drops payload events but keeps the warning.
 
         ``tool_call.warning`` reports repeated tool use; it is a diagnostic, not
-        a payload, so the shorthand must not silence it.
+        a payload, so the shorthand must not silence it. ``tool_call.denied``
+        carries the refused call's arguments, so it is a payload and must be
+        dropped like the other two.
         """
         assert events.is_excluded(
             "tool_call.start", list(events.NO_TOOL_CALL_EXCLUSIONS)) is True
         assert events.is_excluded(
             "tool_call.end", list(events.NO_TOOL_CALL_EXCLUSIONS)) is True
+        assert events.is_excluded(
+            "tool_call.denied", list(events.NO_TOOL_CALL_EXCLUSIONS)) is True
         assert events.is_excluded(
             "tool_call.warning", list(events.NO_TOOL_CALL_EXCLUSIONS)) is False
 
@@ -535,10 +539,11 @@ class TestExclusionOptions:
         assert request.exclude_event_types == ["tool_call.*"]
 
     def test_shorthand_expands_to_the_payload_types(self):
-        """The shorthand names the two payload events explicitly."""
+        """The shorthand names the payload events explicitly."""
         request = self.parse([
             "events", "-s", "sess", "-p", "42", "--no-tool-calls"])
-        assert request.exclude_event_types == ["tool_call.start", "tool_call.end"]
+        assert request.exclude_event_types == [
+            "tool_call.start", "tool_call.end", "tool_call.denied"]
 
     def test_shorthand_adds_to_an_explicit_list(self):
         """The shorthand extends an explicit list instead of replacing it."""
@@ -546,14 +551,16 @@ class TestExclusionOptions:
             "events", "-s", "sess", "-p", "42", "--no-tool-calls",
             "--exclude-event-types", "llm.response.raw"])
         assert request.exclude_event_types == [
-            "llm.response.raw", "tool_call.start", "tool_call.end"]
+            "llm.response.raw", "tool_call.start", "tool_call.end",
+            "tool_call.denied"]
 
     def test_shorthand_and_explicit_overlap_once(self):
         """A pattern named twice appears once."""
         request = self.parse([
             "events", "-s", "sess", "-p", "42", "--no-tool-calls",
             "--exclude-event-types", "tool_call.start"])
-        assert request.exclude_event_types == ["tool_call.start", "tool_call.end"]
+        assert request.exclude_event_types == [
+            "tool_call.start", "tool_call.end", "tool_call.denied"]
 
     @pytest.mark.parametrize("text", ["", "  ", ",,,", " , "])
     def test_rejects_an_empty_exclusion(self, text):
