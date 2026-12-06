@@ -136,6 +136,33 @@ running unconfined.
 To install it, place an executable `pnut` at `{TOPSAILAI_HOME}/bin/pnut`. Nothing
 else in this directory needs to change.
 
+### Extra mounts
+
+The committed template cannot name a machine-specific path, and a functional
+variable such as `TOPSAILAI_PLUGIN_TOOLS` must not decide what the sandbox can
+see, because whoever sets it would then choose the mount set. Extra mounts are
+therefore declared through a dedicated variable:
+
+```text
+TOPSAILAI_SANDBOX_MOUNTS=/data/plugins,mode=ro;/data/team,mode=rw
+```
+
+Entries are separated by `;`, and a path is separated from its options by `,`.
+The only option is `mode=ro` or `mode=rw`; a missing mode means read-only, so a
+forgotten option fails toward less access. At most ten entries, and a longer
+list aborts startup rather than being truncated. A path must be absolute and
+must not contain a double quote.
+
+Each entry is mounted at the same path it names, so the agent sees the host
+path rather than a rewritten one. Entries are appended after every mount the
+template declares, which means a read-only entry can never shadow a writable
+template mount. An entry naming an absent path is dropped together with the
+template entries whose paths are absent.
+
+The variable has no effect when `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` or
+`TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` supplies the configuration, because those
+are finished files and are never rendered.
+
 ## Notes
 
 - Do **not** edit compiled binaries directly; rebuild them from their source packages.

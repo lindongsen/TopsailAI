@@ -1501,3 +1501,163 @@ class TestShippedTemplate:
             "the sandbox runs as uid 0 against a git directory owned by another "
             "uid, so CAP_DAC_OVERRIDE is required and nothing else is"
         )
+
+
+class TestSandboxMounts:
+    """TOPSAILAI_SANDBOX_MOUNTS appends operator bind mounts to the template.
+
+    The variable exists because the committed template cannot name a
+    machine-specific path, and because a functional variable such as
+    TOPSAILAI_PLUGIN_TOOLS must not decide what the sandbox can see: whoever
+    sets it would otherwise choose the mount set, and a value of "/" would
+    expose the whole filesystem.
+    """
+
+    def _render(self, tmp_path, mounts, extra_env=None):
+        """Render a minimal template and return the produced configuration."""
+        template = tmp_path / "template.toml"
+        template.write_text('[sandbox]\nname = "probe"\n')
+        output = tmp_path / "rendered.toml"
+        env = {
+            "TOPSAILAI_SANDBOX_ENABLED": "1",
+            "TOPSAILAI_PROJECT_WORKSPACE": str(tmp_path),
+        }
+        if mounts is not None:
+            env["TOPSAILAI_SANDBOX_MOUNTS"] = mounts
+        if extra_env:
+            env.update(extra_env)
+        result = run_helper(
+            f'_sandbox_render "{template}" "{output}" && cat "{output}"',
+            env=env,
+        )
+        return result
+
+    def test_bare_path_defaults_to_read_only(self, tmp_path):
+        """A forgotten mode must fail toward less access, not more."""
+        result = self._render(tmp_path, "/data/plugins")
+        assert result.returncode == 0, result.stderr
+        assert 'src = "/data/plugins"' in result.stdout
+        assert 'dst = "/data/plugins"' in result.stdout
+        assert "read_only = true" in result.stdout
+
+    def test_explicit_read_only(self, tmp_path):
+        result = self._render(tmp_path, "/data/plugins,mode=ro")
+        assert result.returncode == 0, result.stderr
+        assert "read_only = true" in result.stdout
+
+    def test_explicit_read_write(self, tmp_path):
+        result = self._render(tmp_path, "/data/team,mode=rw")
+        assert result.returncode == 0, result.stderr
+        assert "read_only = false" in result.stdout
+
+    def test_two_entries_keep_their_own_modes(self, tmp_path):
+        """Each entry carries its own mode; one must not leak into the other."""
+        result = self._render(tmp_path, "/data/src,mode=ro;/data/team,mode=rw")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("[[mount]]") == 2
+        assert 'src = "/data/src"' in result.stdout
+        assert 'src = "/data/team"' in result.stdout
+        assert "read_only = true" in result.stdout
+        assert "read_only = false" in result.stdout
+
+    def test_three_bare_entries(self, tmp_path):
+        result = self._render(tmp_path, "/a;/b;/c")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("[[mount]]") == 3
+        assert result.stdout.count("read_only = true") == 3
+
+    def test_mixed_bare_and_explicit(self, tmp_path):
+        result = self._render(tmp_path, "/a,mode=rw;/b")
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("[[mount]]") == 2
+        assert result.stdout.count("read_only = false") == 1
+        assert result.stdout.count("read_only = true") == 1
+
+    def test_empty_value_appends_nothing(self, tmp_path):
+        """An unset or empty variable must not change the rendered output."""
+        result = self._render(tmp_path, "")
+        assert result.returncode == 0, result.stderr
+        assert "[[mount]]" not in result.stdout
+
+    def test_unset_value_appends_nothing(self, tmp_path):
+        result = self._render(tmp_path, None)
+        assert result.returncode == 0, result.stderr
+        assert "[[mount]]" not in result.stdout
+
+    def test_unknown_option_fails(self, tmp_path):
+        """A typo must abort rather than silently produce a read-only mount."""
+        result = self._render(tmp_path, "/data,mode=xx")
+        assert result.returncode != 0
+        assert "unknown sandbox mount option" in result.stderr
+
+    def test_relative_path_fails(self, tmp_path):
+        """pnut resolves a relative source against its own cwd, not the host."""
+        result = self._render(tmp_path, "relative/path")
+        assert result.returncode != 0
+        assert "must be absolute" in result.stderr
+
+    def test_eleven_entries_fail(self, tmp_path):
+        """The documented ceiling is enforced, not silently truncated."""
+        spec = ";".join(f"/data/m{i}" for i in range(11))
+        result = self._render(tmp_path, spec)
+        assert result.returncode != 0
+        assert "more than 10 entries" in result.stderr
+
+    def test_ten_entries_pass(self, tmp_path):
+        spec = ";".join(f"/data/m{i}" for i in range(10))
+        result = self._render(tmp_path, spec)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.count("[[mount]]") == 10
+
+    def test_double_quote_in_path_fails(self, tmp_path):
+        """A quote would break the TOML string the entry is written into."""
+        result = self._render(tmp_path, '/data/quo"te')
+        assert result.returncode != 0
+        assert "double quote" in result.stderr
+
+    def test_absent_path_is_pruned_after_appending(self, tmp_path):
+        """The pruner must run after appending, or the entry is dropped early."""
+        present = tmp_path / "present"
+        present.mkdir()
+        result = run_helper(
+            f'_sandbox_render "{tmp_path}/t.toml" "{tmp_path}/r.toml" '
+            f'&& _sandbox_prune_missing "{tmp_path}/r.toml" '
+            f'&& cat "{tmp_path}/r.toml"',
+            env={
+                "TOPSAILAI_SANDBOX_ENABLED": "1",
+                "TOPSAILAI_PROJECT_WORKSPACE": str(tmp_path),
+                "TOPSAILAI_SANDBOX_MOUNTS": f"{present},mode=rw;/absent/path",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert str(present) in result.stdout
+        assert "/absent/path" not in result.stdout
+
+    def test_content_source_ignores_the_variable(self, tmp_path):
+        """A finished configuration is never rendered, so the variable is inert."""
+        result = run_helper(
+            '_sandbox_config && cat "$(_sandbox_config)"',
+            env={
+                "TOPSAILAI_SANDBOX_ENABLED": "1",
+                "TOPSAILAI_PROJECT_WORKSPACE": str(tmp_path),
+                "TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT": '[sandbox]\nname = "x"\n',
+                "TOPSAILAI_SANDBOX_MOUNTS": "/data/plugins,mode=rw",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert "/data/plugins" not in result.stdout
+
+    def test_file_source_ignores_the_variable(self, tmp_path):
+        config = tmp_path / "explicit.toml"
+        config.write_text('[sandbox]\nname = "x"\n')
+        result = run_helper(
+            '_sandbox_config && cat "$(_sandbox_config)"',
+            env={
+                "TOPSAILAI_SANDBOX_ENABLED": "1",
+                "TOPSAILAI_PROJECT_WORKSPACE": str(tmp_path),
+                "TOPSAILAI_SANDBOX_PNUT_TOML_FILE": str(config),
+                "TOPSAILAI_SANDBOX_MOUNTS": "/data/plugins,mode=rw",
+            },
+        )
+        assert result.returncode == 0, result.stderr
+        assert "/data/plugins" not in result.stdout

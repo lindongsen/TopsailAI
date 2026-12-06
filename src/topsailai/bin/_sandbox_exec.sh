@@ -24,6 +24,11 @@
 #  Env:
 #    @TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT: string, literal TOML text;
 #    @TOPSAILAI_SANDBOX_PNUT_TOML_FILE: string, path to a TOML file;
+#    @TOPSAILAI_SANDBOX_MOUNTS: string, extra bind mounts for the rendered
+#      template, entries separated by ';' and options separated by ',', for
+#      example '/data/plugins,mode=ro;/data/team,mode=rw'. A missing mode means
+#      read-only. At most ten entries. Ignored by the CONTENT and FILE sources,
+#      which are finished configurations and are never rendered;
 #    @TOPSAILAI_SANDBOX_ACTIVE: internal latch, set inside the sandbox;
 
 # The directory holding this helper, which is also the directory holding the
@@ -226,6 +231,86 @@ _sandbox_layout() {
     "${repo}" "${git_dir}" "${git_common}" "${venv}" "${uv_python}" "${install_root}"
 }
 
+# Append operator-declared bind mounts to a rendered configuration.
+#
+# The template can only name paths that are the same on every host. A plugin
+# directory or a team workspace is machine-specific, so it cannot be committed,
+# and it cannot be derived from a functional variable either: TOPSAILAI_PLUGIN_TOOLS
+# is a semicolon-separated list of importable packages, so using it as a mount
+# source would both break on the separator and let a functional setting decide
+# what the sandbox can see. The mount list therefore has its own variable.
+#
+# Entries are appended after every template mount, so an operator-declared
+# read-only bind can never land on top of the writable workspace bind and make
+# the project silently unwritable.
+#
+# A missing mode means read-only, because a forgotten option must fail towards
+# less access rather than more. A relative path is rejected: pnut resolves it
+# against the sandbox working directory, which is not the host directory the
+# operator meant.
+_sandbox_append_mounts() {
+  local output="$1"
+  local spec="${TOPSAILAI_SANDBOX_MOUNTS:-}"
+  [ -n "${spec}" ] || return 0
+
+  local rest_spec="${spec}" entry path extra mode ro count=0
+  while [ -n "${rest_spec}" ]; do
+    entry="${rest_spec%%;*}"
+    if [ "${entry}" = "${rest_spec}" ]; then
+      rest_spec=""
+    else
+      rest_spec="${rest_spec#*;}"
+    fi
+    [ -n "${entry}" ] || continue
+
+    count=$((count + 1))
+    if [ "${count}" -gt 10 ]; then
+      echo "ERROR: TOPSAILAI_SANDBOX_MOUNTS declares more than 10 entries" >&2
+      return 1
+    fi
+
+    path="${entry%%,*}"
+    if [ "${path}" = "${entry}" ]; then
+      extra=""
+    else
+      extra="${entry#*,}"
+    fi
+
+    case "${path}" in
+      /*) ;;
+      *)
+        echo "ERROR: sandbox mount path must be absolute: ${path}" >&2
+        return 1
+        ;;
+    esac
+    case "${path}" in
+      *'"'*)
+        echo "ERROR: sandbox mount path contains a double quote: ${path}" >&2
+        return 1
+        ;;
+    esac
+
+    mode="ro"
+    if [ -n "${extra}" ]; then
+      case ",${extra}," in
+        *,mode=rw,*) mode="rw" ;;
+        *,mode=ro,*) mode="ro" ;;
+        *)
+          echo "ERROR: unknown sandbox mount option in: ${entry}" >&2
+          return 1
+          ;;
+      esac
+    fi
+
+    ro="true"
+    if [ "${mode}" = "rw" ]; then
+      ro="false"
+    fi
+    printf '\n[[mount]]\ntype = "bind"\nsrc = "%s"\ndst = "%s"\nread_only = %s\n' \
+      "${path}" "${path}" "${ro}" >> "${output}" || return 1
+  done
+}
+
 # Render @PLACEHOLDER@ tokens from the current environment.
 #
 # The project configuration is a template rather than a finished file because
@@ -274,6 +359,11 @@ _sandbox_render() {
     line="${line//@INSTALL_ROOT@/${install_root}}"
     printf '%s\n' "${line}" >> "${output}" || return 1
   done < "${template}"
+
+  # Appended after the template so an operator mount can never shadow a
+  # template mount, and before pruning so an entry naming an absent path is
+  # dropped by the same rule that drops an absent template path.
+  _sandbox_append_mounts "${output}" || return 1
 }
 
 # Drop bind entries whose source path does not exist.

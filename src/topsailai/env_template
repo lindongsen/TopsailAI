@@ -831,6 +831,13 @@ TOPSAILAI_SANDBOX_PNUT_TOML_FILE=""
 # Takes precedence over the file variable and the project configuration file.
 TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT=""
 
+# Extra bind mounts for the rendered project configuration.
+# Entries separated by ';', path and options separated by ','.
+# Option: mode=ro (default) or mode=rw. At most ten entries.
+# Paths must be absolute. Ignored when the content or file variable is set.
+# Example: TOPSAILAI_SANDBOX_MOUNTS="/data/plugins,mode=ro;/data/team,mode=rw"
+TOPSAILAI_SANDBOX_MOUNTS=""
+
 # Runtime only. Set to 1 inside the sandbox to prevent re-entry.
 # Do not set manually.
 TOPSAILAI_SANDBOX_ACTIVE=""
