@@ -207,3 +207,22 @@ Print the effective identity before trusting a failure:
 
 If the two spellings disagree, unset them or make them agree and rerun before
 attributing the failure to the code.
+
+## Live Interactive Behavior Belongs in a tmux Run, Not in a BDD Scenario
+
+A behavior that only exists in a running interactive process — an approval prompt
+a human must answer, a `sys.stdin.isatty()` branch, or evidence that is a file
+written by a process which must start, run, and exit normally — cannot be proven
+by a BDD scenario that drives functions in-process. Prove it by launching the real
+agent inside tmux against the loopback mock server and asserting on the on-disk
+artifacts.
+
+The method, harness structure, scenario matrix, and pitfalls are documented in
+[live_agent_tmux.md](./live_agent_tmux.md). Read it before writing such a test;
+do not improvise a launcher, and never launch an interactive process directly
+from a tool call or a plain background shell.
+
+A live run supplements the other layers rather than replacing them. When it
+confirms repeatable behavior that can be automated in-process, convert that
+behavior into a BDD scenario and keep the live run only for the part that
+genuinely needs a terminal.
