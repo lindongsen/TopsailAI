@@ -12,7 +12,8 @@ import sys
 
 from cli_topsailai.paths import get_topsailai_home
 from cli_topsailai.runtime_events import (
-    DEFAULT_HEARTBEAT_INTERVAL, RuntimeEventsRequest, parse_event_types, run_events,
+    DEFAULT_HEARTBEAT_INTERVAL, NO_TOOL_CALL_EXCLUSIONS, RuntimeEventsRequest,
+    parse_event_types, parse_exclude_event_types, run_events,
 )
 from cli_topsailai.runtime_info import RuntimeInfoRequest, run_info
 from cli_topsailai.runtime_operations import (
@@ -101,17 +102,37 @@ def build_parser(control_actions=None):
             "List every usage document with: topsailai docs list"
         ),
     )
-    for flags, dest, kind in [
-        (("-s", "--session-id", "--session_id"), "session_id", str),
-        (("-p", "--pid"), "pid", int),
-        (("--timeout",), "timeout", float),
-        (("-n", "--lines"), "lines", int),
-        (("-i", "--instruction"), "instruction", str),
-        (("-m", "--message"), "message", str),
-        (("-a", "--args"), "payload_text", str),
+    for flags, dest, kind, text in [
+        (("-s", "--session-id", "--session_id"), "session_id", str,
+         "session identity the target process belongs to"),
+        (("-p", "--pid"), "pid", int,
+         "exact process id; one session may run several agents"),
+        (("--timeout",), "timeout", float,
+         "transport budget in seconds (default 5.0); events: total budget for "
+         "a bounded stream, ignored by --follow"),
+        (("-n", "--lines"), "lines", int,
+         "logs: number of trailing records to print (default 20)"),
+        (("-i", "--instruction"), "instruction", str,
+         "one slash instruction such as '/send hello'"),
+        (("-m", "--message"), "message", str,
+         "message body for send or btw"),
+        (("-a", "--args"), "payload_text", str,
+         "control: JSON object payload"),
+        (("--event-types",), "event_types", str,
+         "events: comma-separated inclusion patterns such as "
+         "'tool_call.*,llm.*'; omitted means every type"),
+        (("--exclude-event-types",), "exclude_event_types", str,
+         "events: comma-separated exclusion patterns applied before printing, "
+         "such as 'tool_call.*'; an excluded event is neither printed nor "
+         "counted by --max-events"),
+        (("--max-events",), "max_events", int,
+         "events: exit after this many printed events; mutually exclusive "
+         "with --follow"),
+        (("--heartbeat-interval",), "heartbeat_interval", float,
+         f"events: seconds between heartbeats (default {DEFAULT_HEARTBEAT_INTERVAL})"),
     ]:
         parser.add_argument(*flags, dest=dest, type=kind, action=UniqueValue,
-                            default=argparse.SUPPRESS)
+                            default=argparse.SUPPRESS, help=text)
     parser.add_argument("--json", action="store_true", help="emit one public JSON result")
     parser.add_argument("--is-task", action="store_true",
                         help=("select the task stdout kind instead of the session "
@@ -129,15 +150,10 @@ def build_parser(control_actions=None):
                         help=("logs: keep printing appended records until "
                               "interrupted. events: reconnect after a link drop "
                               "and keep streaming until the target process exits"))
-    parser.add_argument("--event-types", dest="event_types", type=str,
-                        help=("events: comma-separated filter patterns such as "
-                              "'tool_call.*,llm.*'; omitted means every type"))
-    parser.add_argument("--max-events", dest="max_events", type=int,
-                        help=("events: exit after this many events. Mutually "
-                              "exclusive with --follow"))
-    parser.add_argument("--heartbeat-interval", dest="heartbeat_interval", type=float,
-                        help=(f"events: seconds between heartbeats "
-                              f"(default {DEFAULT_HEARTBEAT_INTERVAL})"))
+    parser.add_argument("--no-tool-calls", dest="no_tool_calls", action="store_true",
+                        help=("events: shorthand for excluding tool_call.start and "
+                              "tool_call.end. tool_call.warning is a diagnostic and "
+                              "is still printed"))
     parser.add_argument(
         "positionals", nargs="*", metavar="ACTION",
         help="send, btw, control ACTION_NAME, logs, events, info, or stop",
@@ -149,7 +165,8 @@ def _json_requested(argv):
     """Recognize option tokens without mistaking consumed values for flags."""
     value_flags = {"-s", "--session-id", "--session_id", "-p", "--pid",
                    "--timeout", "-n", "--lines", "-i", "--instruction", "-m", "--message", "-a", "--args",
-                   "--event-types", "--max-events", "--heartbeat-interval"}
+                   "--event-types", "--exclude-event-types", "--max-events",
+                   "--heartbeat-interval"}
     index = 0
     while index < len(argv):
         token = argv[index]
@@ -179,6 +196,27 @@ def _payload(text):
         return value
     except (ValueError, TypeError, UnicodeError, RecursionError) as exc:
         raise RuntimeUsageError("Invalid control arguments") from exc
+
+
+def _reject_event_options(args):
+    """Reject event-stream options for an action that does not stream events.
+
+    ``--event-types``, ``--exclude-event-types``, ``--max-events``,
+    ``--heartbeat-interval`` and ``--no-tool-calls`` describe an event stream.
+    Accepting one for ``send``, ``btw``, ``control``, ``logs``, ``info`` or
+    ``stop`` would silently ignore it, so a caller who asked to filter events
+    would believe a filter was applied to an operation that never produced any.
+
+    Args:
+        args: Parsed namespace.
+
+    Raises:
+        RuntimeUsageError: When any event-stream option was supplied.
+    """
+    if (hasattr(args, "event_types") or hasattr(args, "exclude_event_types")
+            or hasattr(args, "max_events") or hasattr(args, "heartbeat_interval")
+            or args.no_tool_calls):
+        raise RuntimeUsageError("Event options apply only to events")
 
 
 def normalize(args):
@@ -224,13 +262,23 @@ def normalize(args):
             raise RuntimeUsageError("Heartbeat interval must be positive and finite")
         try:
             event_types = parse_event_types(getattr(args, "event_types", None))
+            exclude_event_types = parse_exclude_event_types(
+                getattr(args, "exclude_event_types", None))
         except ValueError as exc:
             # A filter that names no pattern is a usage error, not a silent
-            # request for every type.
+            # request for every type, and the same holds for an exclusion that
+            # names nothing.
             raise RuntimeUsageError(str(exc)) from exc
+        if args.no_tool_calls:
+            # The shorthand adds to an explicit exclusion list rather than
+            # replacing it, so a caller can hide tool payloads and one more
+            # noisy type in a single invocation.
+            exclude_event_types = list(dict.fromkeys(
+                (exclude_event_types or []) + list(NO_TOOL_CALL_EXCLUSIONS)))
         return RuntimeEventsRequest(
             session_id=session_id, pid=pid, is_task=args.is_task,
             event_types=event_types,
+            exclude_event_types=exclude_event_types,
             max_events=max_events, follow=args.follow,
             heartbeat_interval=(heartbeat if heartbeat is not None
                                 else DEFAULT_HEARTBEAT_INTERVAL),
@@ -241,6 +289,7 @@ def normalize(args):
         # rejected instead of being silently ignored. Both selectors are
         # required because one session may run several agents, so a session
         # alone does not name the process whose runtime is reported.
+        _reject_event_options(args)
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines") or args.follow
@@ -263,6 +312,7 @@ def normalize(args):
         # not prove which session the caller meant. ``--all`` replaces the PID
         # selector with every verified instance of the session, so it forbids a
         # PID rather than widening a request that named one process.
+        _reject_event_options(args)
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines") or args.follow
@@ -281,6 +331,7 @@ def normalize(args):
                                   graceful=args.graceful)
     control_action = None
     if args.positionals and args.positionals[0] == "logs":
+        _reject_event_options(args)
         count = getattr(args, "lines", 20)
         if (len(args.positionals) != 1 or instruction is not None or message is not None or
                 payload_text is not None or args.stdin or hasattr(args, "timeout") or
@@ -291,6 +342,7 @@ def normalize(args):
                               is_task=args.is_task)
     if hasattr(args, "lines") or args.follow:
         raise RuntimeUsageError("Log options apply only to logs")
+    _reject_event_options(args)
     if args.graceful:
         # ``--graceful`` is a stop modifier. Rejecting it here keeps a caller who
         # passed it to send/btw/control from believing a cooperative exit was

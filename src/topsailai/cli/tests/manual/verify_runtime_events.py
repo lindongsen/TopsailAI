@@ -23,6 +23,7 @@ Author: DawsonLin
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -43,6 +44,7 @@ import os, sys, time
 sys.path.insert(0, {src!r})
 from topsailai.workspace.event_channel.config import EventChannelConfig
 from topsailai.workspace.event_channel.lifecycle import get_or_start_event_channel_server
+from topsailai.events.collector import record_event
 
 session_id, task_dir = sys.argv[1], sys.argv[2]
 # The socket name is keyed by this process's own PID, so the server must use
@@ -54,8 +56,22 @@ with open(stdout_path, "w", encoding="utf-8") as handle:
 server = get_or_start_event_channel_server(
     session_id=session_id, pid=pid, config=EventChannelConfig(enabled=True))
 print("READY", pid, flush=True)
+# Publish a fixed sequence through the production path so the client filter is
+# exercised against real frames rather than a hand-built socket. The thought
+# text rides inside an llm event, which is where it really lives.
+sequence = [
+    ("tool_call.start", {{"tool_name": "read_file", "args": {{"path": "/tmp/x"}}}}),
+    ("tool_call.end", {{"tool_name": "read_file", "result": "x" * 200,
+                       "success": True, "duration_ms": 3}}),
+    ("tool_call.warning", {{"tool_call": "read_file", "count": 3, "max_calls": 2,
+                           "warning": "repeated"}}),
+    ("llm.response.raw", {{"content": "topsailai.thought\\nplan the work",
+                          "model": "m", "is_stream": True}}),
+]
 while True:
-    time.sleep(0.2)
+    for name, payload in sequence:
+        record_event(name, payload, session_id=session_id, flush=True)
+    time.sleep(0.5)
 '''
 
 
@@ -140,6 +156,85 @@ def case_follow_exits_on_death(home: Path, session_id: str, pid: int,
     ok = code == 0 and survived
     print(f"  follow: exit={code} after agent death -> {'PASS' if ok else 'FAIL'}")
     return ok
+
+def _collect_events(home: Path, session_id: str, pid: int, extra: list,
+                    limit: int, timeout: float) -> list:
+    """Run the real CLI and return the decoded events it printed.
+
+    The limit is passed so the call returns on its own instead of waiting for
+    the budget, which keeps the case fast while still exercising the real
+    socket, the real server, and the real filter.
+    """
+    argv = [sys.executable, str(REPO_ROOT / "topsailai_cli.py"), "runtime",
+            "events", "-s", session_id, "-p", str(pid),
+            "--max-events", str(limit), "--timeout", str(timeout)] + extra
+    env = dict(os.environ, TOPSAILAI_HOME=str(home), PYTHONPATH=str(SRC_ROOT))
+    proc = subprocess.run(argv, capture_output=True, text=True, env=env,
+                          timeout=60)
+    events = []
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+
+def case_exclusion(home: Path, session_id: str, pid: int) -> bool:
+    """Exclusion must drop tool payloads and keep the thought text.
+
+    The server publishes a fixed sequence through the production recording
+    path, so this case proves the filter against real frames: the thought rides
+    inside ``llm.response.raw``, which no tool-call exclusion may touch.
+    """
+    ok = True
+
+    plain = _collect_events(home, session_id, pid, [], limit=4, timeout=20)
+    plain_types = [item.get("event_type") for item in plain]
+    print(f"  unfiltered types: {plain_types}")
+    if "tool_call.start" not in plain_types:
+        print("  FAIL unfiltered stream never carried a tool_call event")
+        ok = False
+
+    excluded = _collect_events(home, session_id, pid,
+                               ["--exclude-event-types", "tool_call.*"],
+                               limit=2, timeout=20)
+    excluded_types = [item.get("event_type") for item in excluded]
+    print(f"  excluded types: {excluded_types}")
+    if any(name.startswith("tool_call.") for name in excluded_types):
+        print("  FAIL an excluded tool_call event was printed")
+        ok = False
+    if "llm.response.raw" not in excluded_types:
+        print("  FAIL the llm event was lost with the tool events")
+        ok = False
+
+    thought = ""
+    for item in excluded:
+        if item.get("event_type") == "llm.response.raw":
+            thought = (item.get("payload") or {}).get("content", "")
+    if "topsailai.thought" not in thought:
+        print(f"  FAIL thought text missing from the surviving event: {thought!r}")
+        ok = False
+    else:
+        print("  thought survived the exclusion: yes")
+
+    shorthand = _collect_events(home, session_id, pid, ["--no-tool-calls"],
+                                limit=2, timeout=20)
+    shorthand_types = [item.get("event_type") for item in shorthand]
+    print(f"  shorthand types: {shorthand_types}")
+    if "tool_call.start" in shorthand_types or "tool_call.end" in shorthand_types:
+        print("  FAIL the shorthand printed a tool payload event")
+        ok = False
+    if "tool_call.warning" not in shorthand_types:
+        print("  FAIL the shorthand silenced the diagnostic warning")
+        ok = False
+
+    print(f"  exclusion: {'PASS' if ok else 'FAIL'}")
+    return ok
+
 
 
 def _run_control(name: str, home: Path, session_id: str, pid: int,
@@ -239,6 +334,7 @@ def main() -> int:
         if args.control:
             return _run_control(args.control, home, session_id, pid, server)
         results = [case_bounded(home, session_id, pid)]
+        results.append(case_exclusion(home, session_id, pid))
         results.append(case_follow_exits_on_death(home, session_id, pid, server))
     finally:
         if server.poll() is None:

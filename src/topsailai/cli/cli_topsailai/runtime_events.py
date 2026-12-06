@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+from topsailai.events.subscribers.subscriber import matches_event_type
 from topsailai.workspace.event_channel.protocol import (
     EventChannelProtocolError,
     decode_frame,
@@ -56,6 +57,13 @@ STOP_REJECTED = "rejected"
 STOP_UNREACHABLE = "unreachable"
 STOP_TIMEOUT = "timeout"
 
+#: Event types the ``--no-tool-calls`` shorthand excludes. It names the two
+#: payload kinds explicitly instead of using ``tool_call.*``, because that
+#: prefix would also drop ``tool_call.warning``, which is a diagnostic about
+#: repeated calls rather than tool output. A caller who asked to hide tool
+#: payloads did not ask to hide warnings about them.
+NO_TOOL_CALL_EXCLUSIONS = ("tool_call.start", "tool_call.end")
+
 
 @dataclass
 class RuntimeEventsRequest:
@@ -70,6 +78,11 @@ class RuntimeEventsRequest:
             this flag.
         event_types: Optional server-side filter patterns such as
             ``tool_call.*``; empty means every event type.
+        exclude_event_types: Optional client-side exclusion patterns. The
+            server filter cannot express negation, so these are matched after a
+            frame is decoded and before it is printed. An excluded event is
+            neither printed nor counted, so ``max_events`` counts only what the
+            caller actually sees.
         max_events: Stop after this many events; None streams until the link
             ends. Mutually exclusive with ``follow``.
         follow: Reconnect after a link drop and keep streaming until the target
@@ -83,6 +96,7 @@ class RuntimeEventsRequest:
     pid: int
     is_task: bool = False
     event_types: Optional[List[str]] = None
+    exclude_event_types: Optional[List[str]] = None
     max_events: Optional[int] = None
     follow: bool = False
     heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL
@@ -114,6 +128,55 @@ def parse_event_types(text: Optional[str]) -> Optional[List[str]]:
     if not patterns:
         raise ValueError("Event filter names no pattern")
     return patterns
+
+
+def parse_exclude_event_types(text: Optional[str]) -> Optional[List[str]]:
+    """Split a comma-separated exclusion list, dropping empty entries.
+
+    The server filter is inclusion-only: ``matches_event_type`` understands
+    ``*``, an exact type and a trailing ``.*`` prefix, and has no negation
+    form. An exclusion therefore cannot be expressed as a server filter, so it
+    is applied by the client after a frame is decoded.
+
+    Args:
+        text: Raw option value, or None when the option was not given.
+
+    Returns:
+        The exclusion patterns, or None when nothing was excluded.
+
+    Raises:
+        ValueError: When the option was given but names no pattern. A caller
+            who asked to exclude something expected an exclusion, so treating a
+            malformed value as "exclude nothing" would silently ignore the
+            request.
+    """
+    if text is None:
+        return None
+    patterns = [item.strip() for item in text.split(",") if item.strip()]
+    if not patterns:
+        raise ValueError("Exclusion filter names no pattern")
+    return patterns
+
+
+def is_excluded(event_type: Optional[str], patterns: Optional[List[str]]) -> bool:
+    """Return True when an event type matches any exclusion pattern.
+
+    ``matches_event_type`` treats an empty pattern list as "match everything",
+    which is the correct meaning for an inclusion filter and the opposite of
+    what an empty exclusion list means. The empty case is therefore handled
+    here before delegating, so "exclude nothing" can never become "exclude
+    everything".
+
+    Args:
+        event_type: Concrete event type from the decoded frame.
+        patterns: Exclusion patterns, or None when nothing is excluded.
+
+    Returns:
+        True when the event must be dropped before it is printed.
+    """
+    if not patterns or not event_type:
+        return False
+    return matches_event_type(event_type, patterns)
 
 
 def _connect(socket_path: str, read_timeout: float) -> socket.socket:
@@ -171,6 +234,7 @@ def stream_socket(
     *,
     subscriber_id: str,
     event_types: Optional[List[str]] = None,
+    exclude_event_types: Optional[List[str]] = None,
     max_events: Optional[int] = None,
     heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
     read_timeout: float = DEFAULT_READ_TIMEOUT,
@@ -185,8 +249,10 @@ def stream_socket(
         socket_path: Absolute event-channel socket path.
         subscriber_id: Client-generated identity, stable across reconnects.
         event_types: Optional server-side filter patterns.
-        max_events: Stop after this many events; None streams until the link
-            ends.
+        exclude_event_types: Optional client-side exclusion patterns, applied
+            after a frame is decoded and before it is emitted or counted.
+        max_events: Stop after this many emitted events; None streams until the
+            link ends.
         heartbeat_interval: Seconds between heartbeats.
         read_timeout: Per-read timeout in seconds.
         deadline: Absolute ``time.monotonic()`` value after which the call
@@ -263,7 +329,14 @@ def stream_socket(
 
             frame_type = frame.get("type")
             if frame_type == "event":
-                emit(json.dumps(frame.get("event", {}), ensure_ascii=False))
+                event = frame.get("event", {})
+                if is_excluded(event.get("event_type"), exclude_event_types):
+                    # Drop before emitting and before counting: ``max_events``
+                    # promises a number of visible events, so counting a
+                    # suppressed one would end the stream having printed fewer
+                    # events than the caller asked for.
+                    continue
+                emit(json.dumps(event, ensure_ascii=False))
                 received += 1
                 if max_events is not None and received >= max_events:
                     return received, STOP_LIMIT
@@ -361,7 +434,9 @@ def run_events(
     while True:
         _, reason = stream_socket(
             socket_path, subscriber_id=subscriber_id,
-            event_types=request.event_types, max_events=request.max_events,
+            event_types=request.event_types,
+            exclude_event_types=request.exclude_event_types,
+            max_events=request.max_events,
             heartbeat_interval=request.heartbeat_interval,
             deadline=deadline, emit=emit, warn=warn, connect=connect)
 
@@ -388,10 +463,13 @@ __all__ = [
     "DEFAULT_HEARTBEAT_INTERVAL",
     "DEFAULT_READ_TIMEOUT",
     "DEFAULT_RECONNECT_INTERVAL",
+    "NO_TOOL_CALL_EXCLUSIONS",
     "TRANSPORT_EXIT_CODE",
     "RuntimeEventsRequest",
     "generate_subscriber_id",
+    "is_excluded",
     "parse_event_types",
+    "parse_exclude_event_types",
     "run_events",
     "STOP_LIMIT",
     "STOP_CLOSED",

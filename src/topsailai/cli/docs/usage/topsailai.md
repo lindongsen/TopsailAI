@@ -835,6 +835,8 @@ topsailai runtime events -s SESSION -p PID --event-types 'tool_call.*,llm.*'
 topsailai runtime events -s SESSION -p PID --max-events 20
 topsailai runtime events -s SESSION -p PID -f
 topsailai runtime events -s SESSION --is-task -p TASK_PID -f
+topsailai runtime events -s SESSION -p PID --exclude-event-types 'tool_call.*'
+topsailai runtime events -s SESSION -p PID --no-tool-calls
 ```
 
 `events` subscribes to one agent process's event channel and prints one JSON object per line on stdout. It is the structured counterpart of `logs`: `logs` reads the stdout text file, `events` reads the server-push event socket. Both selectors are required in every mode, because one session can run several agents and each owns its own event socket.
@@ -847,10 +849,20 @@ The channel has no replay. A subscriber receives only events produced after it s
 
 `--json` is rejected, matching `logs -f`: the output is already one JSON object per line, so a single result document would be ambiguous. `-f` and `--max-events` are mutually exclusive. `-m`, `-a`, `-i`, `-n`, `--stdin`, `--graceful` and `--all` are rejected.
 
+`--exclude-event-types` filters on the client, after a frame is decoded and before it is printed. The server filter cannot express negation: it accepts `*`, an exact type, or a trailing `.*` prefix, and nothing else. An excluded event is neither printed nor counted, so `--max-events` always counts events the caller actually sees. Exclusion is applied after inclusion, so `--event-types 'tool_call.*,llm.*' --exclude-event-types 'tool_call.*'` prints only `llm.*`.
+
+Excluding `tool_call.*` does not remove reasoning. The thought text lives in `llm.response.raw`'s `content` field, not in any `tool_call` event, so it survives every tool-call exclusion. What an exclusion removes is the tool payload: the result body, the duration, and the success flag.
+
+`--no-tool-calls` is the shorthand for `--exclude-event-types 'tool_call.start,tool_call.end'`. It deliberately names the two payload events instead of the `tool_call.*` wildcard, because `tool_call.warning` reports repeated tool use and is a diagnostic rather than a payload; the shorthand keeps it visible. The shorthand adds to an explicit exclusion list rather than replacing it.
+
+Client-side exclusion saves screen output only. Excluded events still cross the socket and still occupy the subscriber queue, which is bounded and drops the oldest entry when full. The observable signal for that pressure is `event.channel.dropped` in `runtime info`; when it grows, reduce the server-side `--event-types` set instead of relying on exclusion.
+
 | Option | Meaning |
 |---|---|
 | `--event-types` | Comma-separated server-side filter patterns such as `tool_call.*`; omitted means every type. A value that names no pattern is a usage error rather than "every type". |
-| `--max-events` | Positive event count after which the call returns; bounded mode only. |
+| `--exclude-event-types` | Comma-separated client-side exclusion patterns; omitted means exclude nothing. Applied after inclusion and before printing and counting. A value that names no pattern is a usage error rather than "exclude nothing". |
+| `--no-tool-calls` | Shorthand for excluding `tool_call.start` and `tool_call.end`; keeps `tool_call.warning`. Adds to an explicit exclusion list. |
+| `--max-events` | Positive event count after which the call returns; bounded mode only. Counts printed events, never excluded ones. |
 | `--heartbeat-interval` | Positive seconds between heartbeats; default 10. |
 
 Exit codes follow the shared table: `0` for a normal end, including the target exiting in follow mode; `2` for a usage error; `3` when the target cannot be proven; `4` when the endpoint is absent or of the wrong type; `5` for a transport or admission failure; `6` when the server rejects the subscription.
