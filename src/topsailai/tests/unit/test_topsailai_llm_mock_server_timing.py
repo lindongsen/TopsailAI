@@ -315,7 +315,10 @@ def test_cli_help_supports_both_entry_points(mode, tmp_path):
         env.pop("PYTHONPATH", None)
     else:
         command = [resolve_python_interpreter(), "-m", "topsailai.tests.mock.llm_mock_server", "--help"]
-        env["PYTHONPATH"] = str(Path(__file__).parents[2])
+        # The package root is the parent of this project folder, so the child
+        # must import ``topsailai`` from there. ``parents[2]`` is the package
+        # itself, which makes ``-m topsailai.*`` fail with ModuleNotFoundError.
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2].parent)
     result = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert "--host" in result.stdout and "--port" in result.stdout and "--cache-capacity" in result.stdout
