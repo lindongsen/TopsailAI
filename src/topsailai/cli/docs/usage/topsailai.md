@@ -853,7 +853,7 @@ The channel has no replay. A subscriber receives only events produced after it s
 
 Excluding `tool_call.*` does not remove reasoning. The thought text lives in `llm.response.raw`'s `content` field, not in any `tool_call` event, so it survives every tool-call exclusion. What an exclusion removes is the tool payload: the result body, the duration, and the success flag.
 
-`--no-tool-calls` is the shorthand for `--exclude-event-types 'tool_call.start,tool_call.end'`. It deliberately names the two payload events instead of the `tool_call.*` wildcard, because `tool_call.warning` reports repeated tool use and is a diagnostic rather than a payload; the shorthand keeps it visible. The shorthand adds to an explicit exclusion list rather than replacing it.
+`--no-tool-calls` is the shorthand for `--exclude-event-types 'tool_call.start,tool_call.end,tool_call.denied'`. It deliberately names the three payload events instead of the `tool_call.*` wildcard, because `tool_call.warning` reports repeated tool use and is a diagnostic rather than a payload; the shorthand keeps it visible. A refused call is a payload, not a diagnostic: `tool_call.denied` carries the arguments the caller tried to use, so it is excluded with the other two. The shorthand adds to an explicit exclusion list rather than replacing it.
 
 Client-side exclusion saves screen output only. Excluded events still cross the socket and still occupy the subscriber queue, which is bounded and drops the oldest entry when full. The observable signal for that pressure is `event.channel.dropped` in `runtime info`; when it grows, reduce the server-side `--event-types` set instead of relying on exclusion.
 
@@ -861,7 +861,7 @@ Client-side exclusion saves screen output only. Excluded events still cross the 
 |---|---|
 | `--event-types` | Comma-separated server-side filter patterns such as `tool_call.*`; omitted means every type. A value that names no pattern is a usage error rather than "every type". |
 | `--exclude-event-types` | Comma-separated client-side exclusion patterns; omitted means exclude nothing. Applied after inclusion and before printing and counting. A value that names no pattern is a usage error rather than "exclude nothing". |
-| `--no-tool-calls` | Shorthand for excluding `tool_call.start` and `tool_call.end`; keeps `tool_call.warning`. Adds to an explicit exclusion list. |
+| `--no-tool-calls` | Shorthand for excluding `tool_call.start`, `tool_call.end` and `tool_call.denied`; keeps `tool_call.warning`. Adds to an explicit exclusion list. |
 | `--max-events` | Positive event count after which the call returns; bounded mode only. Counts printed events, never excluded ones. |
 | `--heartbeat-interval` | Positive seconds between heartbeats; default 10. |
 

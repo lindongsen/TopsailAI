@@ -151,9 +151,9 @@ def build_parser(control_actions=None):
                               "interrupted. events: reconnect after a link drop "
                               "and keep streaming until the target process exits"))
     parser.add_argument("--no-tool-calls", dest="no_tool_calls", action="store_true",
-                        help=("events: shorthand for excluding tool_call.start and "
-                              "tool_call.end. tool_call.warning is a diagnostic and "
-                              "is still printed"))
+                        help=("events: shorthand for excluding tool_call.start, "
+                              "tool_call.end and tool_call.denied. tool_call.warning "
+                              "is a diagnostic and is still printed"))
     parser.add_argument(
         "positionals", nargs="*", metavar="ACTION",
         help="send, btw, control ACTION_NAME, logs, events, info, or stop",
