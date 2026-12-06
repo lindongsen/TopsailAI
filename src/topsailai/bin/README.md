@@ -119,6 +119,23 @@ When using the generic dispatcher, keep the `topsailai_` command name consistent
 | `TOPSAILAI_ENABLED_TOOLS` | `ai_agent` | Comma-separated list of enabled tool patterns (default `*`). |
 | `TOPSAILAI_DISABLED_TOOLS` | `ai_agent` | Comma-separated list of disabled tools (default `sandbox_tool,hook_tool,subagent_tool`). |
 
+## Process Confinement
+
+`_sandbox_exec.sh` is a shared helper, not a command. Every wrapper sources it and
+calls `sandbox_reexec` before choosing an interpreter, so the confined environment
+is in place before any dispatch decision. When no configuration resolves, the
+helper returns and the wrapper runs unchanged.
+
+The confinement binary is **not** shipped in this repository. It is taken from
+`{TOPSAILAI_HOME}/bin/pnut` when that file is executable, otherwise from `PATH`.
+The agent workspace is preferred because it is the one location the operator
+controls per deployment and it survives a package upgrade. When a configuration
+resolves but no binary is found, startup aborts with exit status 78 rather than
+running unconfined.
+
+To install it, place an executable `pnut` at `{TOPSAILAI_HOME}/bin/pnut`. Nothing
+else in this directory needs to change.
+
 ## Notes
 
 - Do **not** edit compiled binaries directly; rebuild them from their source packages.

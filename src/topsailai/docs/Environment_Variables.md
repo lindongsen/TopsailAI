@@ -363,7 +363,9 @@ Local confinement wraps the agent process so the kernel refuses writes outside t
 | `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` | `""` | Literal configuration text used to confine the process. Takes precedence over the file variable and over the project configuration file. |
 | `TOPSAILAI_SANDBOX_ACTIVE` | `""` | Runtime only. Set to `1` inside the sandbox to prevent re-entry. Do not set manually. |
 
-Confinement is off by default. When enabled, resolution order is content, then file, then the project configuration file, then no confinement. The confinement binary is taken from the agent workspace `bin` folder when present, otherwise from the command search path.
+Confinement is off by default. When enabled, resolution order is content, then file, then the project configuration file, then no confinement.
+
+The confinement binary is not shipped in the repository. It is taken from `{TOPSAILAI_HOME}/bin/pnut` when that file is executable, otherwise from the command search path. The agent workspace is preferred because it is the one location the operator controls per deployment and it survives a package upgrade. When a configuration resolves but no binary is found, startup aborts with exit status 78 instead of running unconfined.
 
 ## CLI Configuration
 

@@ -177,3 +177,32 @@ place configuration happens, and the omission is silent — the code works becau
 is compiled in, so no test fails and nothing looks wrong. Requiring both locations makes the
 configuration surface and the reference agree, and makes the gap detectable by reading either
 file.
+
+## A real-scenario test means a mock LLM server plus a tmux-driven agent
+
+Trigger: the Human required on 2026-12-06 that a real-scenario test be run by
+starting a mock LLM server, launching the agent inside tmux, and sending messages
+through tmux, and required this method be recorded in project memory:
+"启动一个mock llm server，再用tmux去启动agent，使用这个mock llm server，通过tmux给这个agent发消息去模拟真实场景。这个可以说是真实场景测试了，毕竟只是大模型服务mock而已，而且这种测试方式很灵活，可靠，这个测试方式要记到项目记忆里".
+
+Action: when a capability needs end-to-end evidence, drive the real entry point
+inside tmux against `tests/mock/llm_mock_server.py` over the real HTTP protocol,
+and type the input with `tmux send-keys`. Only the model service is mocked; the
+wrapper, the launcher, the chat loop, the session store, the tool registry and the
+terminal all stay inside the assertion boundary. Read readiness by polling the
+pane log for the prompt, never by sleeping, and assert on the provider's
+`/debug/state` request count and captured bodies rather than on the pane text
+alone. Put the session name and the session id under a per-process suffix so two
+runs cannot collide, and stop the exact tmux session and the exact mock server in
+`finally`.
+
+Why this prevents recurrence: a unit test proves a function, and a BDD scenario
+proves a decision, but neither proves that the assembled program works. The
+failures that matter most in this project — an unreachable provider, a dropped
+credential, a confinement that silently does not apply — appear only when the real
+process runs against a real transport. Mocking the model service is what makes
+that affordable and deterministic, because the reply, the cache behaviour and the
+timing are all under the test's control, while everything the test is actually
+about remains real. The tmux requirement is not cosmetic: an interactive agent
+reads from a terminal, so a plain subprocess hangs, loses prompts, or exits on
+EOF, and the resulting evidence would not describe the path a human uses.
