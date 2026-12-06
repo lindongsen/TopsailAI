@@ -1330,3 +1330,174 @@ class TestWrapperInvocation:
             "the wrapper resolves its own directory through readlink, so the "
             "re-exec target must be the real path"
         )
+
+
+TEMPLATE = Path(__file__).resolve().parents[2] / ".topsailai" / "pnut.toml"
+
+
+def _template_text() -> str:
+    """Return the shipped template with comment lines removed."""
+    lines = []
+    for line in TEMPLATE.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _template_keep_list() -> list[str]:
+    """Return the entries of the shipped template environment allowlist."""
+    text = _template_text()
+    start = text.index("keep = [")
+    end = text.index("]", start)
+    body = text[start + len("keep = ["):end]
+    return [item.strip().strip('"') for item in body.replace("\n", " ").split(",") if item.strip()]
+
+
+class TestShippedTemplate:
+    """The committed template must stay usable, not merely parseable.
+
+    Two defects reached a working tree before these tests existed, and both were
+    invisible to every other check: the template parsed, the helper rendered it,
+    and pnut started. The damage appeared only at runtime, as an unreachable
+    provider and as an agent that started with no endpoint and no key. A
+    regression here is silent, so the template itself is asserted.
+    """
+
+    def test_template_exists(self):
+        """The project configuration the helper looks for must be committed."""
+        assert TEMPLATE.is_file(), f"missing project template at {TEMPLATE}"
+
+    def test_template_keeps_the_host_network(self):
+        """net = true makes every provider unreachable, including a local mock.
+
+        A fresh network namespace carries only a loopback interface, so a
+        confined agent cannot reach any endpoint. Confinement here is a
+        filesystem boundary, and network isolation is a separate decision.
+        """
+        text = _template_text()
+        assert "net = false" in text, (
+            "the template must keep the host network namespace, otherwise no "
+            "provider is reachable from the confined agent"
+        )
+        assert "net = true" not in text, (
+            "net = true leaves the agent with no reachable provider"
+        )
+
+    def test_template_clears_the_environment(self):
+        """The allowlist is only meaningful when the environment is cleared."""
+        assert "clear = true" in _template_text(), (
+            "clear = true is what makes the keep list an allowlist; without it "
+            "every inherited variable reaches the agent"
+        )
+
+    def test_template_keeps_the_provider_variables(self):
+        """A dropped provider variable looks like a provider failure.
+
+        The agent would start with no endpoint and no key, and the operator
+        would debug the model service instead of the confinement.
+        """
+        keep = _template_keep_list()
+        required = [
+            "OPENAI_API_BASE",
+            "OPENAI_BASE_URL",
+            "OPENAI_API_KEY",
+            "OPENAI_MODEL",
+            "LLM_RESPONSE_STREAM",
+            "TOPSAILAI_MODEL_SETTINGS",
+        ]
+        missing = [name for name in required if name not in keep]
+        assert not missing, (
+            f"the allowlist drops {missing}, so the confined agent starts "
+            "without a usable provider configuration"
+        )
+
+    def test_template_keeps_the_startup_switches(self):
+        """The chat loop reads these at startup, so they must survive."""
+        keep = _template_keep_list()
+        required = [
+            "TOPSAILAI_HOME",
+            "TOPSAILAI_PWD",
+            "TOPSAILAI_PROJECT_WORKSPACE",
+            "TOPSAILAI_INTERACTIVE_MODE",
+            "TOPSAILAI_SESSION_ID",
+            "SESSION_ID",
+            "PYTHONPATH",
+        ]
+        missing = [name for name in required if name not in keep]
+        assert not missing, f"the allowlist drops the startup variables {missing}"
+
+    def test_template_allowlist_still_excludes_unknown_variables(self):
+        """Widening the allowlist must not turn it into a pass-through."""
+        keep = _template_keep_list()
+        assert "PATH" not in keep, (
+            "PATH is set by the sandbox itself, so inheriting it would let the "
+            "caller choose which binaries the confined process runs"
+        )
+        assert len(keep) < 80, (
+            "an allowlist this wide is no longer a boundary; add a variable only "
+            "when the confined process actually reads it"
+        )
+
+    def test_template_declares_seccomp_before_the_first_mount(self):
+        """pnut captures every following key into a TOML array of tables."""
+        text = _template_text()
+        seccomp = text.index("seccomp_policy")
+        first_mount = text.index("[[mount]]")
+        assert seccomp < first_mount, (
+            "seccomp_policy must precede the first [[mount]], otherwise the "
+            "array of tables swallows it and the policy is silently absent"
+        )
+
+    def test_template_never_binds_the_root_as_a_destination(self):
+        """pnut trims a root destination to an empty string and fails.
+
+        The destination is trimmed of its leading slash, so "/" becomes "" and no
+        directory is created; the mount then fails with ENOENT. Every top-level
+        directory is listed explicitly instead.
+        """
+        text = _template_text()
+        assert 'dst = "/"' not in text, (
+            "a root destination is broken in pnut 0.2.1; list each top-level "
+            "directory instead"
+        )
+
+    def test_template_carries_no_host_specific_path(self):
+        """The template is a public file, so it holds tokens, not real paths."""
+        text = _template_text()
+        forbidden = ["/TopsailAI", "/opt/git", "/home/topsail", "/root/"]
+        found = [path for path in forbidden if path in text]
+        assert not found, (
+            f"the template embeds the host-specific paths {found}; every path "
+            "must be a @TOKEN@ replaced at launch time"
+        )
+
+    def test_template_tokens_are_all_substituted(self):
+        """Every token in the template must be one the renderer replaces."""
+        text = _template_text()
+        known = {
+            "@TOPSAILAI_HOME@",
+            "@PROJECT_WORKSPACE@",
+            "@REPO_ROOT@",
+            "@GIT_DIR@",
+            "@GIT_COMMON_DIR@",
+            "@VENV_DIR@",
+            "@UV_PYTHON_DIR@",
+            "@INSTALL_ROOT@",
+        }
+        import re
+
+        used = set(re.findall(r"@[A-Z_]+@", text))
+        unknown = used - known
+        assert not unknown, (
+            f"the template uses {unknown}, which the renderer does not replace, "
+            "so the literal token would be handed to pnut as a path"
+        )
+
+    def test_template_grants_only_the_documented_capability(self):
+        """The capability set is the second line of defence, so it stays minimal."""
+        text = _template_text()
+        assert 'keep = ["CAP_DAC_OVERRIDE"]' in text, (
+            "the sandbox runs as uid 0 against a git directory owned by another "
+            "uid, so CAP_DAC_OVERRIDE is required and nothing else is"
+        )
