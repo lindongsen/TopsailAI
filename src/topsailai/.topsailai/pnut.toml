@@ -85,6 +85,13 @@ clear = true
 # looks like a provider failure rather than a confinement mistake. The LLM client
 # variables are therefore listed explicitly, together with the switches the
 # wrappers and the chat loop read at startup.
+#
+# The team variables are listed for the same reason. A manager launches each
+# member through a generated .agent script, and the member inherits this
+# namespace, so it never re-enters the sandbox and never re-reads a
+# configuration. Anything dropped here is therefore dropped for the member too:
+# without TOPSAILAI_TEAM_PATH the manager cannot list its members at all, and
+# without TOPSAILAI_PLUGIN_TOOLS the ai_team tool itself is never registered.
 keep = ["TERM", "LANG", "LC_ALL", "TZ", "TMPDIR", "USER", "LOGNAME", "SHELL",
         "TOPSAILAI_HOME", "TOPSAILAI_PWD", "TOPSAILAI_PROJECT_WORKSPACE",
         "TOPSAILAI_PROJECT_FOLDER", "SESSION_ID", "TOPSAILAI_SESSION_ID",
@@ -105,7 +112,19 @@ keep = ["TERM", "LANG", "LC_ALL", "TZ", "TMPDIR", "USER", "LOGNAME", "SHELL",
         "TOPSAILAI_AUTO_CONTINUE_ON_INJECT_MESSAGE",
         "TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_ENABLED",
         "TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_FILE",
-        "TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_SOURCE"]
+        "TOPSAILAI_AGENT2LLM_INJECT_MESSAGE_SOURCE",
+        "TOPSAILAI_TEAM_PATH", "TOPSAILAI_PLUGIN_TOOLS",
+        "TOPSAILAI_TEAM_PROMPT", "TOPSAILAI_TEAM_ENV_KEYS",
+        "TOPSAILAI_TEAM_MANAGER_NAME", "TOPSAILAI_TEAM_MANAGER_ONLY_AGENT",
+        "TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE",
+        "TOPSAILAI_TEAM_SESSION_HEAD_AND_TAIL_OFFSET",
+        "TOPSAILAI_TEAM_PARALLEL_AGENTS_ENABLED",
+        "TOPSAILAI_TEAM_PARALLEL_AGENTS_MAX_CONCURRENCY",
+        "TOPSAILAI_TEAM_ASYNC_AGENTS_ENABLED",
+        "TOPSAILAI_TEAM_ASYNC_MAX_CONCURRENCY",
+        "TOPSAILAI_TEAM_ASYNC_MAX_RECORDS",
+        "TOPSAILAI_TEAM_ASYNC_WAIT_POLL_SECONDS",
+        "TOPSAILAI_TEAM_ASYNC_DETAIL_MAX_CHARS"]
 
 # Values the sandbox sets for itself.
 #
@@ -115,11 +134,17 @@ keep = ["TERM", "LANG", "LC_ALL", "TZ", "TMPDIR", "USER", "LOGNAME", "SHELL",
 # a writable cache. TOPSAILAI_SANDBOX_ACTIVE is the fast nesting latch;
 # _sandbox_exec.sh also checks uid_map, so a caller cannot disable the guard by
 # unsetting it.
+#
+# PATH carries the workspace bin directory because a team member is launched
+# through a generated .agent script that ends with a bare `team_agent "$@"`.
+# Without this entry the member dies with "team_agent: command not found", which
+# reads as a missing installation rather than a confinement mistake. The
+# virtualenv stays first so the confined interpreter is still the one chosen.
 [env.set]
 HOME = "/sandbox-home"
 UV_NO_DEV = "1"
 TOPSAILAI_SANDBOX_ACTIVE = "1"
-PATH = "@VENV_DIR@/bin:/usr/local/bin:/usr/bin:/bin"
+PATH = "@VENV_DIR@/bin:@PROJECT_WORKSPACE@/bin:/usr/local/bin:/usr/bin:/bin"
 
 [rlimits]
 nofile = 4096

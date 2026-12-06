@@ -1427,6 +1427,65 @@ class TestShippedTemplate:
         missing = [name for name in required if name not in keep]
         assert not missing, f"the allowlist drops the startup variables {missing}"
 
+    def test_template_keeps_the_team_variables(self):
+        """A dropped team variable stops the manager before it can delegate.
+
+        The manager launches each member through a generated .agent script, and
+        the member inherits this namespace, so it never re-enters the sandbox and
+        never re-reads a configuration. A name missing from this allowlist is
+        therefore missing for the member as well: without TOPSAILAI_TEAM_PATH the
+        manager cannot list its members at all, and without TOPSAILAI_PLUGIN_TOOLS
+        the ai_team tool is never registered, so the manager starts with no way to
+        delegate and the failure reads as a missing installation.
+        """
+        keep = _template_keep_list()
+        required = [
+            "TOPSAILAI_TEAM_PATH",
+            "TOPSAILAI_PLUGIN_TOOLS",
+            "TOPSAILAI_TEAM_PROMPT",
+            "TOPSAILAI_TEAM_ENV_KEYS",
+            "TOPSAILAI_TEAM_MANAGER_NAME",
+            "TOPSAILAI_TEAM_MANAGER_ONLY_AGENT",
+            "TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE",
+            "TOPSAILAI_TEAM_SESSION_HEAD_AND_TAIL_OFFSET",
+            "TOPSAILAI_TEAM_PARALLEL_AGENTS_ENABLED",
+            "TOPSAILAI_TEAM_PARALLEL_AGENTS_MAX_CONCURRENCY",
+            "TOPSAILAI_TEAM_ASYNC_AGENTS_ENABLED",
+            "TOPSAILAI_TEAM_ASYNC_MAX_CONCURRENCY",
+            "TOPSAILAI_TEAM_ASYNC_MAX_RECORDS",
+            "TOPSAILAI_TEAM_ASYNC_WAIT_POLL_SECONDS",
+            "TOPSAILAI_TEAM_ASYNC_DETAIL_MAX_CHARS",
+        ]
+        missing = [name for name in required if name not in keep]
+        assert not missing, (
+            f"the allowlist drops the team variables {missing}, so a confined "
+            "manager cannot list its members or register the ai_team tool"
+        )
+
+    def test_template_path_reaches_the_workspace_bin(self):
+        """A member is launched by a bare name, so PATH must reach bin/.
+
+        The spawn site resolves the member as a bare relative name and executes
+        it without a path, and the generated .agent script ends with a bare
+        `team_agent "$@"`. Both are PATH lookups, so a PATH without the workspace
+        bin directory makes every member die with "command not found" while the
+        manager itself keeps running.
+        """
+        text = _template_text()
+        assert "@PROJECT_WORKSPACE@/bin" in text, (
+            "PATH must contain @PROJECT_WORKSPACE@/bin, otherwise a member "
+            "launched by bare name cannot find team_agent"
+        )
+        path_line = next(
+            line for line in text.splitlines() if line.startswith("PATH = ")
+        )
+        assert path_line.index("@VENV_DIR@/bin") < path_line.index(
+            "@PROJECT_WORKSPACE@/bin"
+        ), (
+            "the virtualenv must stay ahead of the workspace bin directory so "
+            "the confined interpreter is still the one chosen"
+        )
+
     def test_template_allowlist_still_excludes_unknown_variables(self):
         """Widening the allowlist must not turn it into a pass-through."""
         keep = _template_keep_list()
