@@ -167,6 +167,40 @@ Mount the whole repository read-only first, then the writable exceptions on top.
 pnut applies entries in order, so a writable bind must follow the read-only bind
 that covers the same path.
 
+## The shared home is pinned before confinement
+
+The configuration rewrites `HOME` to a private scratch directory so git reads a
+temporary `safe.directory` override instead of the operator's real git config.
+That rewrite is deliberate and must stay.
+
+The consequence is that a home resolved from `HOME` *after* confinement names a
+directory no other process can see. An unset or empty `TOPSAILAI_HOME` therefore
+used to resolve to the scratch home, and every session file — stdout, events,
+meta, socket, pipe, stats — landed in a tmpfs that disappears with the sandbox.
+The host CLI reads the shared home, so the session was invisible to
+`workspace list` even though the agent was running normally.
+
+Both confinement entry points now export the resolved shared home before
+exec'ing pnut, through one helper `_sandbox_home` that the renderer also uses, so
+the value the template is rendered with and the value the confined process
+receives cannot diverge. `HOME` is left untouched, so the git override keeps
+working.
+
+An empty `TOPSAILAI_HOME` counts as unset here, matching the resolver in
+`cli_topsailai/paths.py`. A value supplied by `.env` is loaded with
+`override=False`, so the exported value wins and the confined agent writes to the
+same home the host CLI reads.
+
+### What this does not fix
+
+The sandbox creates a PID namespace, so the PID an agent records is
+namespace-local. A host-side `workspace kill` would signal whatever host process
+holds that number, which may be an unrelated process or a kernel thread. Listing,
+reading logs, sending messages and control instructions all work, because the
+control socket is addressed by the same recorded PID and answers across the
+namespace boundary. Stopping a sandboxed agent by PID is not safe and needs a
+separate decision.
+
 ## Extra mounts
 
 A machine-specific directory such as a plugin or team workspace cannot be

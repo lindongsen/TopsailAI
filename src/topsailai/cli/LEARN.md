@@ -1725,3 +1725,44 @@ real cause before touching the data. Measure live bytes against free pages
 before choosing "reclaim space" over "raise the limit": a file that is mostly
 live data cannot be fixed by compaction, and an unmeasured choice here would
 have destroyed nothing while leaving the failure in place.
+
+## A confinement rewrite of HOME silently relocates every default derived from it
+
+### Trigger
+
+An agent launched through pnut never appeared in `workspace list`, even though
+`TOPSAILAI_HOME` was mounted read-write and the agent was running normally. Its
+session files were all present, but under `/sandbox-home/.topsailai/`, a tmpfs
+that does not exist on the host.
+
+### Root cause
+
+Three independent facts combined into one wrong path. The agent home's `.env`
+carries `TOPSAILAI_HOME=""`, an empty string rather than an absent variable.
+`cli_topsailai/paths.py` tests `if env_home:`, so empty is falsy and the resolver
+falls through to `HOME`. The pnut configuration then sets `HOME=/sandbox-home`,
+deliberately, so git reads a scratch `safe.directory` override. The default was
+therefore computed from a value the confinement layer had already rewritten.
+
+The mount was never the problem: the template already declares
+`@TOPSAILAI_HOME@` with `read_only = false`, and a real sandbox reported
+`rw,relatime` with a successful write to both the home and `workspace/task`.
+
+### Detection gap
+
+The failure looks like a listing defect, so the first investigation went to
+`workspace list` and to the mount table, both of which were correct. Nothing
+compares "the home the confined process resolved" against "the home the host CLI
+reads", so the two could diverge silently. The empty `.env` value also hid the
+problem: it is indistinguishable from unset at the resolver, and it is invisible
+in `/proc/<pid>/environ` because dotenv injects it after exec.
+
+### Prevention rule
+
+When a confinement layer rewrites an environment variable, every default derived
+from that variable must be resolved before confinement and passed explicitly.
+Export the resolved value at the entry point rather than relying on the confined
+process to recompute it, and keep the rewrite itself intact so the reason it
+exists still holds. Prove the fix by reading the value from inside the sandbox
+and by writing a file there that the host can then see; a mount table and a
+writable bind are not evidence that the program used them.

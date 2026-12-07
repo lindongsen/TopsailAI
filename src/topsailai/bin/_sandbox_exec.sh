@@ -427,7 +427,8 @@ _sandbox_append_mounts() {
 _sandbox_render() {
   local template="$1"
   local output="$2"
-  local home="${TOPSAILAI_HOME:-${HOME}/.topsailai}"
+  local home
+  home="$(_sandbox_home)"
   local ws
   ws="$(_sandbox_workspace)"
 
@@ -717,6 +718,16 @@ _sandbox_config() {
   return 0
 }
 
+# Print the shared agent home, resolving the same default the renderer uses.
+#
+# The pnut configuration rewrites HOME to a private scratch directory, so a home
+# resolved from HOME after confinement names a directory no other process can
+# see. Callers resolve it here, before confinement, so the value comes from the
+# operator's real environment and matches what the template was rendered with.
+_sandbox_home() {
+  printf '%s' "${TOPSAILAI_HOME:-${HOME}/.topsailai}"
+}
+
 # Print the pnut executable to use, or nothing when it is unavailable.
 #
 # The agent home carries its own bin directory so a host does not need a
@@ -725,7 +736,8 @@ _sandbox_config() {
 # survives a package upgrade. PATH remains the fallback so a distribution
 # package or a developer build keeps working unchanged.
 _sandbox_pnut() {
-  local home="${TOPSAILAI_HOME:-${HOME}/.topsailai}"
+  local home
+  home="$(_sandbox_home)"
   local candidate="${home}/bin/pnut"
   if [ -x "${candidate}" ]; then
     printf '%s' "${candidate}"
@@ -786,6 +798,11 @@ sandbox_exec() {
   pnut="$(_sandbox_pnut)"
   [ -n "${pnut}" ] || _sandbox_no_pnut "${config}"
 
+  # Pin the shared agent home before entering the sandbox, for the same reason
+  # sandbox_reexec does: the configuration rewrites HOME, so an unset or empty
+  # TOPSAILAI_HOME would otherwise resolve to the sandbox's private scratch home.
+  export TOPSAILAI_HOME="$(_sandbox_home)"
+
   exec "${pnut}" --config "${config}" -- "$@"
 }
 
@@ -813,6 +830,13 @@ sandbox_reexec() {
   local pnut
   pnut="$(_sandbox_pnut)"
   [ -n "${pnut}" ] || _sandbox_no_pnut "${config}"
+
+  # The sandbox rewrites HOME to a private scratch directory, so an unset or
+  # empty TOPSAILAI_HOME would resolve to that scratch home instead of the
+  # shared one, and every session file would land in a tmpfs that no other
+  # process can see. Pin the value the template was rendered with, so the
+  # confined agent writes to the same home the host CLI reads.
+  export TOPSAILAI_HOME="$(_sandbox_home)"
 
   exec "${pnut}" --config "${config}" -- "$@"
 }
