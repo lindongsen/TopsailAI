@@ -25,6 +25,7 @@ import time
 import typing
 
 from topsailai.utils.env_tool import get_history_load_max_entries, resolve_python_interpreter
+from topsailai.utils.print_tool import print_warning
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +37,35 @@ logger = logging.getLogger(__name__)
 # instead of an unbounded prompt loop.
 MAX_INPUT_RETRY_COUNT = 999
 
+# Length of one select() slice while an idle wakeup callback is installed, and
+# the terminal helper's watchdog tick. The two values are deliberately equal:
+# the helper reports the typing state once per tick, so the parent must poll at
+# the same cadence to observe a change within one tick. A shorter slice would
+# only add wakeups without new information.
+AUTO_CONTINUE_POLL_INTERVAL_SECONDS = 0.2
+
+# Upper bound on how many status bytes are drained per poll. The value is the
+# kernel pipe capacity, so one drain always empties a full pipe.
+STATUS_DRAIN_LIMIT = 65536
+
 
 class InputTimeoutError(TimeoutError):
     """Raised when :func:`input_with_timeout` exceeds the requested timeout."""
+
+
+class InputWakeup(Exception):
+    """Raised when an idle input wait must hand control back to the caller.
+
+    :func:`input_from_pipe` raises this instead of returning a value, because
+    no input arrived: the caller's ``on_idle`` callback reported that work is
+    waiting elsewhere. Returning an empty string would be indistinguishable
+    from a closed channel, and every caller already treats an empty result as
+    "no message", so the condition needs its own type.
+
+    The exception is intentionally not a subclass of :class:`EOFError`: a
+    caller that catches ``EOFError`` ends the session, while a wakeup must
+    continue it.
+    """
 
 
 if typing.TYPE_CHECKING:
@@ -747,6 +774,22 @@ def _restore_fd_flags(fd: int, original: int) -> None:
         pass
 
 
+def _is_stdout_terminal() -> bool:
+    """Return whether stdout is a terminal.
+
+    Readline only enters its editing mode when stdout is a terminal, so
+    ``readline.get_line_buffer()`` stays empty when stdout is redirected. The
+    typing report depends on that buffer, so this predicate decides whether the
+    suppression can work at all. Any failure to inspect stdout is treated as
+    "not a terminal", because that is the safe answer: it warns rather than
+    silently claiming a capability that may not exist.
+    """
+    try:
+        return bool(sys.stdout.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
 def _read_available(fd: int) -> bytes:
     """Read available data from a non-blocking file descriptor."""
     try:
@@ -759,6 +802,40 @@ def _read_available(fd: int) -> bytes:
         raise
 
 
+def _drain_status(fd: int) -> tuple[bytes | None, bool]:
+    """Drain every pending status byte and report the newest one plus EOF.
+
+    The helper reports its typing state once per tick, so a poll that arrives
+    late finds several reports queued. Only the last one describes the present,
+    and keeping an older byte would leave the state one or more ticks behind.
+    Reading a single byte per poll has the same defect in the other direction:
+    the backlog then grows without bound while the state stays stale.
+
+    Returns:
+        A ``(newest, eof)`` pair. ``newest`` is the last byte read, or ``None``
+        when nothing was pending. ``eof`` is ``True`` when the pipe reported
+        end-of-file, which means the helper exited: the caller must stop
+        watching this descriptor, because leaving it in the select set makes
+        ``select()`` return immediately forever. EOF is reported separately
+        from ``newest`` because a drain can read a final report and then hit
+        EOF in the same call, and both facts must reach the caller.
+    """
+    newest: bytes | None = None
+    for _ in range(STATUS_DRAIN_LIMIT):
+        try:
+            data = os.read(fd, STATUS_DRAIN_LIMIT)
+        except BlockingIOError:
+            break
+        except OSError as exc:
+            if exc.errno == errno.EAGAIN:
+                break
+            raise
+        if not data:
+            return newest, True
+        newest = data[-1:]
+    return newest, False
+
+
 def _spawn_terminal_input_subprocess(
     prompt: str,
     *,
@@ -768,6 +845,7 @@ def _spawn_terminal_input_subprocess(
     completion_file: str | None = None,
     max_entries: int | None = None,
     output: TextIO | None = None,
+    status_write_fd: int | None = None,
 ) -> tuple[subprocess.Popen | None, int]:
     """Spawn a helper process that reads a terminal line and forwards it.
 
@@ -806,6 +884,12 @@ def _spawn_terminal_input_subprocess(
     max_entries:
         Maximum number of recent history entries to load. ``None`` uses the
         configured default.
+    status_write_fd:
+        Optional write end of a pipe the helper uses to report whether the
+        human is currently typing. The caller creates the pipe and keeps the
+        read end, because the helper's return shape is a two-tuple that
+        existing callers unpack positionally. When ``None`` the helper reports
+        nothing and the parent never learns the typing state.
 
     Returns
     -------
@@ -829,6 +913,24 @@ def _spawn_terminal_input_subprocess(
 
     read_fd, write_fd = os.pipe()
     expected_parent_pid = os.getpid()
+    watchdog_interval = AUTO_CONTINUE_POLL_INTERVAL_SECONDS
+
+    if status_write_fd is not None:
+        # The helper writes from inside a signal handler, so a blocking write
+        # would freeze the terminal once the pipe fills. Non-blocking makes a
+        # full pipe drop the byte instead, and the next tick resends it.
+        _set_nonblocking(status_write_fd)
+        # Typing detection reads readline's line buffer, and readline only
+        # enters its editing mode when stdout is a terminal. With stdout
+        # redirected to a pipe or a file the buffer stays empty forever, so the
+        # helper reports idle on every tick and the wakeup fires while the human
+        # is typing. Nothing else reports that, so warn once here rather than
+        # let the suppression fail silently.
+        if not _is_stdout_terminal():
+            print_warning(
+                "Typing detection is unavailable because stdout is not a "
+                "terminal; an idle wakeup may interrupt an in-progress line"
+            )
 
     helper = textwrap.dedent(
         f'''import json
@@ -839,13 +941,14 @@ import sys
 import termios
 
 write_fd = {write_fd}
+status_write_fd = {status_write_fd}
 prompt = {prompt!r}
 timeout = {timeout!r}
 history_file = {history_file!r}
 completion_file = {completion_file!r}
 max_entries = {max_entries!r}
 expected_parent_pid = {expected_parent_pid}
-watchdog_interval = 1.0
+watchdog_interval = {watchdog_interval!r}
 
 def _restore_termios():
     try:
@@ -857,6 +960,23 @@ def _exit_helper():
     _restore_termios()
     sys.exit(0)
 
+def _report_typing():
+    # Report the typing state once per tick, unconditionally. Reporting only
+    # on change would make "helper alive but silent" indistinguishable from
+    # "human stopped typing", so the parent could never tell a stale state
+    # from a current one. A dropped byte is harmless because the next tick
+    # sends the state again.
+    if status_write_fd is None:
+        return
+    try:
+        typing = bool(readline.get_line_buffer())
+        os.write(status_write_fd, b"1" if typing else b"0")
+    except OSError:
+        # A full pipe (EAGAIN) or a closed reader (EPIPE) must never block or
+        # kill the helper: blocking here would freeze the terminal inside a
+        # signal handler, and the next tick resends the state anyway.
+        pass
+
 def _alarm_handler(signum, frame):
     if timeout is not None:
         _exit_helper()
@@ -866,6 +986,7 @@ def _alarm_handler(signum, frame):
         termios.tcgetattr(0)
     except Exception:
         _exit_helper()
+    _report_typing()
     signal.setitimer(signal.ITIMER_REAL, watchdog_interval)
 
 def _term_handler(signum, frame):
@@ -999,6 +1120,8 @@ else:
             "pass_fds": [write_fd],
             "env": helper_env,
         }
+        if status_write_fd is not None:
+            popen_kwargs["pass_fds"].append(status_write_fd)
         if stdin_fd is not None:
             popen_kwargs["stdin"] = stdin_fd
         proc = subprocess.Popen(
@@ -1006,6 +1129,10 @@ else:
             **popen_kwargs,
         )
         os.close(write_fd)
+        if status_write_fd is not None:
+            # The helper owns the only remaining write end, so a closed status
+            # pipe is exactly the signal that the helper has exited.
+            os.close(status_write_fd)
         return proc, read_fd
     except OSError:  # pragma: no cover - process spawn may fail in restricted envs
         os.close(read_fd)
@@ -1024,6 +1151,8 @@ def input_from_pipe(
     cleanup_pipe: bool = True,
     history_file: str | None = None,
     completion_file: str | None = None,
+    on_idle: typing.Callable[[], bool] | None = None,
+    idle_interval: float | None = None,
 ) -> str:
     """Read a message from a named pipe (FIFO).
 
@@ -1086,6 +1215,15 @@ def input_from_pipe(
         helper's readline history.
     completion_file:
         Optional path to a JSON file containing TAB completion candidates.
+    on_idle:
+        Optional callback invoked when one *idle_interval* slice passes with no
+        input and the human is not typing. Returning ``True`` raises
+        :class:`InputWakeup` so the caller can act on work that is waiting
+        elsewhere instead of blocking until the human types. When ``None`` the
+        wait is a single blocking ``select()`` and behaviour is unchanged.
+    idle_interval:
+        Length in seconds of one idle slice. Only used when *on_idle* is set.
+        ``None`` uses :data:`AUTO_CONTINUE_POLL_INTERVAL_SECONDS`.
 
     Returns
     -------
@@ -1099,6 +1237,8 @@ def input_from_pipe(
         If *timeout* seconds pass without receiving any data.
     EOFError:
         If *raise_eof_error* is ``True`` and the EOF marker is detected.
+    InputWakeup:
+        If *on_idle* reports that work is waiting elsewhere.
     """
     if getattr(os, "mkfifo", None) is None:
         raise NotImplementedError("Named pipes are not supported on this platform")
@@ -1120,6 +1260,8 @@ def input_from_pipe(
     pipe_fd: int | None = None
     terminal_helper: subprocess.Popen | None = None
     helper_read_fd: int | None = None
+    status_read_fd: int | None = None
+    status_write_fd: int | None = None
 
     def _maybe_return_single_line(
         decoded: str, eof_seen: bool = False
@@ -1177,6 +1319,12 @@ def input_from_pipe(
         # Open the FIFO non-blocking so select can poll it.
         pipe_fd = os.open(pipe_path, os.O_RDONLY | os.O_NONBLOCK)
 
+        # The status pipe carries one byte per helper tick describing whether
+        # the human is typing. The caller creates it so the helper's return
+        # shape stays a two-tuple, which existing callers unpack positionally.
+        if on_idle is not None:
+            status_read_fd, status_write_fd = os.pipe()
+
         # If stdin is a real terminal, spawn a helper that owns terminal input.
         # The helper writes to a separate pipe, so the main loop can monitor
         # both the FIFO and the terminal without blocking on either.
@@ -1189,7 +1337,12 @@ def input_from_pipe(
                     stdin_fd=stdin_fd,
                     history_file=history_file,
                     completion_file=completion_file,
+                    status_write_fd=status_write_fd,
                 )
+                # The helper now owns the only write end. Keeping a copy here
+                # would hide the helper's exit, because the pipe would never
+                # report EOF.
+                status_write_fd = None
         except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
             pass
 
@@ -1203,12 +1356,24 @@ def input_from_pipe(
             # which is false in exactly this non-interactive case.
             print(prompt, flush=True)
 
+        if status_read_fd is not None:
+            _set_nonblocking(status_read_fd)
+
         chunks: list[bytes] = []
         # Bytes received from the terminal helper. A long line arrives in
         # several reads, so they are accumulated until the newline is seen.
         helper_chunks: list[bytes] = []
         deadline = None if timeout is None else time.monotonic() + float(timeout)
         pipe_closed = False
+        # Typing state reported by the helper. It is only meaningful while the
+        # status pipe is open: once the helper exits, its last report is no
+        # longer evidence of anything, so the state is reset to idle.
+        typing = False
+        slice_seconds = (
+            _normalize_poll_interval(idle_interval)
+            if idle_interval is not None
+            else AUTO_CONTINUE_POLL_INTERVAL_SECONDS
+        )
 
         while True:
             remaining = None
@@ -1221,22 +1386,54 @@ def input_from_pipe(
                     )
                 remaining = max(remaining, 0.0)
 
+            # The idle slice applies only when no deadline is configured. A
+            # caller that asked for a timeout keeps its original single-wait
+            # semantics, so it receives a TimeoutError rather than a wakeup.
+            slice_wait = remaining
+            if on_idle is not None and deadline is None:
+                slice_wait = slice_seconds
+
             fds = []
             if not pipe_closed:
                 fds.append(pipe_fd)
             if helper_read_fd is not None:
                 fds.append(helper_read_fd)
-            if not fds:
-                # Every input channel has closed, so no further data can arrive.
+            if status_read_fd is not None:
+                fds.append(status_read_fd)
+            # Only the FIFO and the terminal helper can deliver a message. The
+            # status pipe reports typing, so it must never keep the loop alive
+            # on its own once every input channel has closed.
+            if pipe_closed and helper_read_fd is None:
                 break
 
             try:
-                ready, _, _ = select.select(fds, [], [], remaining)
+                ready, _, _ = select.select(fds, [], [], slice_wait)
             except OSError as exc:  # pragma: no cover - fd closed unexpectedly
                 _clear_leftover_buffer(pipe_path)
                 raise TimeoutError(
                     f"No data received from pipe within {timeout} seconds"
                 ) from exc
+
+            # The typing state is observed before any wakeup decision in the
+            # same iteration, because it decides whether that decision may run.
+            if status_read_fd is not None and status_read_fd in ready:
+                newest, status_eof = _drain_status(status_read_fd)
+                if newest is not None:
+                    typing = newest == b"1"
+                if status_eof:
+                    # The helper exited, so its last report is no longer
+                    # evidence of anything. Resetting here, before the wakeup
+                    # check below, is what lets the feature recover: a state
+                    # left stuck at "typing" would disable the check for the
+                    # rest of the session. The descriptor is closed and dropped
+                    # because a readable EOF descriptor makes select() return
+                    # immediately forever.
+                    typing = False
+                    try:
+                        os.close(status_read_fd)
+                    except OSError:
+                        pass
+                    status_read_fd = None
 
             # Pipe input has priority.  If data arrived, accumulate it and
             # return immediately when a complete result is ready.
@@ -1299,6 +1496,35 @@ def input_from_pipe(
                 # Return empty string for normal EOF.
                 return ""
 
+            # Idle wakeup. It runs only when no input arrived in this slice and
+            # the human is not typing, because a wakeup would otherwise
+            # interrupt an in-progress line: the helper owns the terminal and
+            # the typed text is only delivered on Enter.
+            #
+            # The test is "no input descriptor was ready", not "nothing was
+            # ready": the status pipe reports on every tick, so it is ready
+            # almost always and would otherwise suppress this check forever.
+            #
+            # A half-received message also disables the check. The pipe branch
+            # above returns as soon as a complete message is ready, so reaching
+            # here with accumulated chunks means the writer is mid-message; a
+            # wakeup would abandon that message and the caller would start a
+            # turn while the rest of the payload is still arriving.
+            #
+            # A configured timeout also disables the check. That caller asked
+            # for one bounded wait and expects TimeoutError, so handing control
+            # back with a different exception would change its contract.
+            input_ready = (
+                (not pipe_closed and pipe_fd in ready)
+                or (helper_read_fd is not None and helper_read_fd in ready)
+            )
+            if on_idle is not None and deadline is None and not input_ready:
+                if not typing and not chunks and not helper_chunks:
+                    if on_idle():
+                        raise InputWakeup(
+                            "idle input wait handed control back to the caller"
+                        )
+
         # Pipe EOF: return whatever we have.
         result = _process_chunks(chunks)
         if result is not None:
@@ -1329,6 +1555,18 @@ def input_from_pipe(
         if helper_read_fd is not None:
             try:
                 os.close(helper_read_fd)
+            except OSError:  # pragma: no cover - fd may already be closed
+                pass
+        if status_read_fd is not None:
+            try:
+                os.close(status_read_fd)
+            except OSError:  # pragma: no cover - fd may already be closed
+                pass
+        if status_write_fd is not None:
+            # Only still open when no helper was spawned, so nothing else
+            # holds the write end.
+            try:
+                os.close(status_write_fd)
             except OSError:  # pragma: no cover - fd may already be closed
                 pass
         if pipe_fd is not None:

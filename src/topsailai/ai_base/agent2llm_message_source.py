@@ -57,6 +57,28 @@ class Agent2LLMMessageSource(ABC):
         """
         return False
 
+    def pending_digest(self) -> str | None:
+        """Return a stable identity for the waiting payload, or ``None``.
+
+        A caller that wakes an idle wait on a pending payload must not wake
+        again for the same payload. Without an identity, a gate that refuses the
+        wakeup spins: wake, return to the boundary, fail the gate, block, wake
+        again. The digest gives that caller something to compare against, so one
+        payload produces at most one wakeup.
+
+        This is deliberately separate from :meth:`has_pending_messages` rather
+        than a replacement for it. A source that can only answer "is something
+        waiting?" keeps working unchanged, and its callers simply never wake,
+        which is the safe default: the session waits for a human exactly as it
+        did before the wakeup feature existed.
+
+        Returns:
+            str | None: An identity that changes when the payload changes, or
+            ``None`` when nothing injectable is waiting or the source cannot
+            provide one.
+        """
+        return None
+
     @abstractmethod
     def produce_message(
         self,
