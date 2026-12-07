@@ -309,6 +309,34 @@ control socket is addressed by the same recorded PID and answers across the
 namespace boundary. Stopping a sandboxed agent by PID is not safe and needs a
 separate decision.
 
+## The launcher-provided variables are appended to the allowlist
+
+The launcher and its wrappers set four variables for the agent they start:
+`TOPSAILAI_TASK`, `TOPSAILAI_USER_MESSAGE`, `TOPSAILAI_TASK_ID` and
+`TOPSAILAI_AGENT_DRIVER`. Because `clear = true` drops every variable not named in
+`keep`, and the allowlist lives in the project template, a project whose template
+predates these names would start the agent without its task or driver. The wrapper
+appends the four names to the `[env]` keep array after rendering, so a project that
+never named them still works. This is the same reasoning as the appended install-root
+mounts: a guarantee that belongs to the program must be emitted by the program, not
+left to a per-project template edit.
+
+Two pnut constraints shape the implementation:
+
+- A wildcard such as `TOPSAILAI_*` is not supported; `keep` matches names exactly,
+  so a wildcard would forward nothing. A blanket prefix would also forward
+  `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT`, which carries the whole configuration text
+  into the sandbox.
+- A duplicate `keep` key is rejected, so the names are inserted into the existing
+  array rather than appended as a second key.
+
+Only the `[env]` section is touched. A configuration also carries a `[capabilities]`
+keep array, and matching on the word `keep` alone would append capability names to
+it and make pnut reject the whole file. A name already present is skipped, and a
+name that is not a plain identifier is skipped because it would break the TOML
+string. A configuration with no `[env]` keep array is left byte-identical, because
+inventing an allowlist would change what the sandbox keeps.
+
 ## Extra mounts
 
 A machine-specific directory such as a plugin or team workspace cannot be

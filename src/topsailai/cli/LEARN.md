@@ -1766,3 +1766,37 @@ process to recompute it, and keep the rewrite itself intact so the reason it
 exists still holds. Prove the fix by reading the value from inside the sandbox
 and by writing a file there that the host can then see; a mount table and a
 writable bind are not evidence that the program used them.
+
+## A confinement allowlist drops the variables the program needs unless the program adds them
+
+### Trigger
+
+An agent launched through pnut started and ran, but it had no task. The launcher
+had set `TOPSAILAI_TASK` and three sibling variables, and the confined agent never
+saw any of them.
+
+### Root cause
+
+The pnut configuration sets `clear = true` and keeps only the names listed in the
+`[env]` keep array. The four launcher-provided variables were not in any project's
+template, so `clear = true` dropped them before the agent started. The allowlist
+lives in the per-project template, so a project that never named them kept losing
+them.
+
+### Detection gap
+
+The agent process started and behaved normally, so this did not look like a launch
+failure; the task was simply absent. Nothing compared "the variables the launcher
+set" against "the variables the confined process received", and a dropped variable
+produces no error — the agent just runs without it.
+
+### Prevention rule
+
+A guarantee that belongs to the program must be emitted by the program, not left to
+a per-project template that each project has to opt into. When a confinement layer
+filters the environment with an allowlist, the program appends its own required
+names after rendering, so a project that never named them still works. Three pnut
+facts shape the append: `keep` matches names exactly (a wildcard forwards nothing),
+a duplicate `keep` key is rejected (so insert into the existing array), and the
+configuration also carries a `[capabilities]` keep array (so match the `[env]`
+section, not the word `keep`).

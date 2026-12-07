@@ -411,6 +411,209 @@ _sandbox_append_mounts() {
       "${path}" "${path}" "${ro}" >> "${output}" || return 1
   done
 }
+# Names the launcher and the wrappers set for the confined agent.
+#
+# The pnut configuration clears the environment and keeps an explicit allowlist,
+# so a variable the launcher set is dropped unless the template names it. The
+# agent then starts with no task and blocks at its input prompt, which reads as
+# "the launch failed" rather than as a confinement mistake.
+#
+# The list is explicit rather than a TOPSAILAI_* wildcard for two reasons. pnut
+# matches names exactly, so a wildcard is not honoured at all. And a blanket
+# pass-through would also forward TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT, which
+# holds the whole configuration text, turning a confinement setting into
+# configuration the confined process can read.
+#
+# Every name here is one the launcher or a wrapper sets for this agent, so the
+# variable is intended to be seen. Nothing is added that the program did not
+# set itself.
+_SANDBOX_KEEP_NAMES=(
+  TOPSAILAI_TASK
+  TOPSAILAI_USER_MESSAGE
+  TOPSAILAI_TASK_ID
+  TOPSAILAI_AGENT_DRIVER
+)
+
+# Append the launcher-provided names to the [env] keep allowlist.
+#
+# The allowlist lives in the project template, and a template is per project: a
+# name declared here would have to be added to every project's own file, which
+# turns a program-side defect into a per-project migration. The names are
+# therefore appended here, after rendering, so a project that never heard of
+# them still works.
+#
+# Only the [env] section is touched. A configuration also carries a
+# [capabilities] keep array, and matching on the word "keep" alone would append
+# capability names to it and make pnut reject the whole file.
+#
+# A name already present is skipped, because a duplicate entry is harmless to
+# read but would grow the array on every render. A name that is not a plain
+# identifier is skipped as well, because it would break the TOML string.
+#
+# A configuration with no [env] keep array is left byte-identical: there is no
+# allowlist to extend, and inventing one would change what the sandbox keeps.
+_sandbox_append_keep() {
+  local config="$1"
+  shift
+  local -a names=("$@")
+  [ ${#names[@]} -gt 0 ] || return 0
+
+  local filtered="" name
+  for name in "${names[@]}"; do
+    case "${name}" in
+      *[!A-Za-z0-9_]*) continue ;;
+    esac
+    # The separator is added between names, not before every name. A leading
+    # comma would split into an empty first element and emit an empty quoted
+    # string into the TOML array.
+    if [ -z "${filtered}" ]; then
+      filtered="${name}"
+    else
+      filtered="${filtered},${name}"
+    fi
+  done
+  [ -n "${filtered}" ] || return 0
+
+  local tmp="${config}.keep.tmp"
+  # The names are appended as one new line before the line that closes the
+  # array, rather than being spliced into the closing line. Splicing would
+  # require the whole array to be accumulated into a single awk variable and
+  # re-emitted, which collapses the template's one-name-per-line formatting into
+  # one long line. Appending a line leaves every existing line byte-identical.
+  #
+  # The array is accumulated only to decide whether the previous line ends with
+  # a comma, because a TOML array whose last element has no trailing comma
+  # needs one added before a new element can follow it.
+  awk -v want="${filtered}" '
+    BEGIN { n = split(want, names, ",") }
+    /^[[:space:]]*\[/ {
+      in_env = ($0 ~ /^[[:space:]]*\[env\][[:space:]]*$/)
+      in_keep = 0
+      print
+      next
+    }
+    in_env && /^[[:space:]]*keep[[:space:]]*=[[:space:]]*\[/ {
+      in_keep = 1
+      # The array is buffered rather than printed line by line, because the
+      # new names have to be inserted before the closing line and the line
+      # before it may need a comma added. Buffering keeps every existing line
+      # byte-identical while still allowing that one edit.
+      #
+      # seen accumulates the whole array so a name that is already listed is
+      # not appended a second time.
+      seen = $0
+      buf = ""
+      if ($0 ~ /\][[:space:]]*$/) {
+        # A one-element array closes on the opening line.
+        emit_one_line()
+        in_keep = 0
+      } else {
+        buf = $0
+      }
+      next
+    }
+    in_keep {
+      if ($0 ~ /\][[:space:]]*$/) {
+        emit_block()
+        in_keep = 0
+      } else {
+        buf = buf "\n" $0
+        seen = seen $0
+      }
+      next
+    }
+    { print }
+
+    # Print the buffered array with the new names appended after its last
+    # element, then the closing line.
+    #
+    # The closing line can carry the last element before the bracket, as in
+    #   "LANG"]
+    # In that case the element is split off so it can receive a comma and the
+    # new names can follow it, and the bracket is emitted alone on its own line.
+    # When the bracket is alone, the last element is the final non-empty line of
+    # the buffer, unless that line is the opening bracket.
+    #
+    # A comma is added to the last element only when it does not already end
+    # with one, and never after the opening bracket, because a missing comma
+    # would make the file invalid TOML and a comma after "[" would too.
+    #
+    # The loop counters are locals, so they cannot clobber the global n that
+    # holds the number of names.
+    function emit_block(   out, j, lines, count, last, i, elem) {
+      # Split a trailing element off the closing line, if there is one.
+      elem = $0
+      sub(/\][[:space:]]*$/, "", elem)
+      sub(/[[:space:]]+$/, "", elem)
+
+      if (elem != "") {
+        seen = seen elem
+        if (elem !~ /,[[:space:]]*$/) {
+          elem = elem ","
+        }
+        print buf
+        print elem
+        out = "        "
+        for (j = 1; j <= n; j++) {
+          if (index(seen, "\"" names[j] "\"") == 0) {
+            out = out "\"" names[j] "\","
+          }
+        }
+        if (out != "        ") {
+          print out
+        }
+        print "]"
+        return
+      }
+
+      # The bracket is alone on its line. The last element is the final
+      # non-empty line of the buffer, unless that line is the opening bracket.
+      count = split(buf, lines, "\n")
+      last = 0
+      for (i = 1; i <= count; i++) {
+        if (lines[i] != "") {
+          last = i
+        }
+      }
+      if (last > 0 && lines[last] !~ /\[[[:space:]]*$/ && lines[last] !~ /,[[:space:]]*$/) {
+        lines[last] = lines[last] ","
+      }
+      for (i = 1; i <= count; i++) {
+        print lines[i]
+      }
+      out = "        "
+      for (j = 1; j <= n; j++) {
+        if (index(seen, "\"" names[j] "\"") == 0) {
+          out = out "\"" names[j] "\","
+        }
+      }
+      if (out != "        ") {
+        print out
+      }
+      print $0
+    }
+
+    # A single-line array is rewritten in place, which is the only case where
+    # the existing line is not left byte-identical.
+    function emit_one_line(   out, j) {
+      out = $0
+      sub(/,?[[:space:]]*\][[:space:]]*$/, "", out)
+      for (j = 1; j <= n; j++) {
+        if (index($0, "\"" names[j] "\"") == 0) {
+          out = out ",\"" names[j] "\""
+        }
+      }
+      print out "]"
+    }
+  ' "$config" > "${tmp}" || {
+    rm -f "${tmp}"
+    return 1
+  }
+  mv "${tmp}" "${config}" || {
+    rm -f "${tmp}"
+    return 1
+  }
+}
 
 # Render @PLACEHOLDER@ tokens from the current environment.
 #
@@ -480,6 +683,11 @@ _sandbox_render() {
   # template mount, and before pruning so an entry naming an absent path is
   # dropped by the same rule that drops an absent template path.
   _sandbox_append_mounts "${output}" || return 1
+  # The keep allowlist is extended after the template so a project that never
+  # named a launcher-provided variable still passes it to the confined agent.
+  # This runs before pruning, which only rewrites bind entries and leaves the
+  # [env] section untouched.
+  _sandbox_append_keep "${output}" "${_SANDBOX_KEEP_NAMES[@]}" || return 1
 }
 
 # Drop bind entries whose source path does not exist.
