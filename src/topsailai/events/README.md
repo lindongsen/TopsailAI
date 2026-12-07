@@ -163,7 +163,7 @@ All configuration is read from environment variables via `events/config.py::Even
 | `TOPSAILAI_EVENTS_FILE_FSYNC` | `1` | Call `os.fsync()` after each file write. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED` | `1` | Enable raw LLM response event recording. `1` = enabled, `0` = disabled. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_MAX_PAYLOAD_BYTES` | `100000` | Maximum size in bytes for the JSON-encoded event payload. Responses exceeding this limit are progressively truncated. |
-| `TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW` | `1` | Include the raw provider response object in the event payload. `1` = include, `0` = omit. |
+| `TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW` | `1` | Include the raw provider response object in the event payload. `1` = include, `0` = omit. A streaming response never includes it, because its raw object repeats the recorded content and tool calls; only a non-streaming response carries it. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_STREAM_CHUNK_SAMPLE` | `0` | Number of stream chunks to sample into the event payload. `0` disables sampling. Positive values keep the first N and last N chunks. |
 
 ---
@@ -210,8 +210,10 @@ def my_tool(x: int) -> int:
 
 Emits:
 
-- `tool_call.start` with `tool_name` and `args`.
-- `tool_call.end` with `tool_name`, `args`, `success`, `result`, `duration_ms`, and `error_type`.
+- `tool_call.start` with `call_id`, `tool_name` and `args`.
+- `tool_call.end` with `call_id`, `tool_name`, `success`, `result`, `duration_ms`, and `error_type`. The arguments are recorded once, by `tool_call.start`, so pair the two records by `call_id` to see them together. Pairing by position is unreliable: tool calls nest, unrelated events interleave, concurrent agents share one collector, and the bounded buffer can drop either record independently, so an `end` whose `start` was dropped is visible as a `call_id` with no matching `start` instead of being silently mis-paired.
+- `tool_call.denied` with `tool_name`, `args`, `instance_id`, `rule_name`, `status`, and `decision_by`, emitted by the approval gate when a call is refused. It carries no `call_id`, because a refused call produces neither `start` nor `end` and a generated identifier would pair with nothing. Join it to `tool_approval.request` and `tool_approval.decision` by `instance_id` to see which rule matched and who refused. `decision_by` distinguishes a human refusal (`user`) from a timeout resolved by policy (`policy`), because a timeout is converted into `denied` and the status alone cannot tell them apart.
+- `tool_call.warning` with `tool_call`, `tool_args`, `count`, `agent_role`, `max_calls`, `window_seconds`, and `warning`, emitted when one tool is called repeatedly inside a window. It is a diagnostic about repeated use rather than tool output, so `--no-tool-calls` keeps it visible.
 
 #### Tool Approval Events
 
@@ -242,6 +244,12 @@ as `llm.response.raw` events from within `ai_base/llm_base.py`. The event is
 emitted after the full response (or the complete stream trunk) has been received,
 so streaming responses produce exactly one event per LLM call rather than one
 per chunk.
+
+A streaming payload records `content` and `tool_calls` directly and omits
+`raw_response`, because the raw object of a stream is synthesized from exactly
+those fields plus a constant `role`. A non-streaming payload keeps
+`raw_response`, which carries provider metadata such as `id`, `usage` and
+`choices` that no sibling field reproduces.
 
 The recording hook is isolated in a `try/except` block and never re-raises, so
 any failure in serialization or event buffering cannot affect the original LLM

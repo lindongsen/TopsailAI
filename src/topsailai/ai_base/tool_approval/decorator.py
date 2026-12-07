@@ -37,7 +37,10 @@ def _record_approval_event(event_type: str, payload: dict) -> None:
 
     Args:
         event_type: Event type such as ``tool_approval.request``.
-        payload: Bounded operational fields; never tool arguments.
+        payload: Bounded operational fields. Tool arguments are included only
+            by ``tool_call.denied``, because a denied call never reaches
+            ``record_tool_call_events`` and its arguments would otherwise exist
+            nowhere in the events file.
     """
     try:
         record_event(event_type, payload)
@@ -88,6 +91,33 @@ def _build_denial_message(tool_name: str, rule_name: str | None, status: str | N
     return f"Tool '{tool_name}' was not approved ({status_part})."
 
 
+def _record_denied_call(instance: ToolApprovalInstance, status: str) -> None:
+    """Record the arguments of a call that approval refused.
+
+    A denied call never reaches ``record_tool_call_events``, because that
+    decorator sits inside ``with_tool_approval`` and the denial raises before it
+    runs. Without this record the events file shows that a call was refused but
+    not what it tried to do, so the arguments exist nowhere durable.
+
+    ``instance_id`` joins this record to ``tool_approval.request`` and
+    ``tool_approval.decision``. ``decision_by`` separates a human refusal
+    (``user``) from a timeout resolved by policy (``policy``), because
+    ``wait_for_decision`` converts a timeout into ``denied`` and the status
+    alone cannot tell the two apart.
+    """
+    _record_approval_event(
+        "tool_call.denied",
+        {
+            "tool_name": instance.tool_name,
+            "args": instance.tool_args,
+            "instance_id": instance.id,
+            "rule_name": instance.rule_name,
+            "status": status,
+            "decision_by": instance.decision_by,
+        },
+    )
+
+
 def with_tool_approval(exec_tool_func: Callable) -> Callable:
     """
     Decorator that wraps the agent's tool execution entry point.
@@ -117,19 +147,19 @@ def with_tool_approval(exec_tool_func: Callable) -> Callable:
         if decision.action in (ApprovalDecision.NO_APPROVAL, ApprovalDecision.ALLOW):
             return exec_tool_func(tool_func=tool_func, args=args, tool_name=tool_name, **kwargs)
 
-        if decision.action == ApprovalDecision.DENY:
-            rule_name = _get_rule_name(decision.rule)
-            logger.info(
-                "Tool approval matched rule: [%s] for tool [%s] decision=deny",
-                rule_name or "<unnamed>",
-                effective_tool_name,
-            )
+        # decide() returns only NO_APPROVAL, ALLOW or ASK today, so the code
+        # below is the ASK path. Any other action is refused here instead of
+        # falling through to the approval wait, because a timeout policy of
+        # "allow" would otherwise auto-approve a call that was meant to be
+        # denied.
+        if decision.action != ApprovalDecision.ASK:
+            instance.rule_name = _get_rule_name(decision.rule) or "<unnamed>"
+            _record_denied_call(instance, ToolApprovalInstance.STATUS_DENIED)
             raise ToolApprovalDeniedError(
-                _build_denial_message(effective_tool_name, rule_name),
+                _build_denial_message(effective_tool_name, _get_rule_name(decision.rule)),
                 instance_id=instance.id,
             )
 
-        # decision.action == ApprovalDecision.ASK
         register_pending_approval(instance)
         rule_name = _get_rule_name(decision.rule)
         instance.rule_name = rule_name or "<unnamed>"
@@ -168,6 +198,7 @@ def with_tool_approval(exec_tool_func: Callable) -> Callable:
             )
 
             if status in (ToolApprovalInstance.STATUS_DENIED, ToolApprovalInstance.STATUS_TIMEOUT):
+                _record_denied_call(instance, status)
                 raise ToolApprovalDeniedError(
                     _build_denial_message(effective_tool_name, rule_name, status),
                     instance_id=instance.id,

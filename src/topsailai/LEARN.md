@@ -1385,3 +1385,79 @@ here were found only by running a real agent against a mock provider and reading
 the provider's request counter, which is the one check that observes the whole
 path. A test that asserts "the sandbox started" passes for both the broken and the
 fixed template, so it cannot guard this class at all.
+
+## A Gherkin step name that does not exist fails at run time, and a substring step is not an equality step
+
+Trigger: the three new `insert_content_to_file` BDD scenarios all failed on the first run,
+for two unrelated reasons that both looked like product defects. First, I wrote
+`with raw content esc:\n` for the active fixture, but only the *numbered* fixture has a
+`raw content` step; the active-file step is `with content {content}`, so pytest-bdd raised
+`StepDefinitionNotFoundError`. Second, I asserted `the test file still contains LINE01`,
+but that step compares the whole file with `==`, so it failed with the entire 20-line
+content on the right-hand side.
+
+Action: before writing a scenario, list the actual step texts with
+`grep -n "^@given\|^@when\|^@then"` and copy the wording verbatim, including which fixture
+the step names. Read each `Then` step's body before relying on its name: `still contains`
+here means byte equality, not substring containment, and the substring step is
+`the tool output contains`. When a fixture must be byte-exact, use the `raw content` given
+step plus the `raw content is` assertion, because `read_text` translates line endings.
+
+Why this prevents recurrence: both failures arrive as assertion errors inside the step
+body, so they read as "the tool did the wrong thing" rather than "the scenario asked the
+wrong question". The first one is at least explicit (`StepDefinitionNotFoundError` names
+the missing step), but the second is silent in the worst way: the assertion message shows
+a file that looks correct and a comparison that looks wrong, and the natural reaction is
+to investigate the tool. The decisive evidence was a direct probe of the tool, which
+returned `invalid_request` and left the file byte-identical — proving the product was
+right and the scenario was wrong. Two further details matter: the negative control still
+worked as designed (3 failed on pristine), so a green control does not prove the
+scenarios are well written, only that they observe something; and the newline scenario
+passed on both trees, which is correct for an over-rejection guard but must be labelled
+as such rather than counted as coverage of the fix.
+
+## A BDD layer that cannot run is an environment gap, not a reason to skip verification
+
+Trigger: `pytest tests/bdd/...` failed with `ImportError: No module named 'pytest_bdd'`.
+The package is absent from `/TopsailAI/.venv`, absent from the system interpreter, and not
+declared in `pyproject.toml`, so the whole BDD layer is unrunnable as shipped even though
+`Makefile` defines `core-bdd-test` and `test-bdd` targets that invoke it.
+
+Action: install the missing plugin into the workspace temporary folder
+(`pip install --target .tmp/bdd_deps pytest-bdd`) and inject it with `PYTHONPATH` instead
+of mutating the shared virtualenv, then remove it after the run. Record the gap in the
+plan ledger so the next operator does not re-diagnose it.
+
+Why this prevents recurrence: the shared venv is used by other agents and by the
+mandated runner, so installing into it changes an environment this task does not own and
+can silently alter another agent's results. The `--target` form keeps the change inside
+`.tmp`, which is already ignored, and `PYTHONPATH` makes the injection explicit and
+per-run. The trap is that the failure looks like a broken test file rather than a missing
+dependency, because the traceback points at a `conftest` plugin import; checking
+`pip list` and `pyproject.toml` before touching any test code is what separates the two.
+
+## A hint written for the model must be verified after the framework stringifies it
+
+Trigger: the empty-content rejection told the model `pass '\n' to insert a blank line`.
+The source literal held `'\\n'`, so `result["reason"]` carried one backslash, but
+`ai_base/agent_types/tool.py:136` does `result_str = str(result)`, and `str(dict)`
+re-escapes the backslash. Measured on the real return value:
+`reason.count("\\") == 1` while `str(result).count("\\") == 2`, so the model read
+`pass '\\n'` — a literal backslash-n, not a newline. A probe proved the two are not
+interchangeable: a real newline inserts a blank line (`'L1\n\nL2\n'`), while the
+two-character `"\\n"` inserts the text `\n` (`'L1\\n\nL2\n'`).
+
+Action: phrase a model-facing hint without a backslash when the meaning is "a newline"
+(`pass a newline to insert a blank line`), because that wording is correct regardless of
+how the framework renders the value. When a backslash is unavoidable, assert on
+`str(result)` rather than on `result["reason"]`, since only the stringified form is what
+the model receives.
+
+Why this prevents recurrence: the assertion `assert "\\n" in result["reason"]` passed for
+both the correct and the doubled form, so the test could not distinguish them and the
+defect shipped green. The raw dict value and the rendered text are two different
+artifacts, and a tool result crosses a stringification boundary before the model sees it.
+Any test that pins user-visible or model-visible text must assert at the boundary where
+that text is produced, and the negative control is what proves it: restoring the old hint
+made exactly one test fail with the doubled-backslash string, while the previous
+assertion had passed on both versions.

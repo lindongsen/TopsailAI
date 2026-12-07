@@ -155,7 +155,8 @@ TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED=1
 # this limit are progressively truncated.
 TOPSAILAI_LLM_RESPONSE_EVENTS_MAX_PAYLOAD_BYTES=100000
 # Include the raw provider response object in the event payload.
-# 1 = include, 0 = omit.
+# 1 = include, 0 = omit. A streaming response never includes it because its
+# raw object repeats the recorded content and tool calls.
 TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW=1
 # Number of stream chunks to sample into the event payload. 0 disables sampling.
 # Positive values keep the first N and last N chunks.

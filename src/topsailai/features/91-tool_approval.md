@@ -609,10 +609,15 @@ tell which policy blocked the call and tends to retry the identical request.
 
 | Path | Message |
 |---|---|
-| `DENY` action with a named rule | `Tool '<name>' was denied by approval policy (rule: <rule name>).` |
-| `DENY` action without a rule name | `Tool '<name>' was denied by approval policy.` |
 | `ASK` denied or timed out with a named rule | `Tool '<name>' was not approved (status: <status>, rule: <rule name>).` |
 | `ASK` denied or timed out without a rule name | `Tool '<name>' was not approved (status: <status>).` |
+| Any other action with a named rule | `Tool '<name>' was denied by approval policy (rule: <rule name>).` |
+| Any other action without a rule name | `Tool '<name>' was denied by approval policy.` |
+
+`decide()` returns only `NO_APPROVAL`, `ALLOW` or `ASK`, so the first two rows are the reachable
+paths. The last two rows belong to a fail-closed guard: an action outside that set is refused
+immediately instead of falling through to the approval wait, because a timeout policy of `allow`
+would otherwise auto-approve a call that was meant to be denied.
 
 The rule name is read through one helper that accepts both the `ApprovalRule` dataclass and a plain
 mapping, because rules originate as JSON. An unnamed rule omits the reason entirely instead of
@@ -646,12 +651,18 @@ def with_tool_approval(wrapped):
             # No approval required or explicitly allowed: run original logic.
             return wrapped(tool_func, args, tool_name=tool_name)
 
-        if decision.action == ApprovalDecision.DENY:
+        # decide() returns only NO_APPROVAL, ALLOW or ASK, so this is the ASK
+        # path. Any other action is refused here rather than falling through to
+        # the approval wait, because a timeout policy of "allow" would
+        # otherwise auto-approve a call that was meant to be denied.
+        if decision.action != ApprovalDecision.ASK:
+            instance.rule_name = _get_rule_name(decision.rule) or "<unnamed>"
+            _record_denied_call(instance, ToolApprovalInstance.STATUS_DENIED)
             raise ToolApprovalDeniedError(
-                f"Tool [{effective_tool_name}] denied by approval policy"
+                _build_denial_message(effective_tool_name, _get_rule_name(decision.rule)),
+                instance_id=instance.id,
             )
 
-        # decision.action == ApprovalDecision.ASK
         register_pending_approval(instance)
         try:
             instance.transport.send_request(instance)
