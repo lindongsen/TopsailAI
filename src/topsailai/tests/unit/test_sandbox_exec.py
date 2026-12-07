@@ -716,14 +716,30 @@ class TestContainerNamespace:
             f"test cannot observe the container case: {result.stderr!r}"
         )
 
+    @staticmethod
+    def capture_line(wrapper):
+        """Return the real capture statement from a wrapper, not a copy.
+
+        A test that embeds the guard as a literal string keeps passing after the
+        wrapper changes, so it cannot observe the behaviour it claims to check.
+        Reading the statement out of the shipped file ties the assertion to the
+        code that actually runs.
+        """
+        text = (HELPER.parent / wrapper).read_text()
+        for line in text.splitlines():
+            if "TOPSAILAI_PWD" in line and "export" in line:
+                return line.strip()
+        raise AssertionError(f"{wrapper} has no capture statement")
+
     def test_switched_off_still_captures_the_caller_directory(self):
         """With the sandbox off, a container must behave like the host."""
+        capture = self.capture_line("agent_chat")
         result = self.in_namespace(
             f'unset TOPSAILAI_PWD TOPSAILAI_SANDBOX_ACTIVE\n'
             f'export TOPSAILAI_SANDBOX_ENABLED=0\n'
             f'cd /tmp\n'
             f'. "{HELPER}"\n'
-            f'[ -n "${{TOPSAILAI_PWD}}" ] || export TOPSAILAI_PWD=${{PWD}}\n'
+            f'{capture}\n'
             f'echo "pwd=${{TOPSAILAI_PWD}}"'
         )
         assert "pwd=/tmp" in result.stdout, (
@@ -731,6 +747,31 @@ class TestContainerNamespace:
             f"be captured inside a container; got: {result.stdout!r} "
             f"{result.stderr!r}"
         )
+
+    def test_switched_off_overwrites_a_stale_caller_directory(self):
+        """The original export was unconditional, so a stale value must lose.
+
+        Preserving an existing value looks safer but changes the off path: a
+        caller who exported TOPSAILAI_PWD and then runs a wrapper from another
+        directory would record the old directory, which is what project
+        history, session metadata and the context manager read.
+        """
+        capture = self.capture_line("agent_chat")
+        result = self.in_namespace(
+            f'export TOPSAILAI_PWD=/stale\n'
+            f'unset TOPSAILAI_SANDBOX_ACTIVE\n'
+            f'export TOPSAILAI_SANDBOX_ENABLED=0\n'
+            f'cd /tmp\n'
+            f'. "{HELPER}"\n'
+            f'{capture}\n'
+            f'echo "pwd=${{TOPSAILAI_PWD}}"'
+        )
+        assert "pwd=/tmp" in result.stdout, (
+            "an unconfined run must overwrite a stale caller directory exactly "
+            f"as the original unconditional export did; got: {result.stdout!r} "
+            f"{result.stderr!r}"
+        )
+        assert "pwd=/stale" not in result.stdout
 
     def test_a_foreign_namespace_warns_when_the_switch_is_on(self):
         """Silently running unconfined is indistinguishable from confinement."""
@@ -1008,36 +1049,78 @@ class TestWrapperWiring:
         assert "sandbox_exec()" in text
         assert "sandbox_reexec()" in text
 
-    @pytest.mark.parametrize("wrapper", WRAPPERS)
-    def test_capture_preserves_an_existing_value(self, wrapper):
-        """The caller's directory must survive re-entry without the latch.
+    CHAT_WRAPPERS = [
+        "agent_chat",
+        "agent_chats",
+        "ai_agent",
+        "llm_chat",
+        "llm_chats",
+    ]
 
-        A custom FILE or CONTENT configuration need not set
-        TOPSAILAI_SANDBOX_ACTIVE, so a guard that reads only that variable
-        overwrites the caller's directory with the project directory on
-        re-exec. Preserving an existing value is the only guard that holds for
-        every configuration, and it is also the only one that still captures
-        the directory inside a container: a kernel uid_map check reports
-        "already inside" for any bounded mapping, which every container has,
-        so it skips the capture even when the sandbox is switched off.
+    CLI_WRAPPERS = [
+        "topsailai",
+        "topsailai.cli",
+        "topsailai_event_subscribe",
+        "topsailai_memory_reconcile",
+    ]
+
+    @pytest.mark.parametrize("wrapper", CHAT_WRAPPERS)
+    def test_chat_capture_keeps_the_original_off_path_behaviour(self, wrapper):
+        """The capture must be byte-identical to the original when off.
+
+        The original chat wrappers exported the caller's directory
+        unconditionally. A guard that preserves an existing value changes that
+        behaviour: a caller who already exported TOPSAILAI_PWD and then runs a
+        wrapper from another directory records the old value instead of the
+        current one, which feeds project history, session metadata and the
+        context manager. The latch is the only guard that leaves an unconfined
+        run identical to the original, and it still captures the directory in a
+        container, where a kernel uid_map check reports "already inside" for any
+        bounded mapping.
         """
         path = HELPER.parent / wrapper
         text = path.read_text()
-        if "TOPSAILAI_PWD" not in text:
-            pytest.skip(f"{wrapper} does not capture the caller directory")
-        assert '[ -n "${TOPSAILAI_PWD}" ] || export TOPSAILAI_PWD' in text, (
-            f"{wrapper} must guard the capture with a preserve-existing test, "
-            "otherwise a configuration without the latch loses the caller's "
-            "directory and a container loses it unconditionally"
+        assert "TOPSAILAI_PWD" in text
+        assert (
+            '[ "${TOPSAILAI_SANDBOX_ACTIVE:-}" = "1" ] || export TOPSAILAI_PWD'
+            in text
+        ), (
+            f"{wrapper} must guard the capture with the sandbox latch, "
+            "otherwise an unconfined run no longer matches the original "
+            "unconditional export"
         )
         assert "_sandbox_inside || export TOPSAILAI_PWD" not in text, (
             f"{wrapper} must not guard the capture with the kernel uid_map "
             "check, because a bounded mapping is present in every container "
             "and the capture would be skipped with the sandbox switched off"
         )
-        assert 'TOPSAILAI_SANDBOX_ACTIVE:-}" = "1" ] || export TOPSAILAI_PWD' not in text, (
-            f"{wrapper} must not guard the capture with the environment latch"
+        assert '[ -n "${TOPSAILAI_PWD}" ] || export TOPSAILAI_PWD' not in text, (
+            f"{wrapper} must not guard the capture with a preserve-existing "
+            "test, because that records a stale directory when the caller "
+            "already exported the variable"
         )
+
+    @pytest.mark.parametrize("wrapper", CLI_WRAPPERS)
+    def test_cli_capture_keeps_its_original_preserve_existing_form(self, wrapper):
+        """These wrappers already preserved an existing value before the change.
+
+        Their original form must survive untouched: the sandbox feature may not
+        rewrite a guard that was already correct, and the preserve-existing form
+        is what keeps a re-exec from overwriting the caller's directory when a
+        custom configuration omits the latch.
+        """
+        path = HELPER.parent / wrapper
+        text = path.read_text()
+        assert "TOPSAILAI_PWD" in text
+        assert '[ -n "${TOPSAILAI_PWD}" ] || export TOPSAILAI_PWD' in text, (
+            f"{wrapper} must keep its original preserve-existing guard"
+        )
+        assert "_sandbox_inside || export TOPSAILAI_PWD" not in text, (
+            f"{wrapper} must not guard the capture with the kernel uid_map "
+            "check, because a bounded mapping is present in every container "
+            "and the capture would be skipped with the sandbox switched off"
+        )
+
 
     @pytest.mark.parametrize("wrapper", WRAPPERS)
     def test_capture_precedes_the_directory_change(self, wrapper):
