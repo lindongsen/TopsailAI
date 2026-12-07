@@ -140,9 +140,9 @@ def _read_with_timeout(read_fn, timeout, *args):
 # ---------------------------------------------------------------------------
 
 def _render_options(options: list[str]) -> str:
-    """Render numbered option menu text."""
+    """Render the numbered option menu with 1-based labels."""
     lines = []
-    for i, opt in enumerate(options):
+    for i, opt in enumerate(options, start=1):
         lines.append(f"  {i}) {opt}")
     return "\n".join(lines)
 
@@ -191,7 +191,7 @@ def _build_prompt(
     if default:
         suffix = f" (default: {default})"
     if display_options:
-        choice_hint = f"Enter your choice [0..{len(display_options)-1}] or your own opinion"
+        choice_hint = f"Enter your choice [1..{len(display_options)}] or your own opinion"
         parts.append(f"{choice_hint}, or type '/cancel' to abort{suffix}: ")
     else:
         parts.append(f"Your answer (type '/cancel' to abort){suffix}: ")
@@ -213,18 +213,18 @@ def _normalize_answer(raw: str) -> str:
 def _match_option(answer: str, options: list[str]) -> int:
     """Try to match an answer against provided options.
 
-    Returns zero-based index on match, -1 otherwise.
+    Returns the 1-based option number on match, -1 otherwise.
     """
     if not options:
         return -1
     try:
         idx = int(answer)
-        if 0 <= idx < len(options):
+        if 1 <= idx <= len(options):
             return idx
     except (ValueError, TypeError):
         pass
     lower = answer.lower()
-    for i, opt in enumerate(options):
+    for i, opt in enumerate(options, start=1):
         if opt.lower() == lower:
             return i
     return -1
@@ -238,15 +238,16 @@ def _validate_and_resolve(
     """Resolve an answer while preserving optional option matching.
 
     Returns:
-        tuple[str, int]: (answer, option_index)
+        tuple[str, int]: (answer, option_index) where ``option_index`` is the
+        1-based option number, or ``-1`` when no option matched.
     """
     answer = _normalize_answer(raw)
     if not answer and default:
         return default, -1
     if options:
         idx = _match_option(answer, options)
-        if idx >= 0:
-            return options[idx], idx
+        if idx >= 1:
+            return options[idx - 1], idx
     return answer, -1
 
 
@@ -316,7 +317,7 @@ def ask_decision(
 
     Args:
         question: Required. The blocking question presented to the user.
-        options: Optional predefined choices, as a list or a JSON-array string; the user may pick an index or matching text, and custom free-text answers are always accepted.
+        options: Optional predefined choices, as a list or a JSON-array string; the user may pick a 1-based option number or matching text, and custom free-text answers are always accepted.
         timeout_seconds: Integer seconds to wait; a value <= 0 waits indefinitely.
         default: Fallback answer used on timeout/no-input/cancellation.
 
@@ -327,7 +328,7 @@ def ask_decision(
 
     Status values:
         ``answered``: The user replied; ``answer`` holds the reply and
-        ``option_index`` is the matched option index or ``-1``.
+        ``option_index`` is the matched 1-based option number or ``-1``.
         ``timeout``: No reply within the allowed window; ``answer`` holds
         ``default``.
         ``cancelled``: The user aborted with Ctrl+C, EOF, or ``/cancel``;
