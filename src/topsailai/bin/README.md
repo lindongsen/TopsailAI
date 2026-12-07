@@ -106,6 +106,23 @@ When using the generic dispatcher, keep the `topsailai_` command name consistent
 
 3. Update this `README.md` to document the new command and its mechanism.
 
+### Help Flag Convention
+
+A wrapper that accepts a task argument must treat a single `-h` or `--help`
+argument as an explicit help request: print the usage text and exit with status
+`0`. Any other dash-leading argument keeps the original rejection behaviour —
+print the same usage text and exit with status `1` — and a lone `-` is never an
+option, because it means "read the task from standard input".
+
+Keep one `print_usage()` function per wrapper and call it from both paths, so the
+help text and the rejection text cannot drift apart. The check must require
+exactly one argument, so `-h` combined with a task is not silently treated as a
+help request.
+
+The wrappers that follow this convention are `ai_agent`, `agent_chat`,
+`agent_chats`, `llm_chat` and `llm_chats`. Their usage documents under
+`../cli/docs/usage/` state the exit-code contract.
+
 ## Environment Variables Used by Dispatchers
 
 | Variable | Used by | Description |

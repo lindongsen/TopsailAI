@@ -9,7 +9,10 @@
 
 BASE_NAME=$(basename "$0")
 ARG1=$1
-[ "${ARG1}" != "-" ] && [ "${ARG1:0:1}" == "-" ] && {
+
+# Print the usage text. One definition serves both the explicit help request and
+# the rejected-option path, so the two can never drift apart.
+print_usage() {
   echo "Usage: ${BASE_NAME} [TASK]"
   echo "
 Env:
@@ -23,7 +26,19 @@ Example:
   - ${BASE_NAME} 'chat content'
   - SYSTEM_PROMPT=/path/to/file ${BASE_NAME} 'chat content'
 "
+}
 
+# A single -h/--help argument is an explicit help request: print the usage text
+# and exit successfully instead of treating it as a rejected option.
+if [ "$#" -eq 1 ] && { [ "${ARG1}" == "-h" ] || [ "${ARG1}" == "--help" ]; }; then
+  print_usage
+  exit 0
+fi
+
+# Any other dash-leading argument is a rejected option. "-" is exempt because it
+# means "read the task from stdin".
+[ "${ARG1}" != "-" ] && [ "${ARG1:0:1}" == "-" ] && {
+  print_usage
   exit 1
 }
 
