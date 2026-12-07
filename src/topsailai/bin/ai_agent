@@ -26,10 +26,11 @@ Example:
 CWD=$(dirname "$(readlink -f $0)")
 . "${CWD}/_sandbox_exec.sh"
 
-# Capture the caller's directory before entering the sandbox. The kernel
-# check keeps a re-exec inside the sandbox from overwriting it with the
-# project directory, even when a custom configuration omits the latch.
-_sandbox_inside || export TOPSAILAI_PWD=${PWD}
+# Capture the caller's directory before entering the sandbox. Preserving an
+# existing value keeps a re-exec inside the sandbox from overwriting it with
+# the project directory, and unlike a kernel check it still captures the
+# directory in a container, where a bounded uid_map is always present.
+[ -n "${TOPSAILAI_PWD}" ] || export TOPSAILAI_PWD=${PWD}
 
 cd "${CWD}/../"
 

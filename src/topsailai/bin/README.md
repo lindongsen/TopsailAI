@@ -163,6 +163,16 @@ The variable has no effect when `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` or
 `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` supplies the configuration, because those
 are finished files and are never rendered.
 
+### Container limitation
+
+Confinement cannot be entered when the process already runs inside a user
+namespace, which is the normal situation inside a container. The confinement
+binary cannot create a nested namespace there, so the command runs unconfined
+and a warning is printed. The switch stays on and the exit status is unaffected;
+only the confinement is skipped. Start the process outside the namespace, or
+leave the switch off, to avoid the ambiguity. A process that is already confined
+by this mechanism never warns about its own namespace.
+
 ## Notes
 
 - Do **not** edit compiled binaries directly; rebuild them from their source packages.

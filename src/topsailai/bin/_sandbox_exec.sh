@@ -632,9 +632,31 @@ _sandbox_no_pnut() {
   exit 78
 }
 
+# Report that confinement cannot be entered because a user namespace already
+# exists.
+#
+# pnut cannot nest inside another user namespace: writing the child uid_map is
+# refused with EPERM, so the re-exec would fail outright. Returning unchanged is
+# therefore the only workable outcome, but returning silently is not, because the
+# operator asked for confinement and would otherwise be unable to tell an
+# unconfined run from a confined one. The warning is emitted only when the switch
+# is on and the existing namespace is not this helper's own, which is what keeps
+# an ordinary re-exec inside the sandbox from warning about itself.
+_sandbox_warn_foreign_namespace() {
+  _sandbox_enabled || return 0
+  _sandbox_inside || return 0
+  [ "${TOPSAILAI_SANDBOX_ACTIVE:-}" = "1" ] && return 0
+
+  echo "WARNING: TOPSAILAI_SANDBOX_ENABLED is on but this process already runs" >&2
+  echo "         inside a user namespace, and pnut cannot nest inside one." >&2
+  echo "         The command runs unconfined. Start it outside the namespace," >&2
+  echo "         or drop the switch, to avoid this ambiguity." >&2
+}
+
 # Run a command inside the pnut sandbox, or unchanged when no config resolves.
 sandbox_exec() {
   if _sandbox_inside; then
+    _sandbox_warn_foreign_namespace
     exec "$@"
   fi
 
@@ -662,6 +684,7 @@ sandbox_exec() {
 # the re-executed script would otherwise reach this point again with nothing set.
 sandbox_reexec() {
   if _sandbox_inside; then
+    _sandbox_warn_foreign_namespace
     return 0
   fi
 

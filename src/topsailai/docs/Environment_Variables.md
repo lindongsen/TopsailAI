@@ -370,6 +370,8 @@ Operator mounts are appended after every mount the template declares, so a read-
 
 The confinement binary is not shipped in the repository. It is taken from `{TOPSAILAI_HOME}/bin/pnut` when that file is executable, otherwise from the command search path. The agent workspace is preferred because it is the one location the operator controls per deployment and it survives a package upgrade. When a configuration resolves but no binary is found, startup aborts with exit status 78 instead of running unconfined.
 
+Confinement cannot be entered when the process already runs inside a user namespace, which is the normal situation inside a container. The confinement binary cannot create a nested namespace there, so the command runs unconfined and a warning is printed. The switch stays on and the exit status is unaffected; only the confinement is skipped. Start the process outside the namespace, or leave the switch off, to avoid the ambiguity. A process that is already confined by this mechanism never warns about its own namespace.
+
 ## CLI Configuration
 
 | Variable | Default | Description |

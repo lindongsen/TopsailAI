@@ -675,6 +675,130 @@ class TestKernelLatch:
         assert result.stdout.strip() != "4294967295"
 
 
+class TestContainerNamespace:
+    """A bounded uid_map is present in every container, not only in a sandbox.
+
+    The kernel check answers "is a user namespace in effect", which is true for
+    any container. Using it to decide whether to capture the caller's directory
+    therefore skips the capture in every container, even with the sandbox
+    switched off, which changes behaviour on a path the operator never opted
+    into. These tests drive a real namespace rather than a fake uid_map file,
+    because a fake file cannot show that the guard is consulted at all.
+    """
+
+    @staticmethod
+    def in_namespace(script):
+        """Run a shell fragment inside a real bounded user namespace."""
+        if shutil.which("unshare") is None:
+            pytest.skip("unshare is not available")
+        probe = subprocess.run(
+            ["unshare", "--map-root-user", "--mount", "true"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if probe.returncode != 0:
+            pytest.skip(f"a user namespace cannot be created here: {probe.stderr}")
+        return subprocess.run(
+            ["unshare", "--map-root-user", "--mount", "bash", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_a_container_reports_inside(self):
+        """The premise: a bounded mapping is what the kernel check sees."""
+        result = self.in_namespace(
+            f'. "{HELPER}"\n_sandbox_inside && echo INSIDE || echo OUTSIDE'
+        )
+        assert result.stdout.strip() == "INSIDE", (
+            "a bounded uid_map must be reported as inside, otherwise this "
+            f"test cannot observe the container case: {result.stderr!r}"
+        )
+
+    def test_switched_off_still_captures_the_caller_directory(self):
+        """With the sandbox off, a container must behave like the host."""
+        result = self.in_namespace(
+            f'unset TOPSAILAI_PWD TOPSAILAI_SANDBOX_ACTIVE\n'
+            f'export TOPSAILAI_SANDBOX_ENABLED=0\n'
+            f'cd /tmp\n'
+            f'. "{HELPER}"\n'
+            f'[ -n "${{TOPSAILAI_PWD}}" ] || export TOPSAILAI_PWD=${{PWD}}\n'
+            f'echo "pwd=${{TOPSAILAI_PWD}}"'
+        )
+        assert "pwd=/tmp" in result.stdout, (
+            "with the sandbox switched off the caller's directory must still "
+            f"be captured inside a container; got: {result.stdout!r} "
+            f"{result.stderr!r}"
+        )
+
+    def test_a_foreign_namespace_warns_when_the_switch_is_on(self):
+        """Silently running unconfined is indistinguishable from confinement."""
+        result = self.in_namespace(
+            f'unset TOPSAILAI_SANDBOX_ACTIVE\n'
+            f'export TOPSAILAI_SANDBOX_ENABLED=1\n'
+            f'. "{HELPER}"\n'
+            f'_sandbox_warn_foreign_namespace'
+        )
+        assert "cannot nest inside one" in result.stderr, (
+            "an enabled switch inside a foreign namespace must warn that the "
+            f"command runs unconfined; got: {result.stderr!r}"
+        )
+        assert "runs unconfined" in result.stderr
+
+    def test_a_foreign_namespace_is_silent_when_the_switch_is_off(self):
+        """The off path must not gain output it never had."""
+        result = self.in_namespace(
+            f'unset TOPSAILAI_SANDBOX_ACTIVE\n'
+            f'export TOPSAILAI_SANDBOX_ENABLED=0\n'
+            f'. "{HELPER}"\n'
+            f'_sandbox_warn_foreign_namespace'
+        )
+        assert result.stderr == "", (
+            "with the sandbox switched off nothing may be written to stderr, "
+            f"because the off path must keep the original behaviour; got: "
+            f"{result.stderr!r}"
+        )
+
+    def test_the_sandbox_itself_does_not_warn_about_its_own_namespace(self):
+        """A re-exec inside the sandbox must not warn about itself."""
+        result = run_helper(
+            '_sandbox_warn_foreign_namespace',
+            env={
+                "TOPSAILAI_SANDBOX_ENABLED": "1",
+                "TOPSAILAI_SANDBOX_ACTIVE": "1",
+            },
+        )
+        assert result.stderr == "", (
+            "the helper's own re-exec must not warn, otherwise every confined "
+            f"run prints a false warning; got: {result.stderr!r}"
+        )
+
+    def test_reexec_reports_the_foreign_namespace(self):
+        """The warning must be reachable from the entry point, not only direct.
+
+        Calling the warning helper directly proves the message exists; it does
+        not prove that a wrapper ever reaches it. This drives the real entry
+        point so a missing call site is observable.
+        """
+        result = self.in_namespace(
+            f'unset TOPSAILAI_SANDBOX_ACTIVE\n'
+            f'export TOPSAILAI_SANDBOX_ENABLED=1\n'
+            f'. "{HELPER}"\n'
+            f'sandbox_reexec /bin/true\n'
+            f'echo "rc=$?"'
+        )
+        assert "cannot nest inside one" in result.stderr, (
+            "sandbox_reexec must report that confinement cannot be entered, "
+            f"otherwise the operator cannot tell it from success; got: "
+            f"{result.stderr!r}"
+        )
+        assert "rc=0" in result.stdout, (
+            "the entry point must still return success so the command runs, "
+            f"got: {result.stdout!r}"
+        )
+
+
 # A minimal configuration that confines without needing the project template.
 # It deliberately omits `mode`, because execve mode cannot use a PID namespace
 # and pnut rejects that combination outright.
@@ -885,27 +1009,31 @@ class TestWrapperWiring:
         assert "sandbox_reexec()" in text
 
     @pytest.mark.parametrize("wrapper", WRAPPERS)
-    def test_capture_is_guarded_by_the_kernel_not_the_latch(self, wrapper):
+    def test_capture_preserves_an_existing_value(self, wrapper):
         """The caller's directory must survive re-entry without the latch.
 
         A custom FILE or CONTENT configuration need not set
         TOPSAILAI_SANDBOX_ACTIVE, so a guard that reads only that variable
         overwrites the caller's directory with the project directory on
-        re-exec. The kernel check is the only guard that holds for every
-        configuration.
+        re-exec. Preserving an existing value is the only guard that holds for
+        every configuration, and it is also the only one that still captures
+        the directory inside a container: a kernel uid_map check reports
+        "already inside" for any bounded mapping, which every container has,
+        so it skips the capture even when the sandbox is switched off.
         """
         path = HELPER.parent / wrapper
         text = path.read_text()
         if "TOPSAILAI_PWD" not in text:
             pytest.skip(f"{wrapper} does not capture the caller directory")
-        safe_forms = (
-            "_sandbox_inside || export TOPSAILAI_PWD",
-            '[ -n "${TOPSAILAI_PWD}" ] || export TOPSAILAI_PWD',
+        assert '[ -n "${TOPSAILAI_PWD}" ] || export TOPSAILAI_PWD' in text, (
+            f"{wrapper} must guard the capture with a preserve-existing test, "
+            "otherwise a configuration without the latch loses the caller's "
+            "directory and a container loses it unconditionally"
         )
-        assert any(form in text for form in safe_forms), (
-            f"{wrapper} must guard the capture with the kernel check or with "
-            "a preserve-existing test, otherwise a configuration without the "
-            "latch loses the caller's directory"
+        assert "_sandbox_inside || export TOPSAILAI_PWD" not in text, (
+            f"{wrapper} must not guard the capture with the kernel uid_map "
+            "check, because a bounded mapping is present in every container "
+            "and the capture would be skipped with the sandbox switched off"
         )
         assert 'TOPSAILAI_SANDBOX_ACTIVE:-}" = "1" ] || export TOPSAILAI_PWD' not in text, (
             f"{wrapper} must not guard the capture with the environment latch"
