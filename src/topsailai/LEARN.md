@@ -1161,6 +1161,231 @@ same trap applies to the reverse direction: a note that says a facility works is
 equally untrustworthy on a different host, so the probe must be a real attempt rather
 than a version check.
 
+## A cleanup wait needs a bound that survives the normal path
+
+Trigger: `utils/cmd_tool.py::exec_cmd` documents an unbounded hang. When a command
+spawns a descendant that escapes the process group (`ssh -f`, `setsid`, any
+double-forking daemon), `communicate(timeout=...)` raises `TimeoutExpired` as
+designed, `_kill_process_tree` kills only the process group so the escapee
+survives, and the escapee still holds the stdout/stderr pipe write end. The
+cleanup `communicate()` is then called **without** a timeout, so
+`selector.select(None)` blocks forever. Production measured 61277 seconds (about
+17 hours) of a blocked agent main loop until the escaped `ssh -f` tunnel was
+killed by PID from outside.
+
+Action: bound the drain, not just the command. When the direct child exits but a
+collected pipe is still open, arm a grace timer and settle on whichever comes
+first — pipe close or timer expiry — then force-close the collectors. Keep the
+timer armed through normal cleanup rather than clearing it, because its whole job
+is to reach survivors after the spawned command has already settled. Bound only
+harness-collected pipes; a stream handed to a caller belongs to that caller and
+must close with the child.
+
+Why this prevents recurrence: the timeout that fires correctly is not the timeout
+that hangs. The command deadline worked exactly as designed, and the defect lived
+one step later, in a cleanup call that had no deadline of its own. Reading the
+timeout parameter therefore proves nothing about boundedness: the parameter
+bounds the command, while the hang happens in the code that runs after the
+command is already dead. The general rule is that every wait in a cleanup path
+needs its own bound, because cleanup runs precisely in the states where the
+normal completion signal is missing. A second detail matters too: the survivor
+holding the pipe is not a bug in the kill logic, it is a process the process
+group cannot reach, so bounding the wait is the only fix available without an
+OS-owned range such as a cgroup.
+
+Reference implementation: `deepseek-harness`
+`packages/subprocess/subprocess-local/src/spawn.ts` arms
+`setTimeout(() => settle(outcome), spec.graceMs)` when the direct child exits
+with a pipe still open, and deliberately does not clear that timer in
+`cleanup()`.
+
+## A command-string filter is the wrong layer when the shell itself is implicit
+
+Trigger: the request was to add a new command-line tool that would restrict what
+`exec_cmd` may run. The plan was to filter the command text. Reading
+`deepseek-harness` showed it does the opposite: a grep for `forbidden`,
+`blocked command`, `dangerous command`, and `rm -rf` across its `shell` and
+`subprocess` packages returns nothing, while its spawn spec documents `argv` as
+"Never shell-interpreted here."
+
+Action: make the shell layer explicit instead of filtering its output. Require an
+argv list, or construct `['bash', '-c', command]` visibly at the one call site
+that wants shell semantics. Then confinement becomes a separate, fail-closed
+capability rather than a keyword list.
+
+Why this prevents recurrence: a blacklist over command text is unbounded work
+against an attacker who controls the text, and it is unnecessary once no implicit
+shell exists. Our `exec_cmd` sets `shell=isinstance(cmd, str)`, so a string
+command silently gains pipes, redirects, command substitution, and `;` chaining —
+every one of which a filter would have to enumerate. The argv form removes the
+entire class instead of sampling it. The same reasoning explains why the
+confinement seam reports `enforcement: full|partial` as a fact rather than
+promising isolation: a caller that needs an absolute boundary can then refuse a
+partial backend, which no amount of command filtering can offer.
+
+## A process-group kill misses an escapee because the group id changed, not because PID 1 adopted it
+
+Trigger: the 17-hour hang in `utils/cmd_tool.py::exec_cmd` was explained as "the
+process was adopted by PID 1, so the process group cannot kill it". Measured on
+this host, adoption is not the discriminator: an ordinary background child and a
+`setsid` escapee both end up with `ppid=1` after the parent exits.
+
+```
+ordinary background child:  PID 1437963  PPID 1  PGID 1437961  SID 1437961
+setsid escapee:             PID 1439185  PPID 1  PGID 1439185  SID 1439185
+```
+
+Both were adopted. Only the escapee left the group: its `PGID` became its own
+pid, while the ordinary child kept the parent's `PGID 1437961`.
+
+Action: attribute a surviving descendant to a changed `PGID`/`SID`, not to
+`PPID`. `killpg` reaches only processes whose `PGID` still matches, so the fix
+must either re-discover the escapee by another identity or move containment to a
+cgroup, which is the only structure a `setsid` child cannot leave.
+
+Why this prevents recurrence: adoption by PID 1 is universal and therefore
+carries no information — every orphan gets it, including the ones a process-group
+kill handles correctly. Treating adoption as the cause points the fix at
+re-parenting, which cannot be prevented and does not need to be. The measurable
+difference is the group and session id, and that is also the difference the kill
+primitive actually depends on. A second consequence matters for the fix: because
+the escapee keeps the inherited stdout/stderr write end, bounding the cleanup
+wait is required even when the kill is correct, since the pipe stays open
+regardless of who owns the process.
+
+## A capability refusal must be attributed to the layer that refused it, not to the feature
+
+Trigger: I concluded that bwrap cannot run in an unprivileged container, and wrote that
+conclusion into a design document. The evidence was one command returning
+`Creating new namespace failed: Operation not permitted`. Both bwrap and pnut actually
+work in an unprivileged container. Two container runtime options were the whole
+difference, and neither grants a capability.
+
+Action: when a sandbox, namespace, mount, or syscall operation is refused, identify which
+layer produced the refusal before concluding the feature is unavailable. The layers here
+were, in order: the container's seccomp profile, the container's AppArmor profile, the
+absence of a user namespace, and finally the kernel. Each has a distinct error and a
+distinct fix. Probe them one at a time, changing exactly one variable per run.
+
+Why this prevents recurrence: `Operation not permitted` is emitted by seccomp, AppArmor,
+a missing capability, and a kernel without the feature, so the message alone cannot
+distinguish "this host cannot do it" from "this host's default policy blocks it". The
+cost of the mistake was not a wrong sentence in a document — it was that the strongest
+available mechanism was excluded from consideration, and a weaker design was pursued
+instead. Two measurements would have prevented it: `clone3` under the default seccomp
+profile returned `ENOSYS` while under `seccomp=unconfined` it returned `EINVAL`, which
+proves the syscall was reachable and the kernel was rejecting arguments rather than the
+feature being absent; and `CapEff`/`CapBnd` were byte-identical in both configurations,
+which proves the option is not a privilege. A negative result is evidence about the
+configuration that produced it, never about the capability of the platform, until the
+refusing layer has been named.
+
+## A defect list must be verified against a correct baseline and against the alternative tool
+
+Trigger: I reported five pnut defects. The user challenged the list: "那这些bug，bwrap就没有吗？我看有的也不是bug啊，只是用法问题而已". Both halves were correct. The `/proc` mount failure is a container limitation that bwrap shares, and `dst = "/"` is the only genuine defect; the other three were a usage constraint, my own invalid TOML section name, and a design difference.
+
+Action: before publishing a defect list for one tool, verify each item twice — once with a configuration known to be correct, and once against the alternative tool in the same environment. A failure produced by a malformed config is not a defect, and a failure produced by the environment is not that tool's defect.
+
+Why this prevents recurrence: a defect list is a claim about the tool, but every item is observed through a configuration and an environment, and both can produce the failure instead. The `die_with_parent` item was a TOML parse error from using `[settings]` instead of `[sandbox]`, which I misread as a runtime error; three runs with the correct section name succeeded. The `/proc` item reproduced identically in bwrap with a different message, which proves the cause is the container rather than either tool. The cost of not checking is asymmetric: a false defect inflates the apparent risk of the newer tool and pushes the decision toward the older one for no reason, while a missed defect ships a broken sandbox. The check is cheap — one correct config, one run of the alternative — and it converts "I saw an error" into "this tool cannot do X here".
+
+## A read-only filesystem view is not a policy boundary if the sandboxed process can create a nested user namespace
+
+Trigger: comparing bwrap 0.4.0 with pnut 0.2.1 for agent confinement, I assumed
+both provide the same read-only guarantee because both mount the root read-only.
+A probe inside bwrap showed the agent can undo that guarantee itself:
+
+```
+bwrap --ro-bind / / --unshare-user --unshare-pid --tmpfs /tmp -- /bin/sh -c '
+  mkdir -p /tmp/fakeetc; echo pwned > /tmp/fakeetc/passwd
+  unshare -U -r -m sh -c "mount --bind /tmp/fakeetc /etc; head -1 /etc/passwd"'
+-> bind_rc=0
+-> pwned
+```
+
+The nested process reported `CapEff: 000001ffffffffff` — a fresh user namespace
+grants the full capability set within itself, so it can bind-mount over any
+read-only path. pnut blocks the same attempt with its default seccomp filter
+(`unshare -U/-m/-p/-n` all return `rc=1`).
+
+Action: when evaluating a confinement mechanism, probe whether the confined
+process can create a *new* namespace of the same kind. A read-only mount is a
+statement about the mount table the process inherited, not about the mount table
+it can build. Verify by attempting `unshare -U -r -m` followed by a bind mount
+over a protected path, and check the resulting `CapEff` inside the nested
+namespace.
+
+Why this prevents recurrence: the escape is invisible in every ordinary test.
+Writing to `/etc` directly is refused, `setsid` is refused, `python3 -c open()`
+is refused — the sandbox looks complete. Only a nested namespace reveals that
+the read-only view is advisory. The blast radius is not the host filesystem
+(verified: `/proc/1/root/etc/pwn` returned `Permission denied` and the host file
+does not exist) but the agent's own trust anchors: it can fabricate
+`/etc/passwd`, `/etc/hosts`, `/etc/resolv.conf`, and
+`/etc/ssl/certs/ca-certificates.crt`, which for a prompt-injectable agent is a
+real capability rather than a cosmetic one. Two further traps matter. First, the
+gap closed by accident in the container (`unshare: cannot open
+/proc/self/uid_map: Read-only file system`) because the container run binds the
+host `/proc` read-only, so a container-only test would have reported the sandbox
+as sound. Second, the gap is closable in bwrap by supplying a seccomp BPF
+program that rejects `unshare` (verified: 32-byte program, `unshare -U` then
+returns `Operation not permitted`), which means the correct comparison is not
+"bwrap cannot" but "bwrap requires the operator to write and maintain that
+program".
+
+## An insertion must never be expressed as a range replacement
+
+Trigger: adding a guard to `bin/_sandbox_exec.sh` and then adding a libpython
+resolution block, I called `overwrite_lines_in_file` with `start_num=1` and
+`end_num=-1` intending to insert. `-1` means "through the end of the file", so
+the first call truncated a 399-line file to 17 lines and the second truncated the
+restored 435-line file to 38 lines. Both times the tool reported success and
+printed a diff whose header named a backup path under `/tmp`; that backup was
+already gone when I looked for it.
+
+Action: use `insert_content_to_file` for insertion and `overwrite_lines_in_file`
+only for a range whose exact current content has just been read. Never pass
+`end_num=-1` unless the intent really is "replace everything from `start_num` to
+the end". After any range edit, re-read the file and check its line count against
+the expected delta before running anything else.
+
+Why this prevents recurrence: the tool's own docstring warns that `end_num`
+differs between read and write, and the project already records
+`line-range-overwrite-drops-unlisted-lines`, yet I repeated the mistake twice in
+one session because the call "looked like" an insertion and the success message
+was indistinguishable from a correct edit. The only reliable signal is the line
+count, and the only safe habit is to choose the insertion tool by intent rather
+than by convenience. Recovery was possible only because the full original content
+happened to be visible in the diff output; a larger file would have been lost.
+
+## A configuration template that parses and renders can still be unusable
+
+Trigger: the shipped pnut template was committed, rendered, and started a confined
+agent successfully, yet two of its values made the confinement unusable in
+production. `net = true` created a fresh network namespace whose only interface is
+a down loopback, so every provider was unreachable, including a mock on
+`127.0.0.1`. The `[env] keep` allowlist contained no `OPENAI_*` entry, so
+`clear = true` dropped the endpoint, the key and the model, and the agent started
+with no provider configuration at all. Both defects survived a full unit suite, a
+BDD suite, and several manual probes, because every one of those checks asserted
+that the sandbox *started*, not that the agent inside it could *work*.
+
+Action: when a configuration file is the product of a feature, assert the values
+that make it usable, not only that it loads. For a confinement template that means
+asserting the network mode keeps a reachable provider, that the environment
+allowlist still carries every variable the confined program reads at startup, and
+that the allowlist has not silently become a pass-through. Drive at least one real
+end-to-end run through the real entry point before declaring the template done.
+
+Why this prevents recurrence: a template defect is invisible from the inside. The
+file parses, the renderer substitutes every token, pnut accepts the result, and the
+process starts — so every layer reports success while the assembled program cannot
+reach its model. The failure then surfaces as a provider error, which points the
+investigation at the model service instead of at the confinement. The two defects
+here were found only by running a real agent against a mock provider and reading
+the provider's request counter, which is the one check that observes the whole
+path. A test that asserts "the sandbox started" passes for both the broken and the
+fixed template, so it cannot guard this class at all.
+
 ## A Gherkin step name that does not exist fails at run time, and a substring step is not an equality step
 
 Trigger: the three new `insert_content_to_file` BDD scenarios all failed on the first run,

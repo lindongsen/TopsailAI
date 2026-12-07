@@ -119,6 +119,60 @@ When using the generic dispatcher, keep the `topsailai_` command name consistent
 | `TOPSAILAI_ENABLED_TOOLS` | `ai_agent` | Comma-separated list of enabled tool patterns (default `*`). |
 | `TOPSAILAI_DISABLED_TOOLS` | `ai_agent` | Comma-separated list of disabled tools (default `sandbox_tool,hook_tool,subagent_tool`). |
 
+## Process Confinement
+
+`_sandbox_exec.sh` is a shared helper, not a command. Every wrapper sources it and
+calls `sandbox_reexec` before choosing an interpreter, so the confined environment
+is in place before any dispatch decision. When no configuration resolves, the
+helper returns and the wrapper runs unchanged.
+
+The confinement binary is **not** shipped in this repository. It is taken from
+`{TOPSAILAI_HOME}/bin/pnut` when that file is executable, otherwise from `PATH`.
+The agent workspace is preferred because it is the one location the operator
+controls per deployment and it survives a package upgrade. When a configuration
+resolves but no binary is found, startup aborts with exit status 78 rather than
+running unconfined.
+
+To install it, place an executable `pnut` at `{TOPSAILAI_HOME}/bin/pnut`. Nothing
+else in this directory needs to change.
+
+### Extra mounts
+
+The committed template cannot name a machine-specific path, and a functional
+variable such as `TOPSAILAI_PLUGIN_TOOLS` must not decide what the sandbox can
+see, because whoever sets it would then choose the mount set. Extra mounts are
+therefore declared through a dedicated variable:
+
+```text
+TOPSAILAI_SANDBOX_MOUNTS=/data/plugins,mode=ro;/data/team,mode=rw
+```
+
+Entries are separated by `;`, and a path is separated from its options by `,`.
+The only option is `mode=ro` or `mode=rw`; a missing mode means read-only, so a
+forgotten option fails toward less access. At most ten entries, and a longer
+list aborts startup rather than being truncated. A path must be absolute and
+must not contain a double quote.
+
+Each entry is mounted at the same path it names, so the agent sees the host
+path rather than a rewritten one. Entries are appended after every mount the
+template declares, which means a read-only entry can never shadow a writable
+template mount. An entry naming an absent path is dropped together with the
+template entries whose paths are absent.
+
+The variable has no effect when `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` or
+`TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` supplies the configuration, because those
+are finished files and are never rendered.
+
+### Container limitation
+
+Confinement cannot be entered when the process already runs inside a user
+namespace, which is the normal situation inside a container. The confinement
+binary cannot create a nested namespace there, so the command runs unconfined
+and a warning is printed. The switch stays on and the exit status is unaffected;
+only the confinement is skipped. Start the process outside the namespace, or
+leave the switch off, to avoid the ambiguity. A process that is already confined
+by this mechanism never warns about its own namespace.
+
 ## Notes
 
 - Do **not** edit compiled binaries directly; rebuild them from their source packages.

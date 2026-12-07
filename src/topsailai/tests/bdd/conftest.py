@@ -37,6 +37,7 @@ pytest_plugins = [
     "tests.bdd.steps.tool_param_human_guard_steps",
     "tests.bdd.steps.user_md_loading_steps",
     "tests.bdd.steps.tool_calls_normalization_steps",
+    "tests.bdd.steps.process_confinement_steps",
 ]
 
 
