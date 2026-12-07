@@ -19,6 +19,11 @@ BASE_NAME=topsailai_cli
 CWD=$(dirname "$(readlink -f $0)")
 cd "${CWD}/../"
 
+# Enter the sandbox before any interpreter is chosen, so the confined
+# environment is in place when run_cli picks its runner.
+. "${CWD}/_sandbox_exec.sh"
+sandbox_reexec "${CWD}/$(basename "$0")" "$@"
+
 function error_quit() {
     echo "ERROR: $*"
     echo ""

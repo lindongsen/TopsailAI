@@ -816,6 +816,39 @@ TOPSAILAI_SANDBOX_SETTINGS=""
 TOPSAILAI_CMD_ENV_KEYS=""
 
 # =============================================================================
+# Process Confinement
+# =============================================================================
+# Master switch for local process confinement.
+# Off unless set to 1, true, yes, or on (case-insensitive).
+# Any other value, including a typo, leaves the process unconfined.
+TOPSAILAI_SANDBOX_ENABLED=""
+
+# Configuration file used to confine the agent process.
+# Ignored when TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT is set.
+# A path that does not exist aborts startup instead of running unconfined.
+TOPSAILAI_SANDBOX_PNUT_TOML_FILE=""
+
+# Literal configuration text used to confine the agent process.
+# Takes precedence over the file variable and the project configuration file.
+TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT=""
+
+# Extra bind mounts for the rendered project configuration.
+# Entries separated by ';', path and options separated by ','.
+# Option: mode=ro (default) or mode=rw. At most ten entries.
+# Paths must be absolute. Ignored when the content or file variable is set.
+# Example: TOPSAILAI_SANDBOX_MOUNTS="/data/plugins,mode=ro;/data/team,mode=rw"
+TOPSAILAI_SANDBOX_MOUNTS=""
+
+# Runtime only. Set to 1 inside the sandbox to prevent re-entry.
+# Do not set manually.
+TOPSAILAI_SANDBOX_ACTIVE=""
+
+# The confinement binary is not shipped in the repository.
+# It is taken from {TOPSAILAI_HOME}/bin/pnut when executable, otherwise from PATH.
+# When a configuration resolves but no binary is found, startup aborts with
+# exit status 78 instead of running unconfined.
+
+# =============================================================================
 # CLI Configuration
 # =============================================================================
 

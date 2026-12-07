@@ -352,6 +352,26 @@ These variables configure the optional tool-call approval gate. When enabled, ea
 | `TOPSAILAI_SANDBOX_SETTINGS` | `""` | Sandbox environment settings. Multiple configurations separated by `;`. Each sandbox is key-value pairs separated by `,`, e.g. `tag=ai,protocol=ssh,node=hostname;tag=ai,protocol=docker,node=host,name=container`. Supported protocols: `ssh`, `docker`. |
 | `TOPSAILAI_CMD_ENV_KEYS` | `""` | Environment keys to pass to sandbox commands, separated by `;`. |
 
+## Process Confinement
+
+Local confinement wraps the agent process so the kernel refuses writes outside the project. Independent of the remote sandbox above.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TOPSAILAI_SANDBOX_ENABLED` | `""` | Master switch. Confinement is off unless this is `1`, `true`, `yes`, or `on`, case-insensitive; any other value including a typo leaves the process unconfined. When off, no configuration file is read or written. |
+| `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` | `""` | Configuration file used to confine the process. Ignored when the content variable is set. A path that does not exist aborts startup instead of running unconfined. |
+| `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` | `""` | Literal configuration text used to confine the process. Takes precedence over the file variable and over the project configuration file. |
+| `TOPSAILAI_SANDBOX_MOUNTS` | `""` | Extra bind mounts for the rendered project configuration. Entries are separated by `;`, and a path is separated from its options by `,`. Supported option: `mode=ro` or `mode=rw`; a missing mode means read-only. At most ten entries; a longer list aborts startup. A path must be absolute and must not contain a double quote. Ignored when the content or file variable supplies the configuration, because those are finished files and are never rendered. |
+| `TOPSAILAI_SANDBOX_ACTIVE` | `""` | Runtime only. Set to `1` inside the sandbox to prevent re-entry. Do not set manually. |
+
+Confinement is off by default. When enabled, resolution order is content, then file, then the project configuration file, then no confinement.
+
+Operator mounts are appended after every mount the template declares, so a read-only entry can never shadow a writable template mount. An entry naming a path that does not exist is dropped together with the template entries whose paths are absent, so a configuration that mentions an optional directory still starts.
+
+The confinement binary is not shipped in the repository. It is taken from `{TOPSAILAI_HOME}/bin/pnut` when that file is executable, otherwise from the command search path. The agent workspace is preferred because it is the one location the operator controls per deployment and it survives a package upgrade. When a configuration resolves but no binary is found, startup aborts with exit status 78 instead of running unconfined.
+
+Confinement cannot be entered when the process already runs inside a user namespace, which is the normal situation inside a container. The confinement binary cannot create a nested namespace there, so the command runs unconfined and a warning is printed. The switch stays on and the exit status is unaffected; only the confinement is skipped. Start the process outside the namespace, or leave the switch off, to avoid the ambiguity. A process that is already confined by this mechanism never warns about its own namespace.
+
 ## CLI Configuration
 
 | Variable | Default | Description |
