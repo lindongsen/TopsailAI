@@ -292,6 +292,46 @@ _sandbox_layout() {
     "${install_project_root}" "${install_venv}" "${install_uv_python}"
 }
 
+# Append the install root's own project, virtualenv and interpreter store.
+#
+# These three paths belong to the program, not to the project the agent works
+# in, so they cannot be expressed as template tokens: a token only substitutes
+# into a template that already names it, and a project template written before
+# this requirement existed names nothing. Requiring every project to add three
+# mount blocks would make a program-side defect a per-project migration, and any
+# project that skipped the migration would keep failing with a ModuleNotFoundError
+# that reads as a missing package.
+#
+# The mounts are therefore appended here, after every template mount, which is
+# the same position the operator-declared mounts use and for the same reason: an
+# appended read-only bind cannot land on top of the writable workspace bind and
+# silently make the project unwritable.
+#
+# Each path is skipped when the workspace already provides it, because a second
+# bind on the same path would replace the narrower permission with the wider one
+# or vice versa depending on order. Pruning later drops any path that does not
+# exist, so a packaged install with no project root and no virtualenv contributes
+# nothing here.
+_sandbox_append_install_mounts() {
+  local output="$1"
+  local project_root="$2" install_venv="$3" install_uv_python="$4"
+  local repo="$5" ws="$6" venv="$7"
+  local path
+
+  for path in "${project_root}" "${install_venv}" "${install_uv_python}"; do
+    [ -n "${path}" ] || continue
+    case "${path}" in
+      *'"'*) continue ;;
+    esac
+    if [ "${path}" = "${repo}" ] || [ "${path}" = "${ws}" ] \
+      || [ "${path}" = "${venv}" ]; then
+      continue
+    fi
+    printf '\n[[mount]]\ntype = "bind"\nsrc = "%s"\ndst = "%s"\nread_only = true\n' \
+      "${path}" "${path}" >> "${output}" || return 1
+  done
+}
+
 # Append operator-declared bind mounts to a rendered configuration.
 #
 # The template can only name paths that are the same on every host. A plugin
@@ -427,6 +467,13 @@ _sandbox_render() {
     line="${line//@INSTALL_UV_PYTHON_DIR@/${install_uv_python}}"
     printf '%s\n' "${line}" >> "${output}" || return 1
   done < "${template}"
+
+  # The install root's own paths are appended before the operator mounts, so an
+  # operator entry can still override a program-supplied one by naming the same
+  # path with a different mode.
+  _sandbox_append_install_mounts "${output}" \
+    "${install_project_root}" "${install_venv}" "${install_uv_python}" \
+    "${repo}" "${ws}" "${venv}" || return 1
 
   # Appended after the template so an operator mount can never shadow a
   # template mount, and before pruning so an entry naming an absent path is

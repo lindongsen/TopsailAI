@@ -259,34 +259,12 @@ src = "@INSTALL_ROOT@"
 dst = "@INSTALL_ROOT@"
 read_only = true
 
-# The install root's own project root, virtualenv and interpreter store. The
-# tokens above resolve from the workspace, so when the program is installed in one
-# project and the agent runs in another they name the workspace's paths and the
-# virtualenv the program actually needs is never mounted. The confined process then
-# cannot import its own dependencies, and `uv run` reports "No project found"
-# because the directory holding pyproject.toml is outside every mount.
-#
-# All three are read-only: the program's dependencies are not something the agent
-# should rewrite. They follow the install root so the narrower permission wins, and
-# each resolves empty when the workspace already provides the same path or when no
-# virtualenv exists, which drops the mount instead of failing the launch.
-[[mount]]
-type = "bind"
-src = "@INSTALL_PROJECT_ROOT@"
-dst = "@INSTALL_PROJECT_ROOT@"
-read_only = true
-
-[[mount]]
-type = "bind"
-src = "@INSTALL_VENV_DIR@"
-dst = "@INSTALL_VENV_DIR@"
-read_only = true
-
-[[mount]]
-type = "bind"
-src = "@INSTALL_UV_PYTHON_DIR@"
-dst = "@INSTALL_UV_PYTHON_DIR@"
-read_only = true
+# The install root's own project root, virtualenv and interpreter store are
+# appended by the wrapper rather than declared here. They belong to the program
+# rather than to this project, so a template cannot be the place that guarantees
+# them: a project template that predates the requirement names nothing, and every
+# project would need a migration before the program could import its own
+# dependencies. See _sandbox_append_install_mounts in bin/_sandbox_exec.sh.
 
 # --- agent home, writable ---
 

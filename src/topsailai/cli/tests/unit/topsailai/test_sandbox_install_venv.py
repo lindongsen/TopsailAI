@@ -283,3 +283,148 @@ def test_empty_workspace_still_prints_nine_values() -> None:
 
     assert set(values) == set(LAYOUT_FIELDS)
     assert all(value == "" for value in values.values())
+
+
+def _render(
+    template: Path, workspace: str, bin_dir: Path | None = None,
+    output: Path | None = None,
+) -> str:
+    """Render a template and return the resulting configuration text.
+
+    ``output`` is the staging file the wrapper writes to. It defaults to a
+    caller-supplied path rather than a fixed one, because two tests rendering at
+    the same time would otherwise overwrite each other's configuration.
+    """
+    if not SANDBOX_HELPER.is_file():
+        pytest.skip(f"sandbox helper not present: {SANDBOX_HELPER}")
+
+    if output is None:
+        raise ValueError("output must be supplied by the caller")
+
+    script = f'source "{SANDBOX_HELPER}"\n'
+    if bin_dir is not None:
+        script += f'_SANDBOX_BIN_DIR="{bin_dir}"\n'
+    script += f'_sandbox_render "{template}" "{output}"\n'
+    script += f'cat "{output}"\n'
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env={**os.environ, "TOPSAILAI_PROJECT_WORKSPACE": workspace},
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _mount_sources(config: str) -> list[str]:
+    """Return every bind source in a rendered configuration, in order."""
+    sources = []
+    for line in config.splitlines():
+        if line.startswith("src = "):
+            sources.append(line[len('src = "') : -1])
+    return sources
+
+
+def test_install_mounts_are_appended_without_a_template_token(
+    tmp_path: Path,
+) -> None:
+    """A template that names no install token still gets the three mounts.
+
+    This is the contract that makes the fix work for an existing project: the
+    mounts belong to the program, so a project template written before the
+    requirement existed must not have to change for the program to import its own
+    dependencies.
+    """
+    install = tmp_path / "install"
+    bin_dir = _make_install_tree(install)
+    template = tmp_path / "pnut.toml"
+    template.write_text(
+        '[[mount]]\ntype = "bind"\nsrc = "@REPO_ROOT@"\n'
+        'dst = "@REPO_ROOT@"\nread_only = false\n',
+        encoding="utf-8",
+    )
+
+    config = _render(
+        template, str(tmp_path / "ws"), bin_dir, output=tmp_path / "out.toml"
+    )
+    sources = _mount_sources(config)
+
+    assert str(install) in sources
+    assert str(install / ".venv") in sources
+    assert str(install / "store") in sources
+
+
+def test_install_mounts_come_after_the_template_mounts(
+    tmp_path: Path,
+) -> None:
+    """An appended read-only bind must not shadow the writable workspace bind.
+
+    Order is the whole safety property here: a read-only bind placed before the
+    workspace bind would be overridden, and one placed after it would make the
+    project silently unwritable.
+    """
+    install = tmp_path / "install"
+    bin_dir = _make_install_tree(install)
+    template = tmp_path / "pnut.toml"
+    template.write_text(
+        '[[mount]]\ntype = "bind"\nsrc = "@REPO_ROOT@"\n'
+        'dst = "@REPO_ROOT@"\nread_only = false\n',
+        encoding="utf-8",
+    )
+
+    config = _render(
+        template, str(tmp_path / "ws"), bin_dir, output=tmp_path / "out.toml"
+    )
+    sources = _mount_sources(config)
+
+    assert sources.index(str(tmp_path / "ws")) < sources.index(str(install))
+
+
+def test_install_mounts_are_dropped_when_the_workspace_provides_them(
+    tmp_path: Path,
+) -> None:
+    """The install root inside the workspace adds no duplicate mount.
+
+    A second bind on the same path would replace one permission with the other
+    depending on order, so the value is dropped rather than repeated.
+    """
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    bin_dir = _make_install_tree(repo)
+    template = tmp_path / "pnut.toml"
+    template.write_text(
+        '[[mount]]\ntype = "bind"\nsrc = "@REPO_ROOT@"\n'
+        'dst = "@REPO_ROOT@"\nread_only = false\n',
+        encoding="utf-8",
+    )
+
+    config = _render(template, str(repo), bin_dir, output=tmp_path / "out.toml")
+    sources = _mount_sources(config)
+
+    assert sources.count(str(repo)) == 1
+
+
+def test_install_mounts_are_read_only(tmp_path: Path) -> None:
+    """The program's dependencies are not something the agent may rewrite."""
+    install = tmp_path / "install"
+    bin_dir = _make_install_tree(install)
+    template = tmp_path / "pnut.toml"
+    template.write_text(
+        '[[mount]]\ntype = "bind"\nsrc = "@REPO_ROOT@"\n'
+        'dst = "@REPO_ROOT@"\nread_only = false\n',
+        encoding="utf-8",
+    )
+
+    config = _render(
+        template, str(tmp_path / "ws"), bin_dir, output=tmp_path / "out.toml"
+    )
+
+    blocks = config.split("[[mount]]")
+    install_blocks = [b for b in blocks if f'src = "{install}"' in b]
+    assert install_blocks, config
+    for block in install_blocks:
+        assert "read_only = true" in block

@@ -104,36 +104,51 @@ checkout, a linked worktree and a packaged install.
 | `@VENV_DIR@` | Virtualenv holding the interpreter | No virtualenv |
 | `@UV_PYTHON_DIR@` | Interpreter store the virtualenv symlinks into | No virtualenv and no ELF in `cli/` |
 | `@INSTALL_ROOT@` | Directory holding `bin/` and `cli/` | Install root equals the workspace or the repo root |
-| `@INSTALL_PROJECT_ROOT@` | Project root of the install root, the nearest directory above it holding `pyproject.toml` | No `pyproject.toml` above the install root, or it equals the workspace or the repo root |
-| `@INSTALL_VENV_DIR@` | Virtualenv of that project root | No `pyproject.toml` above the install root, no `.venv` beside it, or it equals `@VENV_DIR@` |
-| `@INSTALL_UV_PYTHON_DIR@` | Interpreter store that virtualenv symlinks into | `@INSTALL_VENV_DIR@` is empty |
 
 `@INSTALL_ROOT@` is reported empty when it is already covered by a writable
 mount. pnut applies mounts in order, so keeping the entry would place a read-only
 bind on top of the writable workspace bind and silently make the project
 unwritable.
 
-The three `@INSTALL_*@` tokens below it follow the same rule: each one is dropped
-when the workspace already provides the same path, for the same reason.
+### The install root's own mounts are appended, not declared
 
-### Why the install root needs its own tokens
+Three more paths belong to the program rather than to the project: the install
+root's **project root** (the nearest directory above it holding `pyproject.toml`),
+its **virtualenv**, and the **interpreter store** that virtualenv symlinks into.
 
-`@VENV_DIR@`, `@UV_PYTHON_DIR@` and `@REPO_ROOT@` all resolve from the
-**workspace**, because that is the project the agent works in. That is correct for
-the workspace, but it says nothing about where the program itself is installed.
+They are **not** template tokens. The wrapper appends them itself, after every
+template mount, so a template does not have to name them.
 
-The two differ whenever the CLI is installed in one project and the agent runs in
-another. The workspace virtualenv is then mounted while the virtualenv the program
-actually needs is not, so the confined process cannot import its own dependencies
-and dies with a `ModuleNotFoundError` that reads as a missing package rather than
-as a confinement mistake. `uv run` reports `No project found` for the same reason,
-because the directory holding `pyproject.toml` is outside every mount.
+| Appended path | Meaning | Skipped when |
+|---|---|---|
+| install project root | Nearest `pyproject.toml` above the install root | No `pyproject.toml` above it, or it equals the workspace or the repo root |
+| install virtualenv | `.venv` beside that project root | No project root, no `.venv` beside it, or it equals `@VENV_DIR@` |
+| interpreter store | The directory that virtualenv symlinks into | The virtualenv is skipped |
+
+All three are appended read-only.
+
+### Why they cannot be tokens
+
+A token only substitutes into a template that already names it. Every project
+carries its own `.topsailai/pnut.toml`, and template resolution picks the
+workspace's file first, so a token declared only in this project's template is
+invisible to every other project.
+
+That turns a program-side defect into a per-project migration: a project whose
+template predates the requirement would keep failing with a `ModuleNotFoundError`
+that reads as a missing package, and the fix would depend on someone editing a
+file outside the program. The mounts belong to the program, so the program is
+what guarantees them.
 
 The install project root is found by walking up from the install root to the
 nearest directory holding `pyproject.toml`, so nothing is hardcoded and the rule
 survives a move, a linked worktree and a different checkout layout. A packaged
-install has no project root and no virtualenv, and all three values then stay
+install has no project root and no virtualenv, and all three paths then stay
 empty on purpose.
+
+Each path is skipped when the workspace already provides it, because a second
+bind on the same path would replace the narrower permission with the wider one,
+or the reverse, depending on order.
 
 ## Two pnut 0.2.1 constraints
 
@@ -188,39 +203,43 @@ Rendered with `TOPSAILAI_PROJECT_WORKSPACE=/TopsailAI/src/topsailai`:
 | `@VENV_DIR@` | `/TopsailAI/.venv` |
 | `@UV_PYTHON_DIR@` | `/usr/local` |
 | `@INSTALL_ROOT@` | empty, mount dropped |
-| `@INSTALL_PROJECT_ROOT@` | empty, mount dropped |
-| `@INSTALL_VENV_DIR@` | empty, mount dropped |
-| `@INSTALL_UV_PYTHON_DIR@` | empty, mount dropped |
 | `@TOPSAILAI_HOME@` | `~/.topsailai` |
 
-The template declares 20 mounts and the rendered file has 14, because four
+The template declares 17 mounts and the rendered file has 17, because only one
 resolved empty. `@INSTALL_ROOT@` is empty because the install root is the
 workspace itself, which is already a writable mount, so keeping the entry would
-place a read-only bind on top of it and silently make the project unwritable. The
-three `@INSTALL_*@` tokens are empty for the same reason: the install root is the
-workspace, so its project root is the repo root and its virtualenv is
-`@VENV_DIR@`, both already mounted.
+place a read-only bind on top of it and silently make the project unwritable.
+Pruning drops that entry, so the rendered file carries 16 usable mounts.
 
-### What the tokens resolve to in a different project
+The three appended install paths are skipped for the same reason: the install
+root is the workspace, so its project root is the repo root and its virtualenv is
+`@VENV_DIR@`, both already mounted. Nothing is appended here.
 
-The same template rendered with the workspace set to another project shows why the
-install tokens exist. The program stays installed at `/TopsailAI/src/topsailai`
-while the agent works elsewhere:
+### What is appended in a different project
 
-| Token | Resolved value |
+The same template rendered with the workspace set to another project shows why
+the appended mounts exist. The program stays installed at
+`/TopsailAI/src/topsailai` while the agent works elsewhere:
+
+| Path | Resolved value |
 |---|---|
 | `@REPO_ROOT@` | the other project's git top level |
 | `@PROJECT_WORKSPACE@` | the other project's directory |
 | `@VENV_DIR@` | the other project's `.venv` |
 | `@INSTALL_ROOT@` | `/TopsailAI/src/topsailai` |
-| `@INSTALL_PROJECT_ROOT@` | `/TopsailAI` |
-| `@INSTALL_VENV_DIR@` | `/TopsailAI/.venv` |
-| `@INSTALL_UV_PYTHON_DIR@` | the store that virtualenv symlinks into |
+| appended install project root | `/TopsailAI` |
+| appended install virtualenv | `/TopsailAI/.venv` |
+| appended interpreter store | the store that virtualenv symlinks into |
 
-All 20 mounts survive, because none of the install paths collides with a workspace
-path. Without the last three the confined process would have the other project's
-virtualenv but not the one its own dependencies live in, and would fail with a
-`ModuleNotFoundError` naming a package that is in fact installed.
+All 20 template mounts survive, because none of the install paths collides with a
+workspace path, and the three appended mounts are added on top. Without them the
+confined process would have the other project's virtualenv but not the one its
+own dependencies live in, and would fail with a `ModuleNotFoundError` naming a
+package that is in fact installed.
+
+This holds for a project template that names none of these paths, which is the
+normal case: the other project's `.topsailai/pnut.toml` is its own file and does
+not reference the install root at all.
 
 `@UV_PYTHON_DIR@` resolves to `/usr/local` because `.venv/bin/python` is a
 symlink to `/usr/local/bin/python3.13`. That store is mounted read-only so the
