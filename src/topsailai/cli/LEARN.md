@@ -1633,3 +1633,65 @@ explicit, because a duplicate bind is not a no-op — it changes permissions. Al
 note that a `ModuleNotFoundError` inside a confinement boundary is evidence about
 the boundary first and about the package second: check what the confined process
 can actually see before concluding anything is uninstalled.
+## A token-based fix cannot reach a project that owns its own template
+
+### Trigger
+
+The sandbox failed to mount the install root's own virtualenv, so a confined
+`topsailai_agent_chats` died with `ModuleNotFoundError: No module named 'dotenv'`.
+The first fix added three template tokens (`@INSTALL_PROJECT_ROOT@`,
+`@INSTALL_VENV_DIR@`, `@INSTALL_UV_PYTHON_DIR@`) and declared the matching mount
+blocks in this project's `.topsailai/pnut.toml`. The user reported the same crash
+after the fix landed.
+
+### Root cause
+
+Template resolution picks the **workspace's** `.topsailai/pnut.toml` first, and
+the failing project carries its own independent file (verified: distinct inodes,
+a regular file rather than a symlink). A token only substitutes into a template
+that already names it, so a token declared in one project's template is invisible
+to every other project. The fix required a per-project migration, which turned a
+program-side defect into something an operator had to repair by editing a file
+outside the program.
+
+### Action taken
+
+Moved the three mounts out of the template and into the wrapper: a new
+`_sandbox_append_install_mounts()` appends them after every template mount, the
+same position the operator-declared mounts use. Any pre-existing project template
+now works with zero edits. Added four contract tests, including one that renders a
+template naming no install token at all, and proved them sensitive with a negative
+control that removed the call site and turned exactly those three tests red.
+
+### Why this prevents recurrence
+
+A configuration mechanism that requires the consumer to opt in cannot fix a defect
+in the producer, because every consumer that has not opted in keeps failing. When
+the thing being guaranteed belongs to the program rather than to the deployment,
+the program must emit it unconditionally. Before shipping a token- or
+flag-based fix, ask which projects would still be broken without editing their own
+files, and check whether those files are even reachable from this repository.
+
+## A whole-file append onto a file with no trailing newline glues lines together
+
+### Trigger
+
+Adding a function to `bin/_sandbox_exec.sh` with a whole-file append produced
+`def _sandbox_append_install_mounts() { ... assert all(value == "" ...)` on one
+line, because the file's last line had no terminating newline and the appended
+content was concatenated onto it. The damage was a syntax error, not a silent
+corruption, but it was invisible in the append tool's own success report.
+
+### Action taken
+
+Re-read the tail bytes with `cat -A` to confirm the missing `$` terminator, split
+the glued line with a single-line range replacement, and verified with
+`bash -n` plus `git diff --numstat` that the result was the intended three-line
+replacement.
+
+### Why this prevents recurrence
+
+An append is only safe when the destination's last line is terminated. Read the
+raw tail bytes before appending, and after any append run the language's own
+syntax check rather than trusting the tool's success, because a glued line is a
+structural defect that a summary cannot show.
