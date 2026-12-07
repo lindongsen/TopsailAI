@@ -1461,3 +1461,28 @@ Any test that pins user-visible or model-visible text must assert at the boundar
 that text is produced, and the negative control is what proves it: restoring the old hint
 made exactly one test fail with the doubled-backslash string, while the previous
 assertion had passed on both versions.
+
+## An exact event-type list is a stale assertion the moment a new event joins the same branch
+
+Trigger: `tests/unit/test_topsailai_event_source_wiring.py::test_denied_decision_still_records_before_raising`
+failed with `['tool_approval.request', 'tool_approval.decision', 'tool_call.denied'] !=
+['tool_approval.request', 'tool_approval.decision']`. Commit `182854ed` ("record refused tool call
+arguments on denial") added `_record_denied_call()` to both denial branches of
+`ai_base/tool_approval/decorator.py`, and that commit updated the dedicated
+`tests/unit/test_topsailai_ai_base_tool_approval_denied_record.py`, the BDD feature, and
+`events/README.md` — but not this file, which pinned the whole list with `==`.
+
+Action: when a code path gains an event, grep the test tree for `==` comparisons against the
+event-type list of that path, not only for the event name. Here the stale assertion was invisible
+to a grep for `tool_call.denied`, because the failing test never mentions the new event at all.
+Repair the assertion by extending the expected list and adding the correlation assertion the new
+event exists for (`instance_id` joining `tool_call.denied` to `tool_approval.request`), rather than
+loosening it to a subset check.
+
+Why this prevents recurrence: a subset or membership assertion would have passed both before and
+after the change, so it cannot distinguish "the denial still records its approval pair" from "the
+denial also records the refused arguments". Keeping the exact list preserves the ordering and
+cardinality guarantee, and the added join assertion is what makes the extra element meaningful
+instead of merely tolerated. The general shape is the same one already recorded for Hook handler
+lists: a test that asserts an exhaustive collection of one branch fails as soon as a legitimate
+member is added, and the failure names the collection rather than the change that grew it.
