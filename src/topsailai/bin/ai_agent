@@ -67,7 +67,7 @@ run_cli() {
 }
 
 [ "${ENABLED_TOOLS}" == "" ] && export ENABLED_TOOLS="${TOPSAILAI_ENABLED_TOOLS:-*}" # default to enable all tools
-[ "${DISABLED_TOOLS}" == "" ] && export DISABLED_TOOLS="${TOPSAILAI_DISABLED_TOOLS:-hook_tool,subagent_tool}"
+[ "${DISABLED_TOOLS}" == "" ] && export DISABLED_TOOLS="${TOPSAILAI_DISABLED_TOOLS:-subagent_tool}"
 task_options=""
 [ -n "${task}" ] && task_options="${task_options} ${task}"
 [ -n "${task_ex}" ] && task_options="${task_options} ${task_ex}"

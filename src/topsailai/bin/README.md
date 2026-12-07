@@ -117,7 +117,7 @@ When using the generic dispatcher, keep the `topsailai_` command name consistent
 | `SESSION_ID` | `agent_chat`, `llm_chat` | Session identifier for persistent memory. |
 | `TOPSAILAI_SESSION_ID` | `agent_chat`, `llm_chat` | Fallback session identifier used when `SESSION_ID` is not set. |
 | `TOPSAILAI_ENABLED_TOOLS` | `ai_agent` | Comma-separated list of enabled tool patterns (default `*`). |
-| `TOPSAILAI_DISABLED_TOOLS` | `ai_agent` | Comma-separated list of disabled tools (default `hook_tool,subagent_tool`). |
+| `TOPSAILAI_DISABLED_TOOLS` | `ai_agent` | Comma-separated list of disabled tools (default `subagent_tool`). |
 
 ## Process Confinement
 
