@@ -28,7 +28,7 @@ When `--socket-path` is provided, discovery is skipped and only that socket is t
 | `-h`, `--help` | Show the help message and exit. |
 | `-s SESSION_ID`, `--session_id SESSION_ID` | Target only stdout files whose session ID matches this value. |
 | `-p PID`, `--pid PID` | Target only stdout files whose PID matches this value. |
-| `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`. See [Control handlers](#control-handlers) for payloads, results and errors. |
+| `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`, `stop`. See [Control handlers](#control-handlers) for payloads, results and errors. |
 | `-a ARGS`, `--args ARGS` | JSON object with action-specific arguments. Defaults to `{}`. |
 | `--socket-path SOCKET_PATH` | Send the request directly to this socket path. |
 | `--timeout TIMEOUT` | Set the socket connection timeout in seconds. Defaults to `5.0`. |
@@ -132,6 +132,7 @@ Handlers are discovered from the live registry, so the accepted action names can
 | `llm_control` | `operation` (must be `force_retry`) | `state: "flag_written"` | `unavailable`, `invalid_operation`, `unsupported_target`, `flag_write_failed`, `not_waiting` |
 | `pause` | `reason` (optional string), `prompt` (optional string), `timeout_seconds` (optional number), `default` (optional `continue` or `interrupt`) | `action`, `session_id`, `pid`, `flag_path`, `state: "pause_requested"`, `message` | `missing session_id`, `missing pid`, `failed to write pause marker: ...` |
 | `soft_interrupt` | `message` (optional string) | `action`, `session_id`, `pid`, `file_path`, `message` | `missing session_id`, `missing pid`, `failed to append inject message: ...` |
+| `stop` | must be empty | `action`, `session_id`, `pid`, `state: "stop_requested"`, `message` | `invalid_payload` when any payload field is supplied, `missing session_id`, `missing pid`, `missing task_folder` |
 
 A handler that rejects a request returns top-level `status: "error"` with an `error` string; the CLI then exits non-zero. A successful response means the handler accepted and performed its own local step, not that the agent has already reacted to it.
 
@@ -184,6 +185,26 @@ topsailai_send_control --session_id SESSION_ID --pid PID \
 ```
 
 The message is queued for the next LLM call; appending it does not prove the agent has consumed it.
+
+### `stop`
+
+Ends the target agent process immediately. The handler accepts the request, the server writes the correlated response frame, and only then does the process exit. The response is delivered first because a caller that never receives it cannot tell a successful stop from a transport failure.
+
+```bash
+topsailai_send_control --session_id SESSION_ID --pid PID --command stop
+```
+
+The payload must be empty. A message or a delay would let a caller believe a value was honoured when the process simply exits, so any payload field is rejected with `invalid_payload`.
+
+The exit is forced, so no cleanup runs. Three consequences are deliberate:
+
+- The session metadata keeps `status: running` with `end_ts: null`, because an abnormal exit must preserve the on-disk scene instead of rewriting state. That record is the evidence that the process did not finalize.
+- The control socket file is left on disk. It is harmless: a later server removes an existing endpoint before binding, and the activity probe treats a refused connection as not alive.
+- `atexit` handlers do not run, so the session is reclaimed only after the retention window elapses.
+
+`state: "stop_requested"` proves the request was accepted and the process is exiting. It is not a claim about anything the agent did before exiting.
+
+This is not the same as `topsailai runtime stop`, which sends `SIGTERM` to a verified agent process and lets it shut down normally. This control action is a forced exit requested through the agent's own control socket, so it is the one to use when the process must end without waiting for a graceful shutdown.
 
 ### `get_runtime_messages` and `get_session_messages`
 

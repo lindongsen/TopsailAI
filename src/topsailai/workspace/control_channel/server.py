@@ -15,6 +15,7 @@ import atexit
 import logging
 import os
 import socket
+import sys
 import threading
 from dataclasses import dataclass
 from typing import Optional
@@ -42,6 +43,46 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BACKLOG = 128
 DEFAULT_TIMEOUT = 30.0
+
+
+def _flush_output_streams() -> None:
+    """Flush buffered output and logging handlers before a forced exit.
+
+    Flushing only delivers bytes that were already produced; it never invents
+    state. A failure is logged and never blocks the exit, because the caller has
+    already committed to terminating the process.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception as error:
+            logger.warning("Failed to flush an output stream before exit: %s", error)
+    for handler in logging.getLogger().handlers:
+        try:
+            handler.flush()
+        except Exception as error:
+            logger.warning("Failed to flush a logging handler before exit: %s", error)
+
+
+def terminate_process_now() -> None:
+    """End the responding process immediately, skipping every cleanup path.
+
+    This is the forced-exit primitive behind the ``stop`` control action. It is
+    called only after the correlated response frame has been written, because a
+    caller that never receives the frame cannot distinguish a successful stop
+    from a transport failure.
+
+    ``os._exit`` is an abnormal termination: ``atexit`` handlers do not run, so
+    the session metadata keeps ``running`` with ``end_ts: null`` and the control
+    socket file is left on disk. That is deliberate and matches the project rule
+    that an abnormal exit must preserve the on-disk scene instead of rewriting
+    state. The stale socket is harmless: ``create_unix_socket`` removes an
+    existing endpoint before binding, and the activity probe treats a refused
+    connection as not alive.
+    """
+    _flush_output_streams()
+    logger.warning("Control channel stop requested; terminating process %s now", os.getpid())
+    os._exit(0)
 
 
 def resolve_socket_path(session_id: Optional[str] = None) -> str:
@@ -172,7 +213,14 @@ class ControlServer:
             client_thread.start()
 
     def _handle_connection(self, conn: socket.socket) -> None:
-        """Handle a single client connection until it closes."""
+        """Handle a single client connection until it closes.
+
+        A response may carry ``terminate_process``. The process is ended only
+        after the correlated frame was actually written, because a caller that
+        never receives the frame cannot tell a successful stop from a transport
+        failure. The write side is shut down first so the client observes a clean
+        end of stream instead of a reset.
+        """
         with conn:
             while not self._stop_event.is_set():
                 try:
@@ -189,6 +237,17 @@ class ControlServer:
                 encoded = encode_response(response)
                 if not send_bytes(conn, encoded):
                     break
+                if response.terminate_process:
+                    self._shutdown_write_side(conn)
+                    terminate_process_now()
+
+    @staticmethod
+    def _shutdown_write_side(conn: socket.socket) -> None:
+        """Signal end of stream so the client reads the frame before the exit."""
+        try:
+            conn.shutdown(socket.SHUT_WR)
+        except OSError as error:
+            logger.warning("Failed to shut down the control write side: %s", error)
 
     def _dispatch(self, raw: str) -> ControlResponse:
         """Decode and dispatch a single raw JSONL line."""

@@ -40,12 +40,19 @@ class ControlResponse:
         status: Either "ok" or "error".
         result: Optional business result when status is "ok".
         error: Optional error description when status is "error".
+        terminate_process: Internal instruction to end the responding process
+            after this response has been sent. It is deliberately absent from
+            the wire format: ``encode_response`` builds its payload explicitly,
+            so the flag never reaches the client and the protocol contract is
+            unchanged. A trailing default keeps every existing positional
+            construction valid.
     """
 
     request_id: str
     status: str
     result: Any = None
     error: Optional[str] = None
+    terminate_process: bool = False
 
 
 @dataclass
