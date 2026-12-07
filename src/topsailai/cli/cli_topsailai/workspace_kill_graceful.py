@@ -202,6 +202,7 @@ def deliver_graceful_exit(
         The executor's result object, whose ``ok`` and ``error_code`` describe
         the delivery outcome.
     """
+    from cli_topsailai.runtime_channel import CHANNEL_PIPE
     from cli_topsailai.runtime_operations import RuntimeRequest
 
     endpoint_dir = Path(task_dir)
@@ -209,8 +210,16 @@ def deliver_graceful_exit(
         endpoint_dir = endpoint_dir.absolute()
     # A seam receives the same normalized request the real executor would, so a
     # test cannot pass by delivering a different message or a different kind.
+    #
+    # The channel is forced to the FIFO on purpose. ``send`` now chooses its
+    # transport from the observed target, and ``/exit`` must keep its own
+    # transport regardless of that observation: the whole point of a graceful
+    # exit is that the agent reads the line from its input channel and leaves.
+    # Rerouting it to the injection queue would append a control message to a
+    # durable file the agent may never read, and the caller would be told the
+    # exit was delivered while the process kept running.
     request = RuntimeRequest(action="send", message=GRACEFUL_EXIT_MESSAGE,
-                             is_task=is_task)
+                             is_task=is_task, channel=CHANNEL_PIPE)
     if execute is None:
         from cli_topsailai.runtime_operations import execute_runtime_request
 

@@ -9,7 +9,10 @@ import math
 from pathlib import Path
 import time
 
-from cli_topsailai import runtime_control, runtime_pipe, runtime_target, runtime_logs
+from cli_topsailai import (
+    log_files, runtime_channel, runtime_control, runtime_logs, runtime_pipe,
+    runtime_target,
+)
 
 MESSAGE_LIMIT = 1024 * 1024
 
@@ -26,6 +29,11 @@ class RuntimeRequest:
     lines: int | None = None
     follow: bool = False
     is_task: bool = False
+    #: Which transport ``send`` uses. ``"auto"`` observes the target and picks
+    #: between the session FIFO and the agent2llm injection file; ``"pipe"``
+    #: forces the FIFO regardless of the observed state. Only ``send`` accepts a
+    #: non-default value, because it is the only action with two transports.
+    channel: str = runtime_channel.CHANNEL_AUTO
 
 @dataclass
 class RuntimeResult:
@@ -73,6 +81,16 @@ def _validate(request, control_actions):
             raise _usage()
         return None
     if request.lines is not None or request.follow or type(request.is_task) is not bool:
+        raise _usage()
+    # The channel policy is validated for every non-logs action, not only for
+    # ``send``, so an unusable value is rejected before any target is resolved
+    # rather than being discovered after a delivery was authorized. Only
+    # ``send`` may name a non-default policy, because it is the only action with
+    # two transports; a policy on ``btw`` or ``control`` would be silently
+    # ignored and would tell its caller a transport was selected.
+    if not isinstance(request.channel, str) or request.channel not in runtime_channel.CHANNEL_POLICIES:
+        raise _usage()
+    if request.action != "send" and request.channel != runtime_channel.CHANNEL_AUTO:
         raise _usage()
     if type(request.timeout) not in (int, float):
         raise _usage()
@@ -130,18 +148,66 @@ def _failure(action, exc, target=None, *, unknown=False, injection=False):
     )
 
 
-def _endpoint(target, action, socket_path_builder):
-    """Derive only the endpoint belonging to the resolved session and PID."""
+def _endpoint(target, action, socket_path_builder, channel=runtime_channel.CHANNEL_PIPE):
+    """Derive only the endpoint belonging to the resolved session and PID.
+
+    ``channel`` selects the transport for ``send``. It is a parameter rather
+    than a second function because the endpoint name is derived from the same
+    verified session and PID either way, and the custody check must run for
+    whichever transport was chosen.
+    """
     prefix = f"{target.session_id}.{target.pid}.session"
     if action == "control":
         path = Path(socket_path_builder(str(target.task_dir), target.session_id, str(target.pid)))
         kind = "socket"
-    elif action == "send":
+    elif action == "send" and channel == runtime_channel.CHANNEL_PIPE:
         path, kind = target.task_dir / f"{prefix}.pipe", "fifo"
     else:
         path = target.task_dir / f"{prefix}.agent2llm_inject_messages.jsonl"
         kind = "injection"
     return runtime_target.validate_runtime_endpoint(target, endpoint_path=path, endpoint_kind=kind)
+
+
+def _pipe_path(target) -> str:
+    """Build the target's own session pipe path from the shared convention.
+
+    The path is built by the same helper the workspace listing uses, so a
+    delivery decision can never probe a differently named pipe than the one the
+    rest of the project reports as open.
+    """
+    return log_files._build_pipe_path(str(target.task_dir), target.session_id, target.pid)
+
+
+def _channel_response(decision) -> dict:
+    """Publish the transport decision and the facts behind it.
+
+    The decision is published rather than implied, so a caller can tell which
+    transport ran and why without guessing from the delivery state alone.
+    """
+    return {"channel": decision.channel, "channel_reason": decision.reason,
+            "session_status": decision.session_status}
+
+
+def _deliver_injection(action, target, message, injection_writer, endpoint,
+                       response=None):
+    """Append to the durable queue and report the boundary honestly.
+
+    A writer that raises or returns false may already have appended the
+    message, so the result stays uncertain instead of claiming nothing landed.
+
+    ``response`` carries the transport decision for the successful case only.
+    A failure keeps its own error document, because a caller that must handle
+    the failure needs the error fields rather than a channel description.
+    """
+    try:
+        written = (injection_writer or write_injection)(str(endpoint), message)
+    except Exception as exc:
+        return _failure(action, exc, target, unknown=True, injection=True)
+    if not written:
+        return _failure(action, RuntimeError("Injection writer did not confirm append"),
+                        target, unknown=True, injection=True)
+    return RuntimeResult(True, 0, action, target.session_id, target.pid,
+                         "injection_queued", response=response)
 
 
 def execute_log_follow(
@@ -207,11 +273,17 @@ def execute_runtime_request(
     injection_writer=None,
     control_actions=None,
     socket_path_builder=None,
+    pipe_probe=None,
+    lock_query=None,
 ) -> RuntimeResult:
     """Validate, select, revalidate and deliver once; host interrupts propagate.
 
     Injection may block beyond timeout and pathname checks cannot authenticate
     receivers or eliminate races with a subsequent external writer open.
+
+    ``pipe_probe`` and ``lock_query`` are the seams behind the ``send`` channel
+    decision. They are injected here rather than read from the module so a test
+    can pin the decision without touching ``/proc`` or spawning a child command.
     """
     target = None
     action = request.action if isinstance(request, RuntimeRequest) and isinstance(request.action, str) else ""
@@ -229,27 +301,47 @@ def execute_runtime_request(
         if request.action == "control" and request.control_action == "get_session_messages":
             payload.setdefault("session_id", target.session_id)
         runtime_target.revalidate_runtime_target(target, process_probe=process_probe)
-        endpoint = _endpoint(target, request.action,
-                             socket_path_builder or runtime_control.build_socket_path)
         if request.action == "send":
+            # The transport is chosen from the observed target, not assumed. A
+            # busy agent holds no descriptor on its own input pipe, so writing
+            # to that pipe would leave the message with no reader; the durable
+            # injection queue is the transport it will actually read.
+            decision = (
+                runtime_channel.ChannelDecision(runtime_channel.CHANNEL_PIPE,
+                                                runtime_channel.REASON_FORCED_PIPE)
+                if request.channel == runtime_channel.CHANNEL_PIPE
+                else runtime_channel.select_channel(
+                    pid=target.pid, pipe_path=_pipe_path(target),
+                    session_id=target.session_id,
+                    pipe_probe=pipe_probe or log_files.is_process_holding_file,
+                    lock_query=lock_query))
+            endpoint = _endpoint(target, request.action,
+                                 socket_path_builder or runtime_control.build_socket_path,
+                                 channel=decision.channel)
+            if decision.channel == runtime_channel.CHANNEL_INJECTION:
+                result = _deliver_injection(action, target, request.message,
+                                            injection_writer, endpoint)
+                if result.ok:
+                    result.response = _channel_response(decision)
+                return result
             result = (pipe_sender or runtime_pipe.send_to_pipe)(
                 endpoint, request.message, timeout=request.timeout)
             return RuntimeResult(True, 0, action, target.session_id, target.pid,
-                                 "pipe_written", bytes_written=result.bytes_written)
+                                 "pipe_written", bytes_written=result.bytes_written,
+                                 response=_channel_response(decision))
+        endpoint = _endpoint(target, request.action,
+                             socket_path_builder or runtime_control.build_socket_path)
         if request.action == "control":
             result = (control_sender or runtime_control.send_to_control)(
                 str(endpoint), request.control_action, payload, timeout=request.timeout)
             return RuntimeResult(True, 0, action, target.session_id, target.pid,
                                  "control_acknowledged", request_id=result.request_id,
                                  response=result.response, delivery_unknown=result.delivery_unknown)
-        try:
-            written = (injection_writer or write_injection)(str(endpoint), request.message)
-        except Exception as exc:
-            return _failure(action, exc, target, unknown=True, injection=True)
-        if not written:
-            return _failure(action, RuntimeError("Injection writer did not confirm append"),
-                            target, unknown=True, injection=True)
-        return RuntimeResult(True, 0, action, target.session_id, target.pid, "injection_queued")
+        return _deliver_injection(action, target, request.message, injection_writer,
+                                  endpoint,
+                                  response=_channel_response(runtime_channel.ChannelDecision(
+                                      runtime_channel.CHANNEL_INJECTION,
+                                      runtime_channel.REASON_FORCED_BTW)))
     except (runtime_target.RuntimeTargetError, runtime_pipe.PipeDeliveryError,
             runtime_control.ControlDeliveryError) as exc:
         return _failure(action, exc, target)

@@ -11,6 +11,7 @@ import re
 import sys
 
 from cli_topsailai.paths import get_topsailai_home
+from cli_topsailai import runtime_channel
 from cli_topsailai.runtime_events import (
     DEFAULT_HEARTBEAT_INTERVAL, NO_TOOL_CALL_EXCLUSIONS, RuntimeEventsRequest,
     parse_event_types, parse_exclude_event_types, run_events,
@@ -146,6 +147,11 @@ def build_parser(control_actions=None):
                               "instead of the one named by --pid. Mutually "
                               "exclusive with --pid"))
     parser.add_argument("--stdin", action="store_true", help="read bounded non-TTY UTF-8 input")
+    parser.add_argument("--pipe", action="store_true",
+                        help=("send: force the session FIFO and skip the busy-agent "
+                              "check. By default send observes the target and leaves "
+                              "the message in the agent2llm injection queue when the "
+                              "agent is working instead of waiting for input"))
     parser.add_argument("-f", "--follow", action="store_true",
                         help=("logs: keep printing appended records until "
                               "interrupted. events: reconnect after a link drop "
@@ -246,7 +252,7 @@ def normalize(args):
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines")
-                or args.graceful or args.all_pids or args.json):
+                or args.graceful or args.all_pids or args.json or args.pipe):
             raise RuntimeUsageError("Invalid events arguments")
         if session_id is None or pid is None:
             raise RuntimeUsageError("events requires both a session and a PID")
@@ -293,7 +299,7 @@ def normalize(args):
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines") or args.follow
-                or args.is_task or args.graceful or args.all_pids):
+                or args.is_task or args.graceful or args.all_pids or args.pipe):
             raise RuntimeUsageError("Invalid info arguments")
         if session_id is None or pid is None:
             raise RuntimeUsageError("info requires both a session and a PID")
@@ -316,7 +322,7 @@ def normalize(args):
         if (len(args.positionals) != 1 or instruction is not None
                 or message is not None or payload_text is not None
                 or args.stdin or hasattr(args, "lines") or args.follow
-                or args.is_task or hasattr(args, "timeout")):
+                or args.is_task or args.pipe or hasattr(args, "timeout")):
             raise RuntimeUsageError("Invalid stop arguments")
         if args.all_pids:
             if pid is not None:
@@ -335,7 +341,7 @@ def normalize(args):
         count = getattr(args, "lines", 20)
         if (len(args.positionals) != 1 or instruction is not None or message is not None or
                 payload_text is not None or args.stdin or hasattr(args, "timeout") or
-                args.graceful or args.all_pids or
+                args.graceful or args.all_pids or args.pipe or
                 not 1 <= count <= 10000 or (args.follow and args.json)):
             raise RuntimeUsageError("Invalid logs arguments")
         return RuntimeRequest("logs", lines=count, follow=args.follow,
@@ -377,6 +383,14 @@ def normalize(args):
             raise RuntimeUsageError("Invalid runtime action arguments")
         if action == "control":
             control_action = args.positionals[1]
+    if args.pipe:
+        # ``--pipe`` names the transport ``send`` forces. Rejecting it for every
+        # other action keeps a caller who passed it to btw/control from believing
+        # a transport was selected for an operation that has no such choice.
+        # ``/ctx.btw`` is rejected too: it already names the injection transport,
+        # so forcing the pipe would contradict the instruction the caller wrote.
+        if action != "send":
+            raise RuntimeUsageError("--pipe applies only to send")
     if action == "control":
         if args.stdin or message is not None:
             raise RuntimeUsageError("Control does not accept message input")
@@ -386,7 +400,9 @@ def normalize(args):
     if payload_text is not None or (message is not None) == args.stdin:
         raise RuntimeUsageError("Select exactly one message source")
     return RuntimeRequest(action, message=message, timeout=timeout,
-                          is_task=args.is_task)
+                          is_task=args.is_task,
+                          channel=(runtime_channel.CHANNEL_PIPE if args.pipe
+                                   else runtime_channel.CHANNEL_AUTO))
 
 
 def _read_stdin(stream):

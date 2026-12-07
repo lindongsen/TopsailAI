@@ -89,14 +89,28 @@ def _parse_status(stdout: str) -> Dict[str, Any]:
     return {"status": status, "error_code": None, "message": None}
 
 
-def _query_one(session_id: str) -> Dict[str, Any]:
+def query_session_status(session_id: str) -> Dict[str, Any]:
     """Ask the existing command for one session's lock state.
+
+    This is the single definition of "what is this session's lock state", used
+    by the workspace collector and by every caller outside it that needs the
+    same answer. Keeping one definition is what stops "locked" from meaning two
+    different things in two places.
 
     The child runs through the shared lookup runner, which starts it as a
     process-group leader and kills the whole group on timeout. A plain
     ``subprocess.run(timeout=...)`` would kill only the direct child and leave
     the ``uv run`` grandchild behind, which is the orphan this project already
     fixed once.
+
+    Args:
+        session_id: The on-disk session identity. A temporary session resolves
+            to the reserved ``topsailai`` prefix.
+
+    Returns:
+        ``{"status", "error_code", "message"}``. ``status`` is ``"idle"``,
+        ``"processing"``, or ``None`` when the state could not be observed, in
+        which case ``error_code`` and ``message`` say why.
     """
     from cli_topsailai.session_info import _run_lookup_command
 
@@ -149,7 +163,7 @@ def collect_workspace_session_status(
     if not rows:
         return {}
     if query is None:
-        query = _query_one
+        query = query_session_status
     # One answer per session identity, resolved before the rows are projected so
     # a session with several rows pays for exactly one child process.
     answers: Dict[str, Dict[str, Any]] = {}

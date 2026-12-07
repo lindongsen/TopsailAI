@@ -133,9 +133,17 @@ def test_send_exact_once(target, monkeypatch):
     sender = Mock(return_value=PipeDeliveryResult(12))
     monkeypatch.setattr(operations.runtime_control, "get_control_actions",
                         Mock(side_effect=AssertionError("no control")))
-    result = execute(operations.RuntimeRequest("send", " 你好\n", timeout=2), target, pipe_sender=sender)
+    # The channel decision is observed, not assumed, so pinning the FIFO
+    # transport means pinning the observation that makes it usable: the agent
+    # holds its own input pipe. Injecting the probe keeps the test hermetic
+    # instead of depending on whether pid 123 happens to exist on this host.
+    result = execute(operations.RuntimeRequest("send", " 你好\n", timeout=2), target,
+                     pipe_sender=sender, pipe_probe=lambda pid, pipe: True,
+                     lock_query=lambda session_id: {"status": "idle"})
     sender.assert_called_once_with(path, " 你好\n", timeout=2)
     assert result.ok and result.bytes_written == 12 and result.delivery_state == "pipe_written"
+    assert result.response == {"channel": "pipe", "channel_reason": "pipe_waiting",
+                               "session_status": "idle"}
 
 
 @pytest.fixture
@@ -208,9 +216,12 @@ def test_partial_pipe(target, monkeypatch):
     monkeypatch.setattr(operations.runtime_target, "validate_runtime_endpoint", lambda t, **kw: kw["endpoint_path"])
     error = PipeDeliveryError("timeout", "secret", bytes_written=17)
     sender = Mock(side_effect=error)
-    result = execute(operations.RuntimeRequest("send", "x"), target, pipe_sender=sender)
+    result = execute(operations.RuntimeRequest("send", "x"), target, pipe_sender=sender,
+                     pipe_probe=lambda pid, pipe: True,
+                     lock_query=lambda session_id: {"status": "idle"})
     assert result.bytes_written == 17 and result.delivery_unknown
     assert result.delivery_state == "delivery_unknown" and result.cause is error
+    assert result.exit_code == 5 and sender.call_count == 1
     assert result.exit_code == 5 and sender.call_count == 1
 
 
@@ -351,3 +362,135 @@ def test_logs_error_envelope(target, monkeypatch, code, exit_code):
     assert not result.ok and result.exit_code == exit_code and result.error_code == code
     assert result.response is None and result.delivery_state == "not_delivered"
     assert result.session_id == "session.x" and result.pid == 123
+# --- send channel selection -------------------------------------------------
+#
+# ``send`` has two transports and now chooses between them from the observed
+# target. These cases pin the choice, the published evidence, and the fact that
+# no other action can be rerouted by the same policy.
+
+
+def send_case(target, *, held, status, **kwargs):
+    """Run one ``send`` with the observation pinned and both senders injected."""
+    sender = Mock(return_value=PipeDeliveryResult(4))
+    writer = Mock(return_value=True)
+    result = execute(operations.RuntimeRequest("send", "x", **kwargs), target,
+                     pipe_sender=sender, injection_writer=writer,
+                     pipe_probe=probe_holding(held), lock_query=lock_state(status))
+    return result, sender, writer
+
+
+def probe_holding(held):
+    """Build a descriptor probe that always answers *held*."""
+    return lambda pid, pipe: held
+
+
+def lock_state(status):
+    """Build a lock query that always answers *status*."""
+    return lambda session_id: {"status": status}
+
+
+def test_busy_agent_is_delivered_through_the_injection_file(target):
+    """An agent that holds no pipe reads the durable queue, not the FIFO."""
+    result, sender, writer = send_case(target, held=False, status="idle")
+    assert result.ok and result.delivery_state == "injection_queued"
+    writer.assert_called_once_with(
+        str(target / "session.x.123.session.agent2llm_inject_messages.jsonl"), "x")
+    sender.assert_not_called()
+    assert result.response == {"channel": "injection", "channel_reason": "pipe_not_held",
+                               "session_status": None}
+
+
+def test_waiting_agent_is_delivered_through_the_fifo(target):
+    """An agent that holds its pipe consumes the FIFO."""
+    # The endpoint custody check requires a real FIFO, which is also the state
+    # the descriptor probe reports as "held".
+    import os
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO unsupported")
+    os.mkfifo(target / "session.x.123.session.pipe")
+    result, sender, writer = send_case(target, held=True, status="idle")
+    assert result.ok and result.delivery_state == "pipe_written"
+    sender.assert_called_once()
+    writer.assert_not_called()
+    assert result.response == {"channel": "pipe", "channel_reason": "pipe_waiting",
+                               "session_status": "idle"}
+
+
+def test_held_pipe_with_processing_session_uses_the_injection_file(target):
+    """A running task keeps its input; the message waits in the queue."""
+    result, sender, writer = send_case(target, held=True, status="processing")
+    assert result.ok and result.delivery_state == "injection_queued"
+    writer.assert_called_once()
+    sender.assert_not_called()
+    assert result.response["channel_reason"] == "lock_processing"
+
+
+def test_forced_pipe_ignores_the_observation(target):
+    """``--pipe`` selects the FIFO without observing anything."""
+    import os
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO unsupported")
+    os.mkfifo(target / "session.x.123.session.pipe")
+    probe = Mock(side_effect=AssertionError("must not observe"))
+    query = Mock(side_effect=AssertionError("must not observe"))
+    sender = Mock(return_value=PipeDeliveryResult(4))
+    result = execute(operations.RuntimeRequest("send", "x", channel="pipe"), target,
+                     pipe_sender=sender, pipe_probe=probe, lock_query=query)
+    assert result.ok and result.delivery_state == "pipe_written"
+    assert result.response == {"channel": "pipe", "channel_reason": "forced_pipe",
+                               "session_status": None}
+    probe.assert_not_called()
+    query.assert_not_called()
+
+
+def test_forced_pipe_is_rejected_for_every_other_action(target):
+    """Only ``send`` has two transports, so only it accepts a policy."""
+    for action in ("btw", "control", "logs"):
+        request = (operations.RuntimeRequest("control", control_action="test")
+                   if action == "control" else
+                   operations.RuntimeRequest(action, "x" if action != "logs" else None,
+                                             lines=20 if action == "logs" else None))
+        request.channel = "pipe"
+        result = operations.execute_runtime_request(request, target)
+        assert not result.ok and result.exit_code == 2, action
+        assert result.error_code == "usage_error", action
+
+
+def test_unknown_channel_is_rejected_before_resolution(target, monkeypatch):
+    """An unusable policy fails before a target is resolved or a file listed."""
+    resolver = Mock(side_effect=AssertionError("must not resolve"))
+    monkeypatch.setattr(operations.runtime_target, "resolve_runtime_target", resolver)
+    result = operations.execute_runtime_request(
+        operations.RuntimeRequest("send", "x", channel="carrier-pigeon"), target)
+    assert not result.ok and result.exit_code == 2
+    assert result.error_code == "usage_error" and not result.delivery_unknown
+    resolver.assert_not_called()
+
+
+def test_injection_failure_stays_uncertain(target):
+    """A writer that may already have appended is never reported as clean."""
+    writer = Mock(return_value=False)
+    result = execute(operations.RuntimeRequest("send", "x"), target,
+                     injection_writer=writer, pipe_probe=probe_holding(False))
+    assert not result.ok and result.delivery_unknown
+    assert result.error_code == "injection_failed" and result.delivery_state == "delivery_unknown"
+
+
+def test_btw_never_observes_the_target(target):
+    """``btw`` names its transport, so it must not pay for a decision."""
+    probe = Mock(side_effect=AssertionError("must not observe"))
+    writer = Mock(return_value=True)
+    result = execute(operations.RuntimeRequest("btw", "x"), target,
+                     injection_writer=writer, pipe_probe=probe)
+    assert result.ok and result.delivery_state == "injection_queued"
+    # The transport is named by the action itself, so the published decision
+    # states that fact instead of leaving the caller to infer it.
+    assert result.response == {"channel": "injection", "channel_reason": "forced_btw",
+                               "session_status": None}
+    probe.assert_not_called()
+
+
+def test_default_channel_is_auto():
+    """The request default is the observed policy, not a forced transport."""
+    from cli_topsailai import runtime_channel
+    assert operations.RuntimeRequest("send", "x").channel == runtime_channel.CHANNEL_AUTO

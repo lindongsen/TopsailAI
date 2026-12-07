@@ -345,6 +345,22 @@ def test_deliver_uses_the_existing_send_action(tmp_path):
     assert execute.call_args.kwargs == {"session_id": "session-123", "pid": 1234}
 
 
+def test_deliver_forces_the_fifo_transport(tmp_path):
+    """A graceful exit keeps its own transport regardless of the observation.
+
+    ``send`` now chooses between the FIFO and the injection file from the
+    observed target. A busy agent would be rerouted to the durable queue, where
+    the exit line may never be read, so the caller would be told the exit was
+    delivered while the process kept running. Forcing the FIFO is what keeps
+    that promise.
+    """
+    from cli_topsailai import runtime_channel
+
+    execute = Mock(return_value=_ok_result())
+    deliver_graceful_exit(str(tmp_path), "session-123", 1234, execute=execute)
+    assert execute.call_args.args[0].channel == runtime_channel.CHANNEL_PIPE
+
+
 def test_deliver_hands_the_transport_an_absolute_path(tmp_path):
     """The transport requires an absolute ``Path`` and rejects a plain string.
 

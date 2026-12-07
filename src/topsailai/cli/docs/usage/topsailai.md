@@ -673,6 +673,29 @@ topsailai runtime send -s SESSION --message='--literal text'
 
 `send` writes session input to its FIFO. `btw` queues an agent2llm injection through the existing writer. `control ACTION` sends a JSON-object payload, default `{}`, and requires a valid successful acknowledgement. Available control actions come from the existing dynamic registry, including plugins; this document intentionally does not duplicate its complete action list. ACTION is positional, not `-c`. `-a/--args` must be a JSON object, not an array or scalar. `get_session_messages` fills a missing `session_id` key from the selected target, without replacing an explicitly supplied value. `call_instruction` requires a nonempty `instruction` field; there is no interactive wizard. `logs` prints recent records. `events` streams pushed events. `info` publishes one workspace item. `stop` sends `SIGTERM` to one verified agent process.
 
+### Send channel selection
+
+`send` chooses its transport from the target's observed state. The decision is published in the result document as `channel`, `channel_reason` and `session_status`.
+
+| Observed state | `channel` | `channel_reason` |
+|---|---|---|
+| The process holds its own input pipe | `pipe` | `pipe_waiting` |
+| The process is alive but holds no input pipe | `injection` | `pipe_not_held` |
+| The session lock reports `processing` | `injection` | `lock_processing` |
+| The lock cannot answer | `pipe` | `lock_unavailable` |
+
+The pipe check runs first, because a missing pipe answers "not held" without any subprocess. The session lock is consulted only when the pipe is held, and it fails open: an unavailable, failed or malformed answer keeps the `pipe` transport rather than rerouting a message. The lock reports `processing` only when `TOPSAILAI_ENABLE_SESSION_LOCK=1`, which defaults to `0`; the pipe check is the signal that tracks a working agent regardless of that setting.
+
+`--pipe` forces the FIFO transport and skips both observations. It applies to `send` only, in both the structured and the instruction form, and is rejected by `btw`, `control`, `logs`, `events`, `info` and `stop`. `btw` always uses the injection transport and never observes the target.
+
+```bash
+# Let the CLI choose the transport
+topsailai runtime send -s SESSION -p PID -m 'hello' --json
+
+# Force the FIFO transport
+topsailai runtime send -s SESSION -p PID -m 'hello' --pipe
+```
+
 ### Selectors and options
 
 | Option | Meaning |
@@ -687,6 +710,7 @@ topsailai runtime send -s SESSION --message='--literal text'
 | `-a`, `--args` | Control JSON object; default `{}`. |
 | `-f`, `--follow` | `logs`: keep printing appended records until interrupted. `events`: reconnect after a link drop and keep streaming until the target process exits. |
 | `--is-task` | Select the task stdout kind instead of the session stdout kind; applies to `logs`, `events`, `send`, `btw` and `control`. Rejected by `info` and `stop`, which select one process by PID. |
+| `--pipe` | `send` only: force the FIFO transport and skip the channel observation. Rejected by every other action. |
 
 At least session or PID is required, except for `events`, which requires both in every mode. Providing both means strict intersection: neither may be relaxed. Discovery considers session stdout records under `{TOPSAILAI_HOME}/workspace/task/` by default, and task stdout records when `--is-task` is given; the two kinds are never mixed, so a task agent is never resolved through its parent session identity. For send/btw/control/events, no match, stale target, mismatch or multiple live candidates fails; the CLI never chooses the newest, falls back to another target, filters ambiguity by endpoint availability, or broadcasts.
 
@@ -883,6 +907,8 @@ Send rejects a standalone `EOF` line (including CRLF framing equivalents) becaus
 Ordinary mode writes success to stdout and failure diagnostics to stderr, without echoing submitted bodies. `--json` produces exactly one JSON document on stdout on success or failure, including recognized parameter errors; help remains ordinary help. A body whose value is `--json` does not enable JSON output. Internal exceptions (`cause`) are never serialized.
 
 Public result fields are `ok`, `exit_code`, `action`, `session_id`, `pid`, `delivery_state`, `error_code`, `message`, `bytes_written`, `request_id`, `response`, and `delivery_unknown`. Syntax errors can have empty action and absent selectors because normalization did not finish. Control responses may include receiver-provided application data; handle them according to that application's confidentiality requirements. Routine local diagnostics do not echo input bodies or raw stdin-device exceptions.
+
+`send` additionally publishes `response.channel` (`pipe` or `injection`), `response.channel_reason` and `response.session_status`, so a caller can tell which transport was chosen and why. `btw` publishes `response.channel` as `injection` with `channel_reason` `forced_btw`, because it never observes the target.
 
 | Exit | Meaning |
 |---|---|
