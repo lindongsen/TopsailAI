@@ -1,0 +1,367 @@
+---
+maintainer: AI
+author: DawsonLin
+workspace: /TopsailAI/src/topsailai/cli
+ProjectFolder: /TopsailAI/src/topsailai/cli
+ProjectRootFolder: /TopsailAI/src/topsailai
+ProjectCode: TOPSAILAI
+programming_language: python
+---
+
+# Sandbox (pnut) Usage
+
+Local process confinement for the `bin/` wrappers. This document records how the
+mechanism works and how to configure it for a project, so a future change does
+not have to rediscover it.
+
+This is not a per-script usage document. The sandbox is a shared mechanism that
+every wrapper in `bin/` applies, so it is documented once here instead of being
+repeated in each script's usage page.
+
+## What confinement does
+
+`pnut` is an unprivileged Linux sandbox. It creates new user, pid, mount, uts,
+ipc and cgroup namespaces, applies a seccomp filter, and runs the command inside
+them. The effect on a confined agent is:
+
+- the repository is visible read-only, with the project workspace, the git
+  directory and the agent home mounted writable on top;
+- `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/etc` and `/proc` are read-only;
+- `/tmp` is a private tmpfs, so a write to `/tmp` never reaches the host;
+- `mount`, `umount2`, `pivot_root`, `chroot`, `ptrace`, `unshare`, `setns` and
+  `clone3` are refused with `EPERM`;
+- the environment is cleared and rebuilt from an allowlist.
+
+Confinement is a filesystem and syscall boundary, not a network boundary. The
+network namespace is shared unless a template sets `net = true`.
+
+## Files involved
+
+| File | Role |
+|---|---|
+| `bin/_sandbox_exec.sh` | The shared helper. Resolves, renders and applies the configuration. |
+| `{workspace}/.topsailai/pnut.toml` | The project's configuration template. Committed, contains `@TOKEN@` placeholders. |
+| `{workspace}/.topsailai/settings.yaml` | Sets `TOPSAILAI_SANDBOX_ENABLED` under `environment._` so the switch reaches the driver. |
+| `{TOPSAILAI_HOME}/bin/pnut` | The confinement binary. Not shipped in this repository. |
+
+The confinement binary is taken from `{TOPSAILAI_HOME}/bin/pnut` when that file
+is executable, otherwise from `PATH`. The agent home is preferred because it is
+the one location the operator controls per deployment and it survives a package
+upgrade.
+
+## How the configuration is resolved
+
+Every wrapper in `bin/` sources `_sandbox_exec.sh` and calls `sandbox_reexec`
+before it chooses an interpreter, so the confined environment is in place before
+any dispatch decision. Resolution order, first match wins:
+
+1. `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` — literal TOML text;
+2. `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` — path to a finished TOML file;
+3. `{workspace}/.topsailai/pnut.toml` — the project template, rendered;
+4. nothing — the command runs unconfined.
+
+`{workspace}` resolves through `TOPSAILAI_PROJECT_WORKSPACE`, then
+`TOPSAILAI_PROJECT_FOLDER`, then `TOPSAILAI_PWD`. It must not use `PWD`, because
+every wrapper `cd`s into the project root before dispatch.
+
+Sources 1 and 2 are finished files and are never rendered, so `@TOKEN@` text in
+them is passed to pnut literally.
+
+## Enabling confinement
+
+Confinement is opt-in. `TOPSAILAI_SANDBOX_ENABLED` accepts `1`, `true`, `yes` or
+`on`, case-insensitive. Any other value, including an empty value and a typo,
+leaves the process unconfined, and no configuration file is read at all.
+
+Set it in the target project's `.topsailai/settings.yaml`:
+
+```yaml
+environment:
+  _:
+    TOPSAILAI_SANDBOX_ENABLED: "1"
+```
+
+Do not set `TOPSAILAI_PROJECT_WORKSPACE` there. `topsailai_launch_agent` assigns
+it from the resolved `workspace` value, and the helper resolves the template from
+it; setting it in `settings.yaml` creates a second source of truth that can
+disagree with the workspace the agent actually runs in.
+
+Remove the line to turn confinement off for every agent launched in that project.
+
+## Template tokens
+
+Every token is replaced at launch time. A token that resolves to an empty value
+causes its mount to be dropped, which is why one template serves a source
+checkout, a linked worktree and a packaged install.
+
+| Token | Meaning | Empty when |
+|---|---|---|
+| `@TOPSAILAI_HOME@` | Agent home: log, lock, task, memory | Never |
+| `@PROJECT_WORKSPACE@` | The project directory the agent works in | Never |
+| `@REPO_ROOT@` | Git top level, may be above the workspace | No git repository |
+| `@GIT_DIR@` | Absolute git directory for this checkout | No git repository |
+| `@GIT_COMMON_DIR@` | Shared git directory; differs from `@GIT_DIR@` in a worktree | No git repository |
+| `@VENV_DIR@` | Virtualenv holding the interpreter | No virtualenv |
+| `@UV_PYTHON_DIR@` | Interpreter store the virtualenv symlinks into | No virtualenv and no ELF in `cli/` |
+| `@INSTALL_ROOT@` | Directory holding `bin/` and `cli/` | Install root equals the workspace or the repo root |
+
+`@INSTALL_ROOT@` is reported empty when it is already covered by a writable
+mount. pnut applies mounts in order, so keeping the entry would place a read-only
+bind on top of the writable workspace bind and silently make the project
+unwritable.
+
+## Two pnut 0.2.1 constraints
+
+Both are structural, and violating either produces a failure that looks like
+something else.
+
+1. `seccomp_policy` must appear before the first `[[mount]]` block, because a
+   TOML array of tables captures every following key.
+2. A bind whose destination is the root is broken: the destination is trimmed to
+   an empty string, no directory is created, and the mount fails with `ENOENT`.
+   Every top-level directory must therefore be listed explicitly.
+
+## Layout rule
+
+Mount the whole repository read-only first, then the writable exceptions on top.
+pnut applies entries in order, so a writable bind must follow the read-only bind
+that covers the same path.
+
+## Extra mounts
+
+A machine-specific directory such as a plugin or team workspace cannot be
+committed. Declare it through a dedicated variable:
+
+```text
+TOPSAILAI_SANDBOX_MOUNTS=/data/plugins,mode=ro;/data/team,mode=rw
+```
+
+Entries are separated by `;`, a path is separated from its options by `,`, and
+the only option is `mode=ro` or `mode=rw`. A missing mode means read-only, so a
+forgotten option fails toward less access. At most ten entries; a longer list
+aborts startup rather than being truncated. A path must be absolute and must not
+contain a double quote. Entries are appended after every template mount, so a
+read-only entry can never shadow a writable template mount. The variable is
+ignored when the content or file source supplies the configuration.
+
+## The shipped template
+
+`../../../.topsailai/pnut.toml` is the reference configuration for this project.
+Read it as the worked example: every rule above appears in it, and the values
+below are what it actually renders to on a source checkout.
+
+### What the tokens resolve to here
+
+Rendered with `TOPSAILAI_PROJECT_WORKSPACE=/TopsailAI/src/topsailai`:
+
+| Token | Resolved value |
+|---|---|
+| `@REPO_ROOT@` | `/TopsailAI` |
+| `@PROJECT_WORKSPACE@` | `/TopsailAI/src/topsailai` |
+| `@GIT_DIR@` | `/TopsailAI/.git` |
+| `@GIT_COMMON_DIR@` | `/TopsailAI/.git` |
+| `@VENV_DIR@` | `/TopsailAI/.venv` |
+| `@UV_PYTHON_DIR@` | `/usr/local` |
+| `@INSTALL_ROOT@` | empty, mount dropped |
+| `@TOPSAILAI_HOME@` | `~/.topsailai` |
+
+The template declares 17 mounts and the rendered file has 16, because
+`@INSTALL_ROOT@` resolved empty: the install root is the workspace itself, which
+is already a writable mount, so keeping the entry would place a read-only bind on
+top of it and silently make the project unwritable.
+
+`@UV_PYTHON_DIR@` resolves to `/usr/local` because `.venv/bin/python` is a
+symlink to `/usr/local/bin/python3.13`. That store is mounted read-only so the
+symlink resolves inside the sandbox; without it the wrapper falls back to the
+system interpreter.
+
+In a plain checkout `@GIT_DIR@` and `@GIT_COMMON_DIR@` are the same path, so the
+rendered file contains the same mount twice. That is harmless, and it is what
+lets a linked worktree work without a second template.
+
+### Why the mount order matters
+
+The file mounts `/TopsailAI` read-only first, then `/TopsailAI/src/topsailai`,
+`/TopsailAI/.git` and `/TopsailAI/.venv` writable on top. pnut applies entries in
+order, so reversing those two would leave the workspace read-only and the agent
+would fail on its first write.
+
+### Why the allowlist is long
+
+`clear = true` drops every variable not named in `keep`, and the list is long
+because the agent reads many switches at startup. Check it against the source
+rather than trusting it:
+
+```bash
+grep -rhoE 'TOPSAILAI_[A-Z0-9_]+' --include=*.py cli --exclude-dir=tests | sort -u > /tmp/needed.txt
+sed -n '/^keep = \[/,/\]/p' "$cfg" | grep -oE '"[A-Z0-9_]+"' | tr -d '"' | sort -u > /tmp/kept.txt
+comm -23 /tmp/needed.txt /tmp/kept.txt
+```
+
+That first command over-matches: it also collects names from comments and from
+string fragments, so it reports 59 candidates here while only 18 are actually
+read. Narrowing it to real reads leaves 11 names absent from `keep`:
+
+```bash
+grep -rhoE '(getenv|environ\.get|environ\[)\(?["'"'"']TOPSAILAI_[A-Z0-9_]+' \
+  --include=*.py cli --exclude-dir=tests | grep -oE 'TOPSAILAI_[A-Z0-9_]+' | sort -u \
+  | comm -23 - /tmp/kept.txt
+```
+
+Read the list rather than counting it, because most entries are legitimate:
+
+- assigned by the program itself, such as `TOPSAILAI_PROJECT_WORKSPACE_LOCK_ENABLED`
+  in `team_agent.py` and `TOPSAILAI_CHAT_INTERACTIVE_MODE` in
+  `topsailai_simulate_agent_execute.py`, so they are set inside the sandbox and
+  never inherited;
+- read by the launcher before confinement, such as `TOPSAILAI_AGENT_DRIVER`, so
+  they never need to survive `clear = true`;
+- read with a safe fallback, such as `TOPSAILAI_SESSION_META_RETENTION_DAYS` and
+  `TOPSAILAI_SESSION_META_MAX_COUNT` in `workspace_reclaim_cli.py`, which fall
+  back to a default when the value is absent.
+
+The entries that matter are the ones whose absence changes behaviour silently.
+`TOPSAILAI_SAVE_RESULT_TO_FILE` in `team_chat.py` is read with no fallback, so
+`clear = true` turns the feature off without any error. `TOPSAILAI_SYMBOL_STARTSWITH_ANSWER`
+in the same file does have a fallback, but the fallback is a *different* default
+prefix, so an exported value is silently replaced rather than merely absent.
+Either way the failure does not look like a confinement mistake — the feature
+simply behaves differently — which is why this check is not optional.
+
+### Adapting to another language
+
+A non-Python project keeps the same structure and changes three things: the
+toolchain mount, the cache location and the allowlist. A Go project needs no
+toolchain mount, because `/usr/bin/go` is a symlink into `/usr/local/go<version>`
+and the read-only `/usr` bind already covers it; it needs writable `GOPATH`,
+`GOMODCACHE` and `GOCACHE` under `@TOPSAILAI_HOME@`; and its own variables must be
+added to `keep`. Keep `net = false` unless the project genuinely needs network
+isolation, because a first build downloads dependencies and a test suite may reach
+a database on `127.0.0.1`.
+
+## The scratch size must be measured
+
+`/tmp` is a tmpfs, so its `size` is a memory bound, not a disk quota. The shipped
+template uses 256 MB, which is ample for this project: a Python test run measured
+a peak of **6 MB** in `TMPDIR`. A compiled project is a different matter — a cold
+`go build` of a Go service peaked at **271 MB**, which a 256 MB tmpfs would fail
+at the link step with `ENOSPC` while every earlier stage reported success.
+
+Measure the peak for the target project rather than copying a number:
+
+```bash
+mkdir -p .tmp/probe
+( while true; do du -sm .tmp/probe | cut -f1; sleep 0.1; done > .tmp/peak.txt & MON=$!; \
+  TMPDIR=$PWD/.tmp/probe python -m pytest cli/tests/unit -q >/dev/null 2>&1; kill $MON )
+sort -n .tmp/peak.txt | tail -1
+```
+
+Substitute the project's own build or test command for the `pytest` line. Raise
+`size` only when the measured peak approaches the current value, and keep it a
+bound: a tmpfs that is never filled is still memory the host cannot use.
+
+## Verifying a change
+
+A template that parses and starts can still be unusable. Verify the values that
+make it usable, not only that it loads.
+
+Run every command below from the project being configured, not from this
+document's directory: they read `{workspace}/.tmp` and run the project's tests.
+
+### Render and inspect
+
+```bash
+export TOPSAILAI_SANDBOX_ENABLED=1
+export TOPSAILAI_PROJECT_WORKSPACE=/path/to/project
+export TOPSAILAI_HOME=$HOME/.topsailai
+bash -c 'source /TopsailAI/src/topsailai/bin/_sandbox_exec.sh; _sandbox_config'
+```
+
+The printed path is the rendered configuration, stored under `{workspace}/.tmp`
+and named after its content. Inspect it:
+
+```bash
+cfg=$(ls -t .tmp/pnut.*.toml | head -1)
+awk -F'"' '/^src = /{print $2}' "$cfg" | while read -r s; do [ -e "$s" ] || echo "MISS $s"; done
+```
+
+No `MISS` line means every bind source exists. A missing source fails the whole
+launch.
+
+### Prove the interpreter works inside
+
+Run the project's tests with the environment the template builds, so a stale
+cache or an inherited variable cannot hide a missing mount. Take the interpreter
+from the rendered configuration instead of hardcoding it, which also proves the
+`@VENV_DIR@` token resolved:
+
+```bash
+venv=$(awk -F'"' '/^src = /{print $2}' "$cfg" | grep -m1 '/\.venv$')
+env -i PATH="$venv/bin:/usr/local/bin:/usr/bin:/bin" \
+  HOME=/sandbox-home UV_NO_DEV=1 TMPDIR=/tmp \
+  "$venv/bin/python" -m pytest cli/tests/unit/topsailai_count_tokens -q --color=no
+```
+
+A passing run proves the virtualenv is reachable, its interpreter symlink
+resolves, and the workspace is writable. `env -i` matters: it reproduces
+`clear = true`, so a variable the tests silently depend on shows up as a failure
+here instead of in production.
+
+### Prove the boundary
+
+Resolve the binary the same way the helper does, because it is not on `PATH`:
+
+```bash
+pnut_bin=${TOPSAILAI_HOME:-$HOME/.topsailai}/bin/pnut
+[ -x "$pnut_bin" ] || pnut_bin=$(command -v pnut)
+"$pnut_bin" --config "$cfg" -- /bin/sh -c 'echo probe > /etc/probe; echo exit=$?'
+```
+
+The write must be refused. A successful write means the mount set is wrong. On a
+host that cannot enter a namespace this command fails before reaching the write,
+so read the error rather than the exit status; see the next section.
+
+## Container limitation
+
+pnut cannot create a namespace when the process already runs inside one, which is
+the normal situation inside a container. The failure is not always the graceful
+"already inside a user namespace" path: a container whose seccomp profile blocks
+`clone3` makes the clone fail with `ENOSYS`, and the confined launch then fails
+instead of degrading.
+
+Diagnose it in one step:
+
+```bash
+python3 -c "
+import ctypes, os
+libc = ctypes.CDLL('libc.so.6', use_errno=True)
+r = libc.syscall(435, 0, 0, 0)
+print('clone3:', r, os.strerror(ctypes.get_errno()) if r < 0 else 'ok')
+"
+```
+
+`Function not implemented` means the outer profile blocks `clone3`, so no pnut
+configuration can work on that host. Confirm the cause is the host and not the
+template by running a minimal configuration with no seccomp policy and no mounts:
+if it fails identically, the template is not the problem.
+
+Enable the switch on a host that can actually enter the sandbox. On a host that
+cannot, leave it off rather than accepting a launch that fails.
+
+## Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| `pnut: clone: clone3 failed: Function not implemented` | Outer seccomp profile blocks `clone3` | Run outside the container, or leave the switch off |
+| `ERROR: a sandbox configuration resolved ... but pnut was not found` | No binary at `{TOPSAILAI_HOME}/bin/pnut` and none on `PATH` | Install pnut, or turn the switch off |
+| `WARNING: ... already runs inside a user namespace` | Nested confinement attempted | Expected; the command runs unconfined |
+| Build fails at the link step with `ENOSPC` | `/tmp` tmpfs too small | Re-measure the peak and raise `size` |
+| Program starts but cannot reach its database | `net = true`, or the DSN missing from `keep` | Keep `net = false`; add the variable to `keep` |
+| Dependency download fails | `net = true`, or the proxy variable dropped by `clear = true` | Keep `net = false`; keep the proxy variable in `keep` |
+| Agent starts with no model endpoint | `OPENAI_*` missing from `keep` | Add the variable to `keep` |
+
+## Related documents
+
+- `topsailai_launch_agent.md` — how `environment._` reaches the driver.
+- `../../../.topsailai/pnut.toml` — the shipped Python template this document explains.
+- `../../../bin/README.md` — the wrapper registry and the confinement section.

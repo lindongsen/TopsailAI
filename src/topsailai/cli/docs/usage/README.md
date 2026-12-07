@@ -53,6 +53,15 @@ topsailai --help
 | [topsailai_team](topsailai_team.md) | Launch or manage a multi-agent team workflow. |
 | [topsailai_test_tool_approval_rules](topsailai_test_tool_approval_rules.md) | Validate `tool_approval.json` rules. |
 
+## Shared mechanisms
+
+These documents describe a mechanism shared by several scripts rather than a
+single entry point.
+
+| Document | Purpose |
+|--------|---------|
+| [sandbox](sandbox.md) | Local process confinement (pnut): resolution order, template tokens, per-language adaptation, verification, container limitation. |
+
 ## Common options
 
 Many scripts share the following options:
