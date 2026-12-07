@@ -89,10 +89,33 @@ _sandbox_enabled() {
   return 1
 }
 
+# Print the interpreter store a virtualenv symlinks into, or nothing.
+#
+# The store lives outside the repository, so a mount of the virtualenv alone
+# leaves the interpreter symlink dangling and the wrapper silently falls back to
+# the system interpreter. The store is read from the virtualenv itself rather than
+# assumed, because a virtualenv created by `python -m venv` points at a different
+# store than one created by uv, and a Cython package has no virtualenv at all.
+#
+# Two callers share this rule: the workspace virtualenv and the install root's own
+# virtualenv. Keeping one definition is what stops the two from drifting when a
+# new virtualenv layout appears.
+_sandbox_uv_python_dir() {
+  local venv="$1"
+  [ -n "${venv}" ] || return 0
+  [ -e "${venv}/bin/python" ] || return 0
+  local real
+  real="$(readlink -f "${venv}/bin/python" 2>/dev/null)"
+  [ -n "${real}" ] || return 0
+  # The interpreter is <store>/bin/python3.13, so the store is two levels up.
+  dirname "$(dirname "${real}")"
+}
+
 # Print the paths the sandbox must mount, one per line.
 #
-# Six values are printed so the caller can read them positionally:
-#   repo, git_dir, git_common, venv, uv_python, install_root
+# Nine values are printed so the caller can read them positionally:
+#   repo, git_dir, git_common, venv, uv_python, install_root,
+#   install_project_root, install_venv, install_uv_python
 #
 # Two install shapes must both work, because the same wrappers ship in a source
 # checkout and in a Cython package:
@@ -132,9 +155,12 @@ _sandbox_layout() {
 
   # An empty workspace yields no repository at all. Synthesizing "${repo}/.git"
   # from an empty repo would produce "/.git", a path that does not exist and that
-  # pnut would then be asked to mount.
+  # pnut would then be asked to mount. Every value is printed, including the empty
+  # ones, because the caller reads them positionally and a short output would shift
+  # the install-root values onto the wrong names.
   if [ -z "${repo}" ]; then
-    printf '%s\n%s\n%s\n%s\n%s\n%s\n' "" "" "" "" "" ""
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+      "" "" "" "" "" "" "" "" ""
     return 0
   fi
 
@@ -160,13 +186,7 @@ _sandbox_layout() {
   # lives outside the repository. Without that store the symlink dangles and the
   # wrapper silently falls back to the system interpreter, which is too old to
   # parse the sources.
-  if [ -n "${venv}" ] && [ -e "${venv}/bin/python" ]; then
-    local real
-    real="$(readlink -f "${venv}/bin/python" 2>/dev/null)"
-    if [ -n "${real}" ]; then
-      uv_python="$(dirname "$(dirname "${real}")")"
-    fi
-  fi
+  uv_python="$(_sandbox_uv_python_dir "${venv}")"
 
   # A Cython package has no virtualenv, but its ELF executables still need the
   # Python shared library. On this host libpython is a symlink in /lib pointing
@@ -219,16 +239,57 @@ _sandbox_layout() {
   # read-only bind on top of the writable workspace bind and silently make the
   # project unwritable. An empty value drops the entry, and the workspace mount
   # already provides the path.
-  local install_root=""
+  #
+  # The unfiltered path is kept separately, because the virtualenv below is derived
+  # from it even when the mount entry itself is dropped.
+  local install_dir=""
   if [ -n "${_SANDBOX_BIN_DIR}" ]; then
-    install_root="$(cd "${_SANDBOX_BIN_DIR}/.." 2>/dev/null && pwd)"
-    if [ "${install_root}" = "${ws}" ] || [ "${install_root}" = "${repo}" ]; then
-      install_root=""
-    fi
+    install_dir="$(cd "${_SANDBOX_BIN_DIR}/.." 2>/dev/null && pwd)"
+  fi
+  local install_root="${install_dir}"
+  if [ "${install_root}" = "${ws}" ] || [ "${install_root}" = "${repo}" ]; then
+    install_root=""
   fi
 
-  printf '%s\n%s\n%s\n%s\n%s\n%s\n' \
-    "${repo}" "${git_dir}" "${git_common}" "${venv}" "${uv_python}" "${install_root}"
+  # The install root's own project, virtualenv and interpreter store. The rules
+  # above cannot find them: they all resolve from the workspace git directory, so
+  # when the program is installed in one project and the agent runs in another,
+  # the workspace virtualenv is mounted while the one the program actually needs is
+  # not. The confined process then cannot import its own dependencies and dies with
+  # a ModuleNotFoundError that reads as a missing package rather than a confinement
+  # mistake, and `uv run` reports "No project found" because the project root that
+  # holds pyproject.toml is outside every mount.
+  #
+  # The project root is found by walking up from the install root to the nearest
+  # directory holding pyproject.toml, so nothing here is a hardcoded path and the
+  # rule survives a move, a linked worktree and a different checkout layout. A
+  # Cython package has no project root and no virtualenv, and all three values then
+  # stay empty on purpose.
+  local install_project_root="" install_venv="" install_uv_python=""
+  if [ -n "${install_dir}" ]; then
+    local probe="${install_dir}"
+    while [ "${probe}" != "/" ] && [ "${probe}" != "." ]; do
+      if [ -f "${probe}/pyproject.toml" ]; then
+        install_project_root="${probe}"
+        [ -d "${probe}/.venv" ] && install_venv="${probe}/.venv"
+        break
+      fi
+      probe="$(dirname "${probe}")"
+    done
+
+    # Each value is dropped when the workspace already provides the same path.
+    # Reporting a path twice renders the same mount twice, which is harmless for a
+    # read-only bind but would place a read-only bind on top of the writable
+    # workspace bind and silently make the project unwritable.
+    [ "${install_project_root}" = "${repo}" ] && install_project_root=""
+    [ "${install_project_root}" = "${ws}" ] && install_project_root=""
+    [ "${install_venv}" = "${venv}" ] && install_venv=""
+    [ -n "${install_venv}" ] && install_uv_python="$(_sandbox_uv_python_dir "${install_venv}")"
+  fi
+
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    "${repo}" "${git_dir}" "${git_common}" "${venv}" "${uv_python}" "${install_root}" \
+    "${install_project_root}" "${install_venv}" "${install_uv_python}"
 }
 
 # Append operator-declared bind mounts to a rendered configuration.
@@ -331,6 +392,7 @@ _sandbox_render() {
   ws="$(_sandbox_workspace)"
 
   local repo="" git_dir="" git_common="" venv="" uv_python="" install_root=""
+  local install_project_root="" install_venv="" install_uv_python=""
   {
     IFS= read -r repo
     IFS= read -r git_dir
@@ -338,6 +400,9 @@ _sandbox_render() {
     IFS= read -r venv
     IFS= read -r uv_python
     IFS= read -r install_root
+    IFS= read -r install_project_root
+    IFS= read -r install_venv
+    IFS= read -r install_uv_python
   } <<< "$(_sandbox_layout "${ws}")"
 
   local line
@@ -357,6 +422,9 @@ _sandbox_render() {
     line="${line//@VENV_DIR@/${venv}}"
     line="${line//@UV_PYTHON_DIR@/${uv_python}}"
     line="${line//@INSTALL_ROOT@/${install_root}}"
+    line="${line//@INSTALL_PROJECT_ROOT@/${install_project_root}}"
+    line="${line//@INSTALL_VENV_DIR@/${install_venv}}"
+    line="${line//@INSTALL_UV_PYTHON_DIR@/${install_uv_python}}"
     printf '%s\n' "${line}" >> "${output}" || return 1
   done < "${template}"
 
