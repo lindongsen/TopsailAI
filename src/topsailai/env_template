@@ -891,6 +891,24 @@ TOPSAILAI_HOOK_BEFORE_LLM_CHAT=""
 # e.g. "script_file1 k1=v1 k2=v2; script_file2 k1=v1 k2=v2"
 TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER=""
 
+# Scripts to run before one complete-message input is read.
+# Format: "{script_file} {cmd_options};"
+# The prompt text reaches each script as TOPSAILAI_INPUT_TIPS.
+# A script failure is logged and never blocks input.
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE=""
+
+# Scripts to run before one yes/no confirmation is read.
+# Format: "{script_file} {cmd_options};"
+# The prompt text reaches each script as TOPSAILAI_INPUT_TIPS.
+# A script failure is logged and never blocks the confirmation.
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES=""
+
+# Scripts to run before one human-decision prompt is read.
+# Format: "{script_file} {cmd_options};"
+# The prompt text reaches each script as TOPSAILAI_INPUT_TIPS.
+# A script failure is logged and never blocks the decision.
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION=""
+
 # Legacy scripts called after successful memory create or update operations.
 # In-process memory hooks run first. Format: "{script_file} {cmd_options};"
 TOPSAILAI_HOOK_SCRIPTS_MEMORY_WRITE=""

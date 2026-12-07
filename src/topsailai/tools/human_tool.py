@@ -380,6 +380,25 @@ def ask_decision(
         print(prompt, flush=True)
         return build_result("unavailable", default, -1)
 
+    # Announce the decision prompt before reading the answer. A decision is the
+    # one state where the agent is already blocked and has no other way to reach
+    # the Human, so an operator notice must fire here exactly as it does for a
+    # complete message and a confirmation. The call sits after both guards so a
+    # sub-agent or a missing input source never announces a prompt nobody can
+    # see. Only Exception is caught: invoke_hook_point restores control signals
+    # as BaseException subclasses, and swallowing those would break a hard
+    # interrupt or a requested retry. The prompt is not truncated here because
+    # hook_tool.call_hook_scripts owns the single byte budget for every value it
+    # hands to a child process.
+    try:
+        from topsailai.hooks.points.workspace.before_input_decision import (
+            hook__workspace__before__input_decision,
+        )
+
+        hook__workspace__before__input_decision(tips=prompt)
+    except Exception:
+        logger.warning("[human_tool] before_input_decision hook failed", exc_info=True)
+
     # Try reading input through available channels.
     while True:
         raw_answer = None
