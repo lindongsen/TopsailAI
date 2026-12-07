@@ -1582,3 +1582,54 @@ means absence proves the process is not in the waiting state, which is exactly
 the fact a status probe needs. The same reasoning applies to any on-demand
 artifact — a lock file, a socket, a marker — where existence tracks a state
 rather than ownership.
+
+## A confinement layout derived only from the workspace cannot see the install root
+
+### Trigger
+
+`topsailai_launch_agent` run from a project other than the one the CLI is
+installed in died with `ModuleNotFoundError: No module named 'dotenv'`. The
+package was installed and importable outside the sandbox, so the error read as a
+missing dependency rather than as a confinement mistake.
+
+### Root cause
+
+`_sandbox_layout()` in `bin/_sandbox_exec.sh` derived every path from the
+**workspace** git directory: `@REPO_ROOT@`, `@VENV_DIR@` and `@UV_PYTHON_DIR@`
+all named the workspace's own project root and virtualenv. The install root was
+mounted, but the virtualenv and the project root that hold the program's
+dependencies were not. Inside the sandbox `uv run` therefore reported "No project
+found" and fell back to a bare interpreter, and the confined process could not
+import its own dependencies.
+
+The two roots differ exactly when the program is installed in one project and
+the agent runs in another. The common case — CLI and agent in the same checkout —
+makes all the paths equal, which is why the defect stayed invisible.
+
+### Action taken
+
+Added three tokens that follow the **install root** instead of the workspace:
+`@INSTALL_PROJECT_ROOT@`, `@INSTALL_VENV_DIR@` and `@INSTALL_UV_PYTHON_DIR@`. The
+project root is found by walking up from the install root to the nearest directory
+holding `pyproject.toml`, so nothing is hardcoded and the rule survives a move, a
+linked worktree and a different checkout layout. Each value is dropped when the
+workspace already provides the same path, because a second read-only bind on top
+of the writable workspace bind would silently make the project unwritable. The
+layout contract widened from six positional values to nine, and the empty-repo
+early return prints nine empty lines so the positional reads stay aligned.
+
+Verified with 10 contract tests, two negative controls (a single-probe walk-up and
+a removed dedup line each turned exactly one test red), and a real pnut run: the
+positive control imports the dependency, and the same configuration with the three
+mounts removed fails at Exec.
+
+### Why this prevents recurrence
+
+A confinement boundary is drawn from a layout, and a layout that resolves every
+path from one root silently assumes the program and the workspace are the same
+project. When a program can be installed independently of the project it serves,
+the mount set must be derived from **both** roots, and the dedup rule must be
+explicit, because a duplicate bind is not a no-op — it changes permissions. Also
+note that a `ModuleNotFoundError` inside a confinement boundary is evidence about
+the boundary first and about the package second: check what the confined process
+can actually see before concluding anything is uninstalled.
