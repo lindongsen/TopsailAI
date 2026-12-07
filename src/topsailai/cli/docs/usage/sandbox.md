@@ -18,6 +18,114 @@ This is not a per-script usage document. The sandbox is a shared mechanism that
 every wrapper in `bin/` applies, so it is documented once here instead of being
 repeated in each script's usage page.
 
+## Design philosophy: three confinement layers
+
+Directed by the human on 2026-12-07. Confinement is not one mechanism but three
+layers. They are **complementary, not interchangeable**, and each is classified by
+who enforces it, what it can express, and what it costs to bypass.
+
+| Layer | Enforced by | What it can express | Cost to bypass |
+|---|---|---|---|
+| Environment | the deployment, before the process starts | nothing about intent; only the machine's own boundary | none — there is no other entry point |
+| `bin/` wrappers | the kernel, through pnut, at project launch | filesystem and syscall boundaries | start the program through another entry point |
+| Agent tools | the agent's own code | intent: which command, which path, which approval | one bug, one direct subprocess call, one tool without the approval decorator |
+
+### The layered model
+
+The three layers are nested, not alternatives. Each one is drawn around the same
+process, and each one is strictly weaker than the layer outside it:
+
+```text
++---------------------------------------------------------------+
+| Layer 3  environment      drawn by the deployment, before the  |
+|                           process starts                       |
+|  +---------------------------------------------------------+  |
+|  | Layer 2  bin/ wrappers   drawn by the kernel at launch   |  |
+|  |  |                                                   |  |        |  |
+|  |  +-------------------------------------------+  |        |  |
+|  |  | Layer 1  agent tools   drawn by the agent |  |        |  |
+|  |  |              itself, inside the process   |  |        |  |
+|  |  +-------------------------------------------+  |        |  |
+|  +---------------------------------------------------------+  |
++---------------------------------------------------------------+
+```
+
+Read the nesting as three rules:
+
+- **An outer layer does not require the inner one.** The environment boundary holds
+  even when the project's own code is wrong; the `bin/` boundary holds even when no
+  tool-level rule matched.
+- **An inner layer cannot substitute for an outer one.** A tool-level rule that
+  refuses a command does not stop a process started through another entry point, and
+  a `bin/` boundary does not stop a process the deployment never confined.
+- **An inner layer adds what the outer one cannot say.** The environment layer cannot
+  tell `rm -rf` from `ls`; the `bin/` layer cannot tell an approved action from an
+  unapproved one. Only the innermost layer sees intent.
+
+The combination rule follows from that: **the effective boundary is the intersection
+of every layer that is present, and it is never wider than the widest single layer.**
+Removing a layer therefore never widens the boundary beyond what the remaining layers
+already allow — but it does remove the guarantees that layer alone provided, which is
+why a missing layer is a real loss and not a no-op:
+
+| Missing layer | What is lost |
+|---|---|
+| Environment | the boundary that survives a wrong entry point or wrong project code |
+| `bin/` | the kernel-enforced filesystem and syscall boundary at launch |
+| Agent tools | any statement about intent, and any audit of what was attempted |
+
+### The environment layer is the blast radius
+
+This is the only layer that does not require the project's own code to be correct
+for the boundary to hold. It also covers entry points the project does not know
+about: the `bin/` layer is present only when the program is started through its own
+wrappers, while an environment boundary is present however the process was started.
+That is why it is the layer that should exist by default rather than by opt-in.
+
+### The `bin/` layer is the project tightening itself
+
+Kernel-enforced, so the confined agent cannot change it, but it applies only at the
+project's own entry points. Its value is that the project actively narrows its own
+runtime; it is not a guarantee that the runtime is narrow.
+
+### The tool layer is authorization, not confinement
+
+The tool layer sees semantics the kernel cannot: which command was requested, which
+path, which rule matched. That is its irreplaceable value. But it is the agent's own
+code, so it is bypassable, and calling it a sandbox hides both that weakness and
+that value.
+
+Current state, recorded so the next reader does not assume more than exists:
+`tools/cmd_tool.py` performs no path or command restriction at all. The mechanism
+that does exist is `ai_base/tool_approval/` — rule matching, an approval transport,
+and a pending-approval queue. Treat it as authorization plus audit, and as a
+supplement to the layers below, never as the guarantee.
+
+### Per-action narrowing is a separate concern
+
+An agent spawns children through `cmd_tool`, `subagent_tool` and `skill_tool`. Those
+children inherit the process boundary, which is correct. What is *not* the same thing
+is narrowing one action further — a build in a throwaway container, a test run on a
+read-only mount. That is the legitimate shape of a "sandbox-like tool": it narrows a
+single action, and it never replaces the process boundary.
+
+### Known divergence from this philosophy
+
+Two paths currently fail open, which conflicts with treating confinement as
+enforced:
+
+- no configuration resolves — the command runs unconfined;
+- the process already runs inside a namespace, which is the normal container case —
+  a warning is printed and the command runs unconfined.
+
+One path fails closed: a configuration resolves but no pnut binary is found, and
+startup aborts with exit status 78.
+
+The container case is the one to notice: containers are the most common deployment
+form and the most in need of the environment layer, and the `bin/` layer is exactly
+where it stops working. Whether to make these paths fail closed is a human decision,
+because it turns currently-working deployments into deployments that refuse to start.
+
 ## What confinement does
 
 `pnut` is an unprivileged Linux sandbox. It creates new user, pid, mount, uts,
