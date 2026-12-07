@@ -306,6 +306,7 @@ For team agents, the effective offset is resolved in this order:
 | `TOPSAILAI_MULTIMODAL_TOOL_PROMPT` | `""` | Prompt for the multimodal tool. |
 | `TOPSAILAI_SUBAGENT_ROLE_FOLDER` | `""` | Folder for subagent role files (`{role_name}.member`). Defaults to `${TOPSAILAI_HOME}/subagents`. Loaded into the subagent tool prompt; matching roles prefix messages with `@{role_name}:`. |
 | `TOPSAILAI_TOOL_CMD_TIMEOUT_MAP` | (JSON) | Command timeout map as JSON. Defines `min_timeout` and `max_timeout` for matching command prefixes such as `pytest `, `go test`, `bash tests/run_test`, and `make test`. The misspelled legacy key `TOPSALAI_TOOL_CMD_TIMEOUT_MAP` is still read as a fallback when the preferred key is unset or empty. |
+| `TOPSAILAI_CMD_ENV_KEYS` | `""` | Environment keys forwarded to commands started by the command-execution tool, separated by `;`. Empty means no extra keys are forwarded. |
 
 ## Tool Approval
 
@@ -345,16 +346,9 @@ These variables configure the optional tool-call approval gate. When enabled, ea
 | `TOPSAILAI_CALL_SKILL_TIMEOUT_MAP` | `"ai-community=86400"` | Skill call timeout map. Format: `skill_folder=timeout` separated by `;`. |
 | `TOPSAILAI_HOOK_MODULE_SKILLS` | `""` | Skill hook module directory paths separated by `;`. |
 
-## Sandbox Configuration
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `TOPSAILAI_SANDBOX_SETTINGS` | `""` | Sandbox environment settings. Multiple configurations separated by `;`. Each sandbox is key-value pairs separated by `,`, e.g. `tag=ai,protocol=ssh,node=hostname;tag=ai,protocol=docker,node=host,name=container`. Supported protocols: `ssh`, `docker`. |
-| `TOPSAILAI_CMD_ENV_KEYS` | `""` | Environment keys to pass to sandbox commands, separated by `;`. |
-
 ## Process Confinement
 
-Local confinement wraps the agent process so the kernel refuses writes outside the project. Independent of the remote sandbox above.
+Local confinement wraps the agent process so the kernel refuses writes outside the project.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

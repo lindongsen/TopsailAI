@@ -6,96 +6,8 @@ Feature: Remote tools accept string-typed parameters from the LLM
   any subprocess.
 
   Background:
-    Given a local payload file named payload.txt for the copy operation
-    And a local folder named srcdir for the rsync operation
+    Given a local folder named srcdir for the rsync operation
     And a skill folder holding the offline script scripts/echo.sh
-
-  # ---------------------------------------------------------- call_sandbox timeout
-
-  Scenario Outline: call_sandbox understands a timeout that arrives as text
-    When the remote tool call_sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is accepted and reaches the transport once
-    And the remote transport received timeout equal to 120
-    And the remote response carries no raw conversion exception
-
-    Examples: timeout spellings an LLM really sends
-      | timeout     |
-      | 120         |
-      | <sp>120<sp> |
-      | int:120     |
-
-  Scenario Outline: call_sandbox converts a scientific notation timeout
-    When the remote tool call_sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is accepted and reaches the transport once
-    And the remote transport received timeout equal to 100
-
-    Examples: exponential text
-      | timeout |
-      | 1e2     |
-      | 1.0e2   |
-
-  Scenario Outline: call_sandbox keeps its own default when the timeout is zero
-    A zero timeout is an existing business rule of this tool, not a bad argument.
-    When the remote tool call_sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is accepted and reaches the transport once
-    And the remote transport received timeout equal to 30
-
-    Examples: zero in any spelling
-      | timeout |
-      | 0       |
-      | int:0   |
-
-  Scenario Outline: call_sandbox rejects a timeout that is not a finite number
-    When the remote tool call_sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is rejected as a parameter error before any connection
-    And the parameter error names the timeout remote parameter
-    And the remote response carries no raw conversion exception
-
-    Examples: unusable timeout text
-      | timeout |
-      | abc     |
-      | NaN     |
-      | inf     |
-      | -inf    |
-      | empty   |
-      | null    |
-
-  # --------------------------------------------------------- copy2sandbox timeout
-
-  Scenario Outline: copy2sandbox understands a timeout that arrives as text
-    When the remote tool copy2sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is accepted and reaches the transport once
-    And the remote transport received timeout equal to 60
-    And the copy operation reports success
-
-    Examples: timeout spellings an LLM really sends
-      | timeout     |
-      | 60          |
-      | <sp>60<sp>  |
-      | int:60      |
-
-  Scenario Outline: copy2sandbox converts a scientific notation timeout
-    When the remote tool copy2sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is accepted and reaches the transport once
-    And the remote transport received timeout equal to 60
-
-    Examples: exponential text
-      | timeout |
-      | 6e1     |
-      | 60.0    |
-
-  Scenario Outline: copy2sandbox rejects a timeout that is not a finite number
-    When the remote tool copy2sandbox is invoked with parameter timeout set to <timeout>
-    Then the remote call is rejected as a parameter error before any connection
-    And the parameter error names the timeout remote parameter
-
-    Examples: unusable timeout text
-      | timeout |
-      | abc     |
-      | NaN     |
-      | inf     |
-      | empty   |
-      | null    |
 
   # ------------------------------------------------------------- operate_ssh port
 
@@ -406,9 +318,3 @@ Feature: Remote tools accept string-typed parameters from the LLM
       | <sp>120<sp> |
       | 1e2         |
       | int:120     |
-
-  # ----------------------------------------------------------- list_sandbox guard
-
-  Scenario: list_sandbox answers an unconfigured environment without crashing
-    When the remote tool list_sandbox is invoked with parameter tag set to bdd
-    Then the remote tool reports that sandbox configuration is unavailable

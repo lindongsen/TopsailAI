@@ -659,6 +659,10 @@ TOPSAILAI_DISABLED_TOOLS=""
 #   Example: "file_tool;+", request to have 'file_tool';
 #   Example: "*", request to have all tools;
 TOPSAILAI_ENABLED_TOOLS=""
+# Environment keys separated by semicolons (';')
+# Names of environment variables forwarded to commands started by the
+# command-execution tool. Empty means no extra keys are forwarded.
+TOPSAILAI_CMD_ENV_KEYS=""
 
 # JSON approval rules. Either a JSON array literal or one or more paths to files
 # containing a JSON array, separated by ';'. Rules from all files are aggregated
@@ -799,21 +803,6 @@ TOPSAILAI_CALL_SKILL_TIMEOUT_MAP="ai-community=86400"
 
 # Skill Hooks, module dir paths separated by semicolons (';')
 TOPSAILAI_HOOK_MODULE_SKILLS=""
-
-# =============================================================================
-# Sandbox Configuration
-# =============================================================================
-
-# Sandbox Environment Settings
-# Format: Multiple sandbox configurations separated by semicolons (';')
-# Each sandbox: key-value pairs separated by commas (',')
-# Example: tag=ai,protocol=ssh,node=hostname;tag=ai,protocol=docker,node=host,name=container
-# Supported protocols: ssh, docker
-# Purpose: Enables command execution in isolated environments
-TOPSAILAI_SANDBOX_SETTINGS=""
-
-# Envion keys separated by semicolons (';')
-TOPSAILAI_CMD_ENV_KEYS=""
 
 # =============================================================================
 # Process Confinement

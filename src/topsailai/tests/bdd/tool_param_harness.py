@@ -158,7 +158,7 @@ def read_raw(path: str) -> str:
 from contextlib import ExitStack  # noqa: E402  (kept next to the helpers that use it)
 from unittest.mock import MagicMock, patch  # noqa: E402
 
-from topsailai.tools import sandbox_tool, skill_tool, ssh_tool  # noqa: E402
+from topsailai.tools import skill_tool, ssh_tool  # noqa: E402
 
 # RFC 5737 TEST-NET-1: guaranteed not to route, used for every remote host.
 TEST_NET_HOST = "192.0.2.10"
@@ -170,18 +170,12 @@ REMOTE_OK = (0, "REMOTE-OK", "")
 SKILL_ECHO_BODY = "#!/bin/sh\necho skill-echo-ok\n"
 
 REMOTE_TOOL_FUNCS: dict[str, Callable[..., Any]] = {
-    "call_sandbox": sandbox_tool.call_sandbox,
-    "copy2sandbox": sandbox_tool.copy2sandbox,
-    "list_sandbox": sandbox_tool.list_sandbox,
     "operate_ssh": ssh_tool.operate_ssh,
     "call_skill": skill_tool.call_skill,
 }
 
 # tool name -> [(module, attribute)] transport symbols to replace.
 REMOTE_TRANSPORT: dict[str, list[tuple[Any, str]]] = {
-    "call_sandbox": [(sandbox_tool, "exec_cmd_in_remote")],
-    "copy2sandbox": [(sandbox_tool, "exec_cmd")],
-    "list_sandbox": [],
     "operate_ssh": [(ssh_tool, "exec_cmd")],
     "call_skill": [(skill_tool, "exec_cmd")],
 }
@@ -260,14 +254,6 @@ def call_plain_tool(tool_name: str, **kwargs: Any) -> dict:
             "reason": None,
         }
     return normalize_result(raw)
-
-
-def write_local_payload(folder: str, name: str = "payload.txt") -> str:
-    """Create a harmless local file used as the copy source."""
-    path = os.path.join(folder, name)
-    with open(path, "w", encoding="utf-8") as handler:
-        handler.write("payload\n")
-    return path
 
 
 def write_skill_folder(folder: str, script_relpath: str = "scripts/echo.sh") -> str:
