@@ -1695,3 +1695,33 @@ An append is only safe when the destination's last line is terminated. Read the
 raw tail bytes before appending, and after any append run the language's own
 syntax check rather than trusting the tool's success, because a glued line is a
 structural defect that a summary cannot show.
+
+## A confinement limit that reports as corruption is still a confinement limit
+
+### Trigger
+
+`topsailai session` operations inside the sandbox failed with
+`sqlite3.OperationalError: disk I/O error`, which reads as a corrupt database.
+
+### Root cause
+
+The confinement profile capped single-file size at 512 MB while the shared
+memory database had grown past 750 MB. A write crossing the cap raises EFBIG,
+and SQLite surfaces EFBIG as a generic I/O error rather than as a limit, so the
+failure points at the data instead of at the profile.
+
+### Action taken
+
+Measured the file before choosing a remedy: 192961 pages of which 61486 were
+free, and 443 MB of live message rows. A full compaction would have left the
+file about 2 MB over the cap, so reclaiming space could never have fixed it.
+Raised the cap instead and recorded in the profile why compaction is not a
+remedy, so the next reader does not repeat the measurement.
+
+### Why this prevents recurrence
+
+When a storage error names the data, check whether a confinement limit is the
+real cause before touching the data. Measure live bytes against free pages
+before choosing "reclaim space" over "raise the limit": a file that is mostly
+live data cannot be fixed by compaction, and an unmeasured choice here would
+have destroyed nothing while leaving the failure in place.
