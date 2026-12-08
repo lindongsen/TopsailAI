@@ -332,6 +332,291 @@ _sandbox_append_install_mounts() {
   done
 }
 
+# Print the physical path of a directory, or nothing when it is not one.
+#
+# Symlinks make a textual prefix meaningless: a path that reads as a child of a
+# mounted directory can still resolve outside every mount when one of its own
+# components is a link. Coverage is therefore decided on physical paths, while
+# the mount destination keeps the literal spelling the link names, because that
+# is the path the loader walks.
+_sandbox_real_path() {
+  local path="$1"
+  [ -n "${path}" ] || return 0
+  ( cd "${path}" 2>/dev/null && pwd -P ) || return 0
+}
+
+# Decide whether a skill link target may be mounted at the path the link names.
+#
+# Each rejection prevents a specific failure:
+#
+# - A double quote would break the TOML string.
+# - The repository, workspace and virtualenv are already mounted writable, so a
+#   second bind on the same path would replace one permission with the other
+#   depending on order.
+# - A path that is an ancestor of any of those three is worse than a duplicate:
+#   a read-only bind above the writable workspace bind makes the project
+#   silently unwritable, which is the same hazard the install mounts guard
+#   against.
+# - A destination already covered by an existing mount needs no second bind. The
+#   home is mounted writable, so the skill root itself is already visible and a
+#   read-only bind on it would make skill installation fail; a target inside an
+#   already-mounted tree is visible for the same reason.
+# - A destination that is an ancestor of an existing mount would shadow it, so a
+#   read-only bind above a writable one is refused in that direction too.
+#
+# Both coverage directions compare physical paths, because a link can make a
+# textual child resolve outside its textual parent.
+_sandbox_skill_mount_allowed() {
+  local output="$1" dst="$2"
+  local repo="$3" ws="$4" venv="$5"
+
+  [ -n "${dst}" ] || return 1
+  case "${dst}" in
+    *'"'*) return 1 ;;
+  esac
+  [ "${dst}" != "${repo}" ] || return 1
+  [ "${dst}" != "${ws}" ] || return 1
+  [ "${dst}" != "${venv}" ] || return 1
+  case "${repo}" in
+    "${dst}"/*) return 1 ;;
+  esac
+  case "${ws}" in
+    "${dst}"/*) return 1 ;;
+  esac
+  case "${venv}" in
+    "${dst}"/*) return 1 ;;
+  esac
+
+  local dst_real
+  dst_real="$(_sandbox_real_path "${dst}")"
+  [ -n "${dst_real}" ] || return 1
+
+  local existing existing_real
+  while IFS= read -r existing; do
+    [ -n "${existing}" ] || continue
+    [ "${existing}" != "${dst}" ] || return 1
+    # A destination that is a textual ancestor of an existing one would shadow
+    # it, so a read-only bind above a writable one is refused. This test stays
+    # textual because shadowing is a property of the sandbox namespace, not of
+    # the host filesystem.
+    case "${existing}" in
+      "${dst}"/*) return 1 ;;
+    esac
+    # A destination is already visible only when it is inside an existing mount
+    # both textually and physically. Textual containment alone is not enough: a
+    # path can read as a child of a mounted directory while one of its own
+    # components is a link that resolves outside every mount, so that subtree
+    # needs its own bind.
+    case "${dst}" in
+      "${existing}"/*) ;;
+      *) continue ;;
+    esac
+    existing_real="$(_sandbox_real_path "${existing}")"
+    [ -n "${existing_real}" ] || continue
+    case "${dst_real}" in
+      "${existing_real}"/*) return 1 ;;
+    esac
+  done < <(sed -n 's/^dst = "\(.*\)"$/\1/p' "${output}" 2>/dev/null)
+  return 0
+}
+
+# Report whether a path lies inside a mount the configuration already declares.
+#
+# This is the gate for materializing a symlink component. A component that is
+# not inside any mount does not exist in the sandbox at all, so pnut creates it
+# as a plain directory and the bind succeeds; materializing such a component
+# instead fails with "Invalid argument (os error 22)", which was measured for
+# several top-level directories. A component that is inside a mount already exists
+# in the sandbox as a dangling symlink, and a mount cannot be created on top of
+# it, so that is the only case that needs its target mounted at its own path.
+_sandbox_path_inside_mount() {
+  local output="$1" path="$2"
+  local existing
+  while IFS= read -r existing; do
+    [ -n "${existing}" ] || continue
+    case "${path}" in
+      "${existing}"/*) return 0 ;;
+    esac
+  done < <(sed -n 's/^dst = "\(.*\)"$/\1/p' "${output}" 2>/dev/null)
+  return 1
+}
+
+# Make a mount destination reachable when one of its components is a dangling link.
+#
+# A bind destination cannot be created when one of its own components already
+# exists in the sandbox as a symlink: the kernel resolves the component, finds
+# nothing, and the mount fails with "Invalid argument (os error 22)". Measured
+# for a skill whose path runs through a link that is itself inside a mounted
+# tree, so the link exists in the sandbox but its target does not.
+#
+# The remedy is not to mount over the link, which fails the same way, but to make
+# the link's own target reachable: the target is walked and its dangling
+# components are mounted at their own paths, so the link resolves through them.
+# Measured: mounting the final real directory of a two-hop chain is what makes
+# the last skill visible.
+#
+# Two rules keep the result minimal, and both were measured:
+#
+# - A component that is not inside any mount is never materialized while walking
+#   the destination. pnut creates such a component as a plain directory, so the
+#   bind succeeds without it; materializing it instead failed with EINVAL for
+#   several top-level directories, and would have exposed whole trees the skill
+#   loader never reads.
+# - A component that is inside a mount is never mounted over. It is followed
+#   instead, because the link already exists in the sandbox and cannot be
+#   replaced.
+#
+# depth bounds the walk so a link cycle terminates instead of recursing forever.
+_sandbox_append_skill_ancestor_mounts() {
+  local output="$1" path="$2"
+  local repo="$3" ws="$4" venv="$5" depth="$6" materialize="$7"
+  [ "${depth}" -le 8 ] || return 0
+
+  local rest="${path#/}"
+  local prefix=""
+  local component target real
+  while [ -n "${rest}" ]; do
+    component="${rest%%/*}"
+    if [ "${component}" = "${rest}" ]; then
+      rest=""
+    else
+      rest="${rest#*/}"
+    fi
+    [ -n "${component}" ] || continue
+    prefix="${prefix}/${component}"
+    [ -L "${prefix}" ] || continue
+
+    target="$(readlink "${prefix}" 2>/dev/null)" || continue
+    [ -n "${target}" ] || continue
+    case "${target}" in
+      /*) ;;
+      *) target="$(dirname "${prefix}")/${target}" ;;
+    esac
+    # The target keeps the spelling the link uses, not its resolution. Resolving
+    # it here would hide the intermediate links that still need materializing:
+    # a two-hop chain only works when its middle link is mounted, and a fully
+    # resolved target never mentions that middle link.
+    [ -d "${target}" ] || continue
+
+    if _sandbox_path_inside_mount "${output}" "${prefix}"; then
+      _sandbox_append_skill_ancestor_mounts "${output}" "${target}" \
+        "${repo}" "${ws}" "${venv}" $((depth + 1)) 1 || return 1
+      continue
+    fi
+
+    [ "${materialize}" = "1" ] || continue
+
+    real="$(readlink -f "${target}" 2>/dev/null)" || continue
+    if [ "${real}" = "${target}" ]; then
+      if _sandbox_skill_mount_allowed "${output}" "${prefix}" \
+        "${repo}" "${ws}" "${venv}"; then
+        printf '\n[[mount]]\ntype = "bind"\nsrc = "%s"\ndst = "%s"\nread_only = true\n' \
+          "${target}" "${prefix}" >> "${output}" || return 1
+      fi
+      continue
+    fi
+    _sandbox_append_skill_ancestor_mounts "${output}" "${target}" \
+      "${repo}" "${ws}" "${venv}" $((depth + 1)) 1 || return 1
+  done
+}
+
+# Mount one skill link target, following the chain and then the links inside it.
+#
+# A link is followed rather than mounted, because pnut refuses a bind whose
+# destination is itself a symlink. Following it means the confined process
+# resolves the link to a real directory that is mounted at the path the link
+# names, which is exactly the path the skill loader walks.
+#
+# The walk continues into the resolved directory's own symlink entries, because
+# the chain does not stop at the first hop: a skill directory reached through the
+# first link can itself contain a link that points outside every mount. A
+# one-level resolution mounts the first hop and leaves the second dangling, which
+# was measured to recover 9 of 10 skills instead of all 10.
+#
+# depth bounds the walk so a link cycle terminates instead of recursing forever.
+_sandbox_append_skill_link_mounts() {
+  local output="$1" path="$2"
+  local repo="$3" ws="$4" venv="$5" depth="$6"
+  [ "${depth}" -le 8 ] || return 0
+
+  local target
+  if [ -L "${path}" ]; then
+    target="$(readlink "${path}" 2>/dev/null)" || return 0
+    [ -n "${target}" ] || return 0
+    case "${target}" in
+      /*) ;;
+      *) target="$(dirname "${path}")/${target}" ;;
+    esac
+    _sandbox_append_skill_link_mounts "${output}" "${target}" \
+      "${repo}" "${ws}" "${venv}" $((depth + 1))
+    return 0
+  fi
+
+  [ -d "${path}" ] || return 0
+
+  local real
+  real="$(cd "${path}" 2>/dev/null && pwd -P)" || return 0
+  [ -n "${real}" ] || return 0
+
+  if _sandbox_skill_mount_allowed "${output}" "${path}" \
+    "${repo}" "${ws}" "${venv}"; then
+    # A destination whose own components include a dangling symlink cannot be
+    # mounted, so those components are made reachable first. The destination walk
+    # itself never materializes a component, because pnut creates an unmounted
+    # component as a plain directory.
+    _sandbox_append_skill_ancestor_mounts "${output}" "${path}" \
+      "${repo}" "${ws}" "${venv}" 0 0 || return 1
+    printf '\n[[mount]]\ntype = "bind"\nsrc = "%s"\ndst = "%s"\nread_only = true\n' \
+      "${real}" "${path}" >> "${output}" || return 1
+  fi
+
+  local child
+  for child in "${path}"/*; do
+    [ -L "${child}" ] || continue
+    _sandbox_append_skill_link_mounts "${output}" "${child}" \
+      "${repo}" "${ws}" "${venv}" $((depth + 1)) || return 1
+  done
+}
+
+# Append bind mounts for the directories that skill symlinks point at.
+#
+# A skill root is a directory of symlinks: {TOPSAILAI_HOME}/skill/skills-dev
+# points at a directory outside the home, and the directories inside it point
+# again. The home itself is mounted, so the link files are visible in the
+# sandbox, but a link whose target lies outside every mount dangles. A dangling
+# link is not an error to the skill loader: os.path.isdir() returns False and
+# list_skills() skips the entry silently, so the agent starts with no skills and
+# nothing reports why. Measured on a real host: 10 skills outside the sandbox and
+# 1 inside it, with no warning anywhere.
+#
+# The mounts are appended here, after the template mounts, for the same reason
+# the install mounts are: an appended read-only bind cannot land on top of the
+# writable workspace bind. They are appended before the operator mounts so an
+# operator entry can still override one by naming the same path.
+#
+# The mounts are read-only. Skill installation writes new directories under the
+# home's own skill root, which is already mounted writable, so nothing here needs
+# write access, and a writable bind on a shared skills tree would let one
+# project's agent rewrite skills every other project uses.
+#
+# Both skill roots are scanned because the loader treats {TOPSAILAI_HOME}/skill
+# and {TOPSAILAI_HOME}/skills as discovery roots. A root that does not exist
+# contributes nothing, so a host with no skills is unaffected.
+_sandbox_append_skill_mounts() {
+  local output="$1"
+  local repo="$2" ws="$3" venv="$4"
+  local home
+  home="$(_sandbox_home)"
+  [ -n "${home}" ] || return 0
+
+  local root
+  for root in "${home}/skill" "${home}/skills"; do
+    [ -d "${root}" ] || continue
+    _sandbox_append_skill_link_mounts "${output}" "${root}" \
+      "${repo}" "${ws}" "${venv}" 0 || return 1
+  done
+}
+
 # Append operator-declared bind mounts to a rendered configuration.
 #
 # The template can only name paths that are the same on every host. A plugin
@@ -693,6 +978,11 @@ _sandbox_render() {
   _sandbox_append_install_mounts "${output}" \
     "${install_project_root}" "${install_venv}" "${install_uv_python}" \
     "${repo}" "${ws}" "${venv}" || return 1
+  # Skill roots are directories of symlinks whose targets usually live outside
+  # every mount, so the links dangle and the loader skips them without a word.
+  # Appended after the install mounts and before the operator mounts, so an
+  # operator entry can still override one by naming the same path.
+  _sandbox_append_skill_mounts "${output}" "${repo}" "${ws}" "${venv}" || return 1
 
   # Appended after the template so an operator mount can never shadow a
   # template mount, and before pruning so an entry naming an absent path is

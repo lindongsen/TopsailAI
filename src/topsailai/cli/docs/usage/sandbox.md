@@ -258,6 +258,44 @@ Each path is skipped when the workspace already provides it, because a second
 bind on the same path would replace the narrower permission with the wider one,
 or the reverse, depending on order.
 
+### The skill roots' link targets are appended, not declared
+
+A skill root is a directory of symlinks. `{TOPSAILAI_HOME}/skill` holds entries
+such as `skills-dev -> /some/other/tree/skills-dev`, and the directories inside
+those point further out again. The home is mounted, so the **link files** are
+visible in the sandbox, but a link whose target lies outside every mount dangles.
+
+A dangling link is not an error to the skill loader. `os.path.isdir()` returns
+`False` and `list_skills()` skips the entry silently, so the agent starts with no
+skills and nothing reports why. Measured on a real host: 10 skills outside the
+sandbox and 1 inside it, with no warning anywhere.
+
+The wrapper therefore scans `{TOPSAILAI_HOME}/skill` and `{TOPSAILAI_HOME}/skills`
+and appends a read-only bind for each link target, at the **target's own path**.
+The link that already exists in the sandbox then resolves through it. Binding the
+link path instead is not an option: pnut refuses a bind whose destination is
+itself a symlink.
+
+| Rule | Reason |
+|---|---|
+| The target is bound at its own path | The link file is already visible through the writable home mount, so only its target is missing |
+| The chain is followed to its end | A shared skills tree contains its own links; a one-level resolution recovered 9 of 10 skills |
+| An intermediate link is bound at its own path first | A target can itself run through a link component, which must resolve before the final bind |
+| The skill root itself is never bound | It is already visible through the writable home mount, and a read-only bind on it would make skill installation fail |
+| A target already inside an existing mount is skipped | A second bind would replace the existing permission depending on order |
+| A dangling link is skipped | A stale link is a normal state and must not abort the render |
+| Every skill mount is read-only | A writable bind on a shared skills tree would let one project's agent rewrite skills every other project uses |
+
+The mounts are appended after the install-root mounts and before the operator
+mounts, so an operator entry can still override one by naming the same path.
+
+Two measured pnut behaviours shape the walk. A bind whose destination component is
+a dangling symlink is refused with `Invalid argument (os error 22)`, so that
+component's target is bound at the component's path first. A destination component
+that is not inside any mount does not exist in the sandbox at all, and pnut creates
+it as a plain directory, so materializing it is unnecessary and was measured to
+fail with the same error for several top-level directories.
+
 ## Two pnut 0.2.1 constraints
 
 Both are structural, and violating either produces a failure that looks like
@@ -423,6 +461,12 @@ package that is in fact installed.
 This holds for a project template that names none of these paths, which is the
 normal case: the other project's `.topsailai/pnut.toml` is its own file and does
 not reference the install root at all.
+
+The skill mounts are appended in the same way and for the same reason, but their
+count is a property of the host rather than of the template: it is the number of
+distinct link targets under `{TOPSAILAI_HOME}/skill` and `{TOPSAILAI_HOME}/skills`
+that lie outside every mount. A host with no skill links appends nothing, so the
+rendered file is unchanged.
 
 `@UV_PYTHON_DIR@` resolves to `/usr/local` because `.venv/bin/python` is a
 symlink to `/usr/local/bin/python3.13`. That store is mounted read-only so the
