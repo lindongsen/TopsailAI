@@ -1486,3 +1486,48 @@ cardinality guarantee, and the added join assertion is what makes the extra elem
 instead of merely tolerated. The general shape is the same one already recorded for Hook handler
 lists: a test that asserts an exhaustive collection of one branch fails as soon as a legitimate
 member is added, and the failure names the collection rather than the change that grew it.
+
+## A per-connection fact must not be stored on a process-lifetime shared object
+
+Trigger: adding caller identity to the control channel, the obvious implementation was to
+write `caller_pid` onto `ControlContext`. That object is built once at startup
+(`agent_shell_base.py:717`) and passed to every dispatch (`server.py:262`), so a peer written
+into it would be read by every later connection. The result would look correct in a
+single-connection test and report the wrong process in production, which is worse than
+reporting nothing because it sends an investigation after an innocent process.
+
+Action: read the peer once per connection and attach it to a per-connection copy
+(`dataclasses.replace(self.context, caller_pid=..., caller_uid=...)`). This keeps the shared
+object unmutated, keeps every handler signature unchanged, and needs no new parameter on
+`ControlHandler.handle`. Verify with a test that opens two sequential connections and asserts
+`server.context.caller_pid is None` afterwards, plus a test that the two handler contexts are
+distinct objects.
+
+Why this prevents recurrence: the shared object is the convenient place to put the value, and
+nothing in the type system or the call graph objects to it. The defect is invisible in the
+happy path because the first connection's identity is correct; only a second connection, or a
+later request on the same server, exposes that the value was overwritten. The negative control
+is what proves the guard: mutating the shared context instead of copying made exactly the two
+intended tests fail, while the caller-pid test still passed — which is precisely the
+misleading green result that would have shipped.
+
+## An attribution value must come from the kernel, and an absent one must be visible
+
+Trigger: the `stop` handler logged only the victim (`session=... pid=...`), so the 2026-12-07
+mis-kill could only be attributed by digging through the caller's own event log. The tempting
+fix is to have the client send its session id or pid in the request payload, which is
+worthless: a caller that can send a stop can also send any identity it likes.
+
+Action: read the peer from the kernel with `SO_PEERCRED` (`getsockopt(SOL_SOCKET,
+SO_PEERCRED, struct.calcsize("3i"))` → `(pid, uid, gid)`), and render a missing identity as an
+explicit `unknown` marker rather than omitting the field. Guard the read with
+`hasattr(socket, "SO_PEERCRED")` and catch `OSError`/`struct.error`, because the option is
+Linux-only and the project requires a working degraded form on other platforms.
+
+Why this prevents recurrence: a client-supplied identity makes the log line look complete while
+being forgeable, so the audit trail silently loses its only value. Omitting the field when the
+platform cannot report it is the second half of the same mistake: a reader cannot distinguish
+"no caller recorded" from "caller was unknown", and the log line looks normal in both cases.
+The explicit marker keeps the gap visible, and the fallback keeps the feature from crashing on
+a platform that lacks the option. Verified end-to-end with two real processes: victim pid
+48801 logged `caller=pid=48835 uid=0`, a genuinely different process.
