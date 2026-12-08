@@ -224,16 +224,19 @@ This is not the same as `topsailai runtime stop`, which sends `SIGTERM` to a ver
 
 #### Broadcast requires `--all`
 
-Confirmation and broadcast are separate decisions. `--yes` states *what* the action does; whether it reaches one target or every target is decided by the targeting options. Omitting `--session_id`, `--pid` and `--socket-path` makes discovery return every socket on the host, so a confirmed stop with no target would end every agent at once.
+Confirmation and broadcast are separate decisions. `--yes` states *what* the action does; whether it reaches one target or every target is decided by the targeting options. Omitting `--session_id`, `--pid` and `--socket-path` makes discovery return every socket on the host, so a state-changing action with no target would reach every agent at once.
 
-That combination therefore requires `--all`:
+The rule is keyed on the action's effect, not on its name. `heartbeat`, `get_runtime_messages` and `get_session_messages` only observe the target, so they keep working untargeted. Every other action changes state and requires `--all` when no target is named:
 
 ```bash
-# Refused: a confirmed stop with no target would end every agent on the host.
-topsailai_send_control --command stop --yes
+# Refused: pause with no target would reach every agent on the host.
+topsailai_send_control --command pause
 
 # Accepted: the broadcast is explicitly authorized.
-topsailai_send_control --command stop --yes --all
+topsailai_send_control --command pause --all
+
+# Accepted: naming a target already limits the request to that target.
+topsailai_send_control --command pause --session_id my-session
 ```
 
 `--all` is mutually exclusive with `--session_id`, `--pid` and `--socket-path`, because naming a target already limits the request to that target. Both refusals happen before target discovery, so a refused request opens no socket and cannot partially succeed.
@@ -247,7 +250,7 @@ topsailai_send_control --command stop --yes --socket-path ""
 
 The guard and the dispatcher read the override through one normalizer, so "supplied" and "non-blank" are the same fact and the two cannot disagree about the same value.
 
-A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast.
+A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast. Only `stop` has a dry run, because only `stop` has a handler-level confirmation step; the other state-changing actions are authorized by naming a target or by `--all`.
 
 ### `get_runtime_messages` and `get_session_messages`
 

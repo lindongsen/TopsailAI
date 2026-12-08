@@ -431,7 +431,7 @@ class TestGetParams:
             assert runtime_cli._help_control_actions() == runtime_cli._FALLBACK_CONTROL_ACTIONS
 
     def test_call_instruction_command_is_accepted(self):
-        with patch.object(sys, "argv", ["script", "-c", "call_instruction"]):
+        with patch.object(sys, "argv", ["script", "-c", "call_instruction", "--all"]):
             params = cli_module.get_params()
 
         assert params["command"] == "call_instruction"
@@ -475,7 +475,7 @@ class TestGetParams:
         with patch.object(
             sys,
             "argv",
-            ["script", "-c", "hard_interrupt", "-a", ""],
+            ["script", "-c", "hard_interrupt", "-a", "", "--all"],
         ):
             params = cli_module.get_params()
 
@@ -663,7 +663,7 @@ class TestMain:
         }))
 
         code = self._run_main(
-            ["script", "-c", "hard_interrupt"],
+            ["script", "-c", "hard_interrupt", "--all"],
             tmp_path,
             mock_send=mock_send,
         )
@@ -710,7 +710,7 @@ class TestMain:
         mock_send = MagicMock(side_effect=side_effect)
 
         code = self._run_main(
-            ["script", "-c", "hard_interrupt"],
+            ["script", "-c", "hard_interrupt", "--all"],
             tmp_path,
             mock_send=mock_send,
         )
@@ -729,7 +729,7 @@ class TestMain:
         mock_send = MagicMock(return_value=(False, {"error": "down"}))
 
         code = self._run_main(
-            ["script", "-c", "hard_interrupt"],
+            ["script", "-c", "hard_interrupt", "--all"],
             tmp_path,
             mock_send=mock_send,
         )
@@ -865,12 +865,13 @@ class TestMainGetSessionMessages:
 
 
 class TestBroadcastAuthorization:
-    """A confirmed destructive action must not fan out without --all.
+    """A state-changing action must not fan out without --all.
 
     Confirmation and broadcast are separate axes: --yes states what the action
     does, while the targeting options decide how many targets it reaches.
     Omitting every targeting option makes discovery return every socket on the
-    host, so a confirmed stop without --all would end every agent at once.
+    host, so any state-changing action without --all would reach every agent at
+    once. Read-only actions and dry runs send nothing, so they stay untargeted.
     """
 
     def _params(self, argv):
@@ -882,7 +883,7 @@ class TestBroadcastAuthorization:
             self._params(["-c", "stop", "--yes"])
 
         assert exc_info.value.code == 1
-        assert "would end every agent on this host" in capsys.readouterr().err
+        assert "would reach every agent on this host" in capsys.readouterr().err
 
     def test_confirmed_stop_with_all_is_accepted(self):
         params = self._params(["-c", "stop", "--yes", "--all"])
@@ -927,6 +928,159 @@ class TestBroadcastAuthorization:
         params = self._params(["-c", "heartbeat", "--all"])
 
         assert params["all_targets"] is True
+
+    @pytest.mark.parametrize(
+        "command",
+        [a for a in cli_module.MUTATING_ACTIONS if a not in cli_module.CONFIRMABLE_ACTIONS],
+    )
+    def test_every_mutating_action_without_a_target_is_refused(self, command, capsys):
+        """The guard covers the whole effect class, not one action name.
+
+        Actions with a confirmation step are excluded because an unconfirmed
+        request is a dry run, which sends nothing and is covered separately.
+        """
+        with pytest.raises(SystemExit) as exc_info:
+            self._params(["-c", command])
+
+        assert exc_info.value.code == 1
+        assert "would reach every agent on this host" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("command", cli_module.READ_ONLY_ACTIONS)
+    def test_every_read_only_action_stays_untargeted(self, command):
+        """Observation changes nothing, so it needs no broadcast authorization."""
+        params = self._params(["-c", command])
+
+        assert params["command"] == command
+        assert params["all_targets"] is False
+
+    @pytest.mark.parametrize("command", cli_module.MUTATING_ACTIONS)
+    def test_every_mutating_action_with_all_is_accepted(self, command):
+        params = self._params(["-c", command, "--all"])
+
+        assert params["all_targets"] is True
+
+    @pytest.mark.parametrize("command", cli_module.MUTATING_ACTIONS)
+    def test_every_mutating_action_with_a_target_needs_no_all(self, command):
+        params = self._params(["-c", command, "-s", "sess"])
+
+        assert params["all_targets"] is False
+
+    def test_mutating_and_read_only_partition_the_registry(self):
+        """Every registered action is classified exactly once."""
+        assert set(cli_module.READ_ONLY_ACTIONS) <= set(cli_module.CONTROL_ACTIONS)
+        assert set(cli_module.MUTATING_ACTIONS).isdisjoint(cli_module.READ_ONLY_ACTIONS)
+        assert set(cli_module.MUTATING_ACTIONS) | set(cli_module.READ_ONLY_ACTIONS) == set(
+            cli_module.CONTROL_ACTIONS
+        )
+
+    def test_confirmation_is_a_separate_axis_from_effect(self):
+        """--yes is limited to actions with a handler confirmation step."""
+        assert set(cli_module.CONFIRMABLE_ACTIONS) <= set(cli_module.MUTATING_ACTIONS)
+
+    def test_mutating_action_without_a_confirmation_step_is_not_a_dry_run(self):
+        """pause has no confirm key, so it must not be silently previewed."""
+        params = self._params(["-c", "pause", "-s", "sess"])
+
+        assert params["dry_run"] is False
+
+    def test_dry_run_previews_a_broadcast_without_all(self):
+        """A preview sends nothing, so it may list every target."""
+        params = self._params(["-c", "stop"])
+
+        assert params["dry_run"] is True
+        assert params["all_targets"] is False
+
+
+class TestBroadcastRefusalSendsNothing:
+    """A refused broadcast must not open a socket.
+
+    These cases use a fake socket directory and a mocked transport, so no real
+    agent is addressed. The assertion is on the send count, not on the exit
+    code, because an exit code alone cannot prove that nothing was written.
+    """
+
+    def _fake_sockets(self, tmp_path, count=3):
+        for index in range(count):
+            stem = f"sess{index}.{1000 + index}.session"
+            (tmp_path / f"{stem}.stdout").write_text("")
+            (tmp_path / f"{stem}.sock").write_text("")
+        return count
+
+    def _run_main(self, argv, tmp_path, mock_send):
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(cli_module, "FOLDER_WORKSPACE_TASK", str(tmp_path))
+            )
+            stack.enter_context(patch.object(sys, "argv", argv))
+            stack.enter_context(
+                patch.object(cli_module, "send_control_request", mock_send)
+            )
+            return cli_module.main()
+
+    @pytest.mark.parametrize(
+        "command",
+        [a for a in cli_module.MUTATING_ACTIONS if a not in cli_module.CONFIRMABLE_ACTIONS],
+    )
+    def test_untargeted_mutating_action_sends_to_no_socket(self, command, tmp_path, capsys):
+        """The whole effect class is refused before discovery opens anything."""
+        self._fake_sockets(tmp_path)
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        with pytest.raises(SystemExit) as exc_info:
+            self._run_main(["script", "-c", command], tmp_path, mock_send)
+
+        assert exc_info.value.code == 1
+        mock_send.assert_not_called()
+        assert "would reach every agent on this host" in capsys.readouterr().err
+
+    def test_untargeted_unconfirmed_stop_previews_and_sends_nothing(self, tmp_path, capsys):
+        """stop without --yes is a dry run, so it lists targets and sends none."""
+        count = self._fake_sockets(tmp_path)
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        code = self._run_main(["script", "-c", "stop"], tmp_path, mock_send)
+
+        assert code == 0
+        mock_send.assert_not_called()
+        out = capsys.readouterr().out
+        assert "[DRY RUN]" in out
+        assert out.count(".session.sock") == count
+
+    @pytest.mark.parametrize("command", cli_module.READ_ONLY_ACTIONS)
+    def test_untargeted_read_only_action_reaches_every_socket(self, command, tmp_path):
+        """Observation keeps its broadcast behaviour."""
+        count = self._fake_sockets(tmp_path)
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        code = self._run_main(["script", "-c", command], tmp_path, mock_send)
+
+        assert code == 0
+        assert mock_send.call_count == count
+
+    def test_authorized_broadcast_reaches_every_socket(self, tmp_path):
+        """--all is the explicit opt-in and still fans out."""
+        count = self._fake_sockets(tmp_path)
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        code = self._run_main(
+            ["script", "-c", "pause", "--all"], tmp_path, mock_send
+        )
+
+        assert code == 0
+        assert mock_send.call_count == count
+
+    def test_targeted_mutating_action_reaches_only_that_socket(self, tmp_path):
+        """Naming a target is the other authorization path."""
+        self._fake_sockets(tmp_path)
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        code = self._run_main(
+            ["script", "-c", "pause", "-s", "sess1"], tmp_path, mock_send
+        )
+
+        assert code == 0
+        assert mock_send.call_count == 1
+        assert "sess1" in mock_send.call_args[0][0]
 
 
 class TestBlankSocketOverride:

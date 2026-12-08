@@ -38,6 +38,34 @@ from topsailai.workspace.folder_constants import (
 
 CONTROL_ACTIONS = get_control_actions()
 
+#: Actions that only observe the target and change no state.
+#:
+#: Broadcast authorization is a property of the action's effect, not of its
+#: name. These three actions are harmless when they reach every socket, so they
+#: keep working untargeted. Every other registered action changes state and is
+#: therefore classified as mutating by exclusion, so a newly added action is
+#: guarded without anyone remembering to extend a second list.
+READ_ONLY_ACTIONS = (
+    "get_runtime_messages",
+    "get_session_messages",
+    "heartbeat",
+)
+
+#: Actions that change state and must not fan out without authorization.
+MUTATING_ACTIONS = tuple(
+    action for action in CONTROL_ACTIONS if action not in READ_ONLY_ACTIONS
+)
+
+#: Actions that accept an explicit confirmation and are destructive without it.
+#:
+#: This is a different axis from the effect classification above: it records
+#: which actions have a handler-level confirmation step, not which actions
+#: change state. Only ``stop`` defines a ``confirm`` payload key, so only
+#: ``stop`` can honour ``--yes``. An action that changes state without a
+#: confirmation step is authorized by naming a target or by ``--all``, not by
+#: ``--yes``.
+CONFIRMABLE_ACTIONS = ("stop",)
+
 
 def _endpoint_is_reachable(socket_path: str, pid: Optional[str]) -> bool:
     """Return whether a discovered endpoint is worth a connection attempt.
@@ -341,11 +369,12 @@ def get_params() -> dict:
         action="store_true",
         default=False,
         help=(
-            "Authorize a confirmed destructive action to reach every discovered "
-            "target. Required for 'stop --yes' when --session_id, --pid and "
-            "--socket-path are all omitted, because that combination would "
-            "otherwise end every agent on the host. Mutually exclusive with "
-            "those three targeting options."
+            "Authorize a broadcast to every discovered target. Required when "
+            "--session_id, --pid and --socket-path are all omitted and the "
+            "action changes state, because that combination would otherwise "
+            "reach every agent on the host. Read-only actions "
+            f"({', '.join(READ_ONLY_ACTIONS)}) need no --all. Mutually "
+            "exclusive with those three targeting options."
         ),
     )
 
@@ -366,9 +395,10 @@ def get_params() -> dict:
 
     payload = _apply_confirmation(args.command, payload, args.yes)
     socket_path = _socket_override(args.socket_path)
+    dry_run = args.command in CONFIRMABLE_ACTIONS and not args.yes
     _guard_broadcast(
         args.command,
-        args.yes,
+        dry_run,
         args.all_targets,
         args.session_id,
         args.pid,
@@ -384,12 +414,8 @@ def get_params() -> dict:
         "timeout": args.timeout,
         "json_output": args.json_output,
         "all_targets": args.all_targets,
-        "dry_run": args.command in DESTRUCTIVE_ACTIONS and not args.yes,
+        "dry_run": dry_run,
     }
-
-
-#: Actions that accept an explicit confirmation and are destructive without it.
-CONFIRMABLE_ACTIONS = ("stop",)
 
 
 def _apply_confirmation(command: str, payload: dict, yes: bool) -> dict:
@@ -435,40 +461,42 @@ def _apply_confirmation(command: str, payload: dict, yes: bool) -> dict:
     return {**payload, "confirm": True}
 
 
-#: Actions that end a process and therefore must not fan out without authorization.
-DESTRUCTIVE_ACTIONS = ("stop",)
-
-
 def _guard_broadcast(
     command: str,
-    yes: bool,
+    dry_run: bool,
     all_targets: bool,
     session_id: Optional[str],
     pid: Optional[str],
     socket_path: Optional[str],
 ) -> None:
-    """Refuse an unauthorized destructive broadcast before any socket is opened.
+    """Refuse an unauthorized broadcast before any socket is opened.
 
     Broadcast is a separate axis from confirmation. ``--yes`` states *what* the
     action does; whether it reaches one target or every target is decided by the
     targeting options. Omitting ``--session_id``, ``--pid`` and ``--socket-path``
-    makes discovery return every socket on the host, so a confirmed ``stop``
-    without a target would end every agent at once. That combination therefore
-    requires ``--all``.
+    makes discovery return every socket on the host, so any state-changing
+    action without a target would reach every agent at once. That combination
+    therefore requires ``--all``.
+
+    The rule is keyed on the action's effect rather than on its name. Guarding
+    only ``stop`` left the other state-changing actions free to fan out, and a
+    name-keyed list also silently exempts any action added later. Read-only
+    actions stay untargeted because they change nothing, and a dry run stays
+    untargeted because it sends nothing.
 
     The check runs before target discovery, so a refused request opens no socket
     and cannot partially succeed.
 
     Args:
         command: The control action being sent.
-        yes: Whether ``--yes`` was passed.
+        dry_run: Whether the request only previews its targets.
         all_targets: Whether ``--all`` was passed.
         session_id: The requested session filter, if any.
         pid: The requested pid filter, if any.
         socket_path: The explicit socket override, if any.
 
     Raises:
-        SystemExit: when a destructive broadcast is not authorized, when
+        SystemExit: when a state-changing broadcast is not authorized, when
             ``--all`` is combined with an explicit target, or when the socket
             override is blank.
     """
@@ -483,14 +511,14 @@ def _guard_broadcast(
         )
         sys.exit(1)
 
-    if command not in DESTRUCTIVE_ACTIONS or not yes:
+    if command not in MUTATING_ACTIONS or dry_run:
         return
 
     if not targeted and not all_targets:
         print(
-            f"[ERROR] {command} --yes without --session_id, --pid or --socket-path "
-            "would end every agent on this host. Name one target, or pass --all "
-            "to confirm the broadcast.",
+            f"[ERROR] {command} without --session_id, --pid or --socket-path "
+            "would reach every agent on this host. Name one target, or pass "
+            "--all to confirm the broadcast.",
             file=sys.stderr,
         )
         sys.exit(1)
