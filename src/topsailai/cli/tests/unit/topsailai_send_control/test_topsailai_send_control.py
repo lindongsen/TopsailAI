@@ -1000,10 +1000,16 @@ class TestBroadcastRefusalSendsNothing:
     """
 
     def _fake_sockets(self, tmp_path, count=3):
+        """Create reachable fake endpoints, so discovery keeps every one.
+
+        A plain file is the stale shape the liveness filter rejects, so each
+        endpoint is a real listening UDS built through the shared ``_listen``
+        helper.
+        """
         for index in range(count):
             stem = f"sess{index}.{1000 + index}.session"
             (tmp_path / f"{stem}.stdout").write_text("")
-            (tmp_path / f"{stem}.sock").write_text("")
+            _listen(tmp_path / f"{stem}.sock")
         return count
 
     def _run_main(self, argv, tmp_path, mock_send):
