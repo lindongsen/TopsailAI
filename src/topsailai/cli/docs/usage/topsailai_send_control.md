@@ -132,7 +132,7 @@ Handlers are discovered from the live registry, so the accepted action names can
 | `llm_control` | `operation` (must be `force_retry`) | `state: "flag_written"` | `unavailable`, `invalid_operation`, `unsupported_target`, `flag_write_failed`, `not_waiting` |
 | `pause` | `reason` (optional string), `prompt` (optional string), `timeout_seconds` (optional number), `default` (optional `continue` or `interrupt`) | `action`, `session_id`, `pid`, `flag_path`, `state: "pause_requested"`, `message` | `missing session_id`, `missing pid`, `failed to write pause marker: ...` |
 | `soft_interrupt` | `message` (optional string) | `action`, `session_id`, `pid`, `file_path`, `message` | `missing session_id`, `missing pid`, `failed to append inject message: ...` |
-| `stop` | must be empty | `action`, `session_id`, `pid`, `state: "stop_requested"`, `message` | `invalid_payload` when any payload field is supplied, `missing session_id`, `missing pid`, `missing task_folder` |
+| `stop` | `confirm` (boolean, optional; absent or `false` is a dry run) | `action`, `session_id`, `pid`, `state: "dry_run"` or `"stop_requested"`, `confirmed`, `message` | `invalid_payload` when any other payload field is supplied or `confirm` is not a boolean, `missing session_id`, `missing pid`, `missing task_folder` |
 
 A handler that rejects a request returns top-level `status: "error"` with an `error` string; the CLI then exits non-zero. A successful response means the handler accepted and performed its own local step, not that the agent has already reacted to it.
 
@@ -190,11 +190,21 @@ The message is queued for the next LLM call; appending it does not prove the age
 
 Ends the target agent process immediately. The handler accepts the request, the server writes the correlated response frame, and only then does the process exit. The response is delivered first because a caller that never receives it cannot tell a successful stop from a transport failure.
 
+The exit is irreversible, so a request without an explicit confirmation is a **dry run**: it reports the target it would end and changes nothing.
+
 ```bash
+# Dry run: reports the target, terminates nothing.
 topsailai_send_control --session_id SESSION_ID --pid PID --command stop
+
+# Confirmed: ends the process after the response is delivered.
+topsailai_send_control --session_id SESSION_ID --pid PID --command stop --yes
 ```
 
-The payload must be empty. A message or a delay would let a caller believe a value was honoured when the process simply exits, so any payload field is rejected with `invalid_payload`.
+`--yes` is the command-line spelling of the payload `{"confirm": true}`. The confirmation is enforced by the handler rather than by the flag, because `/control.stop` and any direct socket caller reach the same handler without passing through the command line.
+
+The payload accepts exactly one key, `confirm`, and its value must be the boolean `true` or `false`. Any other key is rejected with `invalid_payload`, and so is a non-boolean value such as `"yes"`, `1` or `null`, because an ambiguous value must not authorize a destructive action. A message or a delay would let a caller believe a value was honoured when the process simply exits, so those are rejected too.
+
+A dry run returns `state: "dry_run"` with `confirmed: false`. A confirmed request returns `state: "stop_requested"` with `confirmed: true`.
 
 The exit is forced, so no cleanup runs. Three consequences are deliberate:
 
@@ -205,6 +215,24 @@ The exit is forced, so no cleanup runs. Three consequences are deliberate:
 `state: "stop_requested"` proves the request was accepted and the process is exiting. It is not a claim about anything the agent did before exiting.
 
 This is not the same as `topsailai runtime stop`, which sends `SIGTERM` to a verified agent process and lets it shut down normally. This control action is a forced exit requested through the agent's own control socket, so it is the one to use when the process must end without waiting for a graceful shutdown.
+
+#### Broadcast requires `--all`
+
+Confirmation and broadcast are separate decisions. `--yes` states *what* the action does; whether it reaches one target or every target is decided by the targeting options. Omitting `--session_id`, `--pid` and `--socket-path` makes discovery return every socket on the host, so a confirmed stop with no target would end every agent at once.
+
+That combination therefore requires `--all`:
+
+```bash
+# Refused: a confirmed stop with no target would end every agent on the host.
+topsailai_send_control --command stop --yes
+
+# Accepted: the broadcast is explicitly authorized.
+topsailai_send_control --command stop --yes --all
+```
+
+`--all` is mutually exclusive with `--session_id`, `--pid` and `--socket-path`, because naming a target already limits the request to that target. Both refusals happen before target discovery, so a refused request opens no socket and cannot partially succeed.
+
+A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast.
 
 ### `get_runtime_messages` and `get_session_messages`
 

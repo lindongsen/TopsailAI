@@ -240,6 +240,30 @@ def get_params() -> dict:
             "Use this for scripts; the default output is for humans."
         ),
     )
+    parser.add_argument(
+        "--yes",
+        dest="yes",
+        action="store_true",
+        default=False,
+        help=(
+            "Confirm a destructive action. Only 'stop' accepts it: without "
+            "--yes a stop request is a dry run that reports the target and "
+            "terminates nothing."
+        ),
+    )
+    parser.add_argument(
+        "--all",
+        dest="all_targets",
+        action="store_true",
+        default=False,
+        help=(
+            "Authorize a confirmed destructive action to reach every discovered "
+            "target. Required for 'stop --yes' when --session_id, --pid and "
+            "--socket-path are all omitted, because that combination would "
+            "otherwise end every agent on the host. Mutually exclusive with "
+            "those three targeting options."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -256,6 +280,16 @@ def get_params() -> dict:
         print(f"[ERROR] --args must be a JSON object, got {args_value!r}.", file=sys.stderr)
         sys.exit(1)
 
+    payload = _apply_confirmation(args.command, payload, args.yes)
+    _guard_broadcast(
+        args.command,
+        args.yes,
+        args.all_targets,
+        args.session_id,
+        args.pid,
+        args.socket_path,
+    )
+
     return {
         "session_id": args.session_id,
         "pid": args.pid,
@@ -264,7 +298,115 @@ def get_params() -> dict:
         "socket_path": args.socket_path,
         "timeout": args.timeout,
         "json_output": args.json_output,
+        "all_targets": args.all_targets,
+        "dry_run": args.command in DESTRUCTIVE_ACTIONS and not args.yes,
     }
+
+
+#: Actions that accept an explicit confirmation and are destructive without it.
+CONFIRMABLE_ACTIONS = ("stop",)
+
+
+def _apply_confirmation(command: str, payload: dict, yes: bool) -> dict:
+    """Translate ``--yes`` into the action's confirmation payload key.
+
+    ``--yes`` is deliberately not a silent no-op for other actions: a caller
+    that passes a confirmation flag and sees a successful response would believe
+    the action was confirmed, which is the same false-assurance defect the stop
+    handler rejects payloads for. An unsupported combination therefore fails
+    loudly instead of being ignored.
+
+    Args:
+        command: The control action being sent.
+        payload: The parsed ``--args`` object.
+        yes: Whether ``--yes`` was passed.
+
+    Returns:
+        The payload to send, with ``confirm: true`` added for a confirmed stop.
+
+    Raises:
+        SystemExit: when ``--yes`` is used with an action that cannot honour it,
+            or when ``--args`` already carries a conflicting ``confirm`` value.
+    """
+    if not yes:
+        return payload
+
+    if command not in CONFIRMABLE_ACTIONS:
+        print(
+            f"[ERROR] --yes is only supported for: {', '.join(CONFIRMABLE_ACTIONS)}. "
+            f"Action {command!r} has no confirmation step.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if "confirm" in payload and payload["confirm"] is not True:
+        print(
+            "[ERROR] --yes conflicts with --args confirm="
+            f"{payload['confirm']!r}. Drop one of them.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    return {**payload, "confirm": True}
+
+
+#: Actions that end a process and therefore must not fan out without authorization.
+DESTRUCTIVE_ACTIONS = ("stop",)
+
+
+def _guard_broadcast(
+    command: str,
+    yes: bool,
+    all_targets: bool,
+    session_id: Optional[str],
+    pid: Optional[str],
+    socket_path: Optional[str],
+) -> None:
+    """Refuse an unauthorized destructive broadcast before any socket is opened.
+
+    Broadcast is a separate axis from confirmation. ``--yes`` states *what* the
+    action does; whether it reaches one target or every target is decided by the
+    targeting options. Omitting ``--session_id``, ``--pid`` and ``--socket-path``
+    makes discovery return every socket on the host, so a confirmed ``stop``
+    without a target would end every agent at once. That combination therefore
+    requires ``--all``.
+
+    The check runs before target discovery, so a refused request opens no socket
+    and cannot partially succeed.
+
+    Args:
+        command: The control action being sent.
+        yes: Whether ``--yes`` was passed.
+        all_targets: Whether ``--all`` was passed.
+        session_id: The requested session filter, if any.
+        pid: The requested pid filter, if any.
+        socket_path: The explicit socket override, if any.
+
+    Raises:
+        SystemExit: when a destructive broadcast is not authorized, or when
+            ``--all`` is combined with an explicit target.
+    """
+    targeted = session_id is not None or pid is not None or socket_path is not None
+
+    if all_targets and targeted:
+        print(
+            "[ERROR] --all conflicts with --session_id, --pid and --socket-path. "
+            "Drop one of them.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    if command not in DESTRUCTIVE_ACTIONS or not yes:
+        return
+
+    if not targeted and not all_targets:
+        print(
+            f"[ERROR] {command} --yes without --session_id, --pid or --socket-path "
+            "would end every agent on this host. Name one target, or pass --all "
+            "to confirm the broadcast.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def _ensure_session_id_in_payload(params: dict) -> dict:
@@ -279,6 +421,46 @@ def _ensure_session_id_in_payload(params: dict) -> dict:
         return params
     params["payload"] = {**payload, "session_id": session_id}
     return params
+
+
+def _report_dry_run(targets: List[str], params: dict) -> int:
+    """Report what a destructive request would reach without sending anything.
+
+    A dry run must not open a socket. Sending an unconfirmed payload and letting
+    the handler reject it would look like a preview while still putting a request
+    on the wire, and the rejection would be reported as a failure rather than as
+    the preview the caller asked for.
+
+    Args:
+        targets: The socket paths discovery resolved.
+        params: The parsed CLI parameters.
+
+    Returns:
+        0, because a preview that found its targets succeeded at previewing.
+    """
+    if params["json_output"]:
+        print(
+            json.dumps(
+                {
+                    "dry_run": True,
+                    "command": params["command"],
+                    "targets": targets,
+                    "payload": params["payload"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    print(
+        f"[DRY RUN] {params['command']} would be sent to {len(targets)} target(s). "
+        "Nothing was sent."
+    )
+    for socket_path in targets:
+        print(f"  - {socket_path}")
+    print("Pass --yes to send it, and --all if it should reach every target.")
+    return 0
 
 
 def main() -> int:
@@ -300,6 +482,9 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    if params["dry_run"]:
+        return _report_dry_run(targets, params)
+
 
     success_count = 0
     errors: List[Tuple[str, str]] = []

@@ -383,11 +383,22 @@ def no_configuration_written(confinement_ctx: dict[str, Any]) -> None:
 
 @then("startup aborts with a configuration error")
 def startup_aborts(confinement_ctx: dict[str, Any]) -> None:
-    """A configuration that cannot be enforced must stop startup."""
+    """A configuration that cannot be enforced must stop startup.
+
+    The exit code alone is not enough: the helper also exits 78 when the
+    confinement binary is missing, so a code-only assertion would pass on a host
+    where no boundary can exist at all. The message is what distinguishes "the
+    configuration could not be read" from "the configuration could not be
+    enforced".
+    """
     result = confinement_ctx["result"]
     assert result.returncode == 78, (
         "a missing configuration must abort with the configuration exit code; "
         f"got {result.returncode}, stderr={result.stderr!r}"
+    )
+    assert "TOPSAILAI_SANDBOX_PNUT_TOML_FILE not found" in result.stderr, (
+        "startup must abort because the configuration file is missing, not because "
+        f"the confinement binary is absent; stderr={result.stderr!r}"
     )
 
 

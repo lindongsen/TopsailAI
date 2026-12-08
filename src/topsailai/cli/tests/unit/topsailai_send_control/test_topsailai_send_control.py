@@ -714,3 +714,122 @@ class TestMainGetSessionMessages:
         _, action, payload, _ = mock_send.call_args[0]
         assert action == "get_session_messages"
         assert payload["session_id"] == "explicit-id"
+
+
+class TestBroadcastAuthorization:
+    """A confirmed destructive action must not fan out without --all.
+
+    Confirmation and broadcast are separate axes: --yes states what the action
+    does, while the targeting options decide how many targets it reaches.
+    Omitting every targeting option makes discovery return every socket on the
+    host, so a confirmed stop without --all would end every agent at once.
+    """
+
+    def _params(self, argv):
+        with patch.object(sys, "argv", ["script"] + argv):
+            return cli_module.get_params()
+
+    def test_confirmed_stop_without_a_target_is_refused(self, capsys):
+        with pytest.raises(SystemExit) as exc_info:
+            self._params(["-c", "stop", "--yes"])
+
+        assert exc_info.value.code == 1
+        assert "would end every agent on this host" in capsys.readouterr().err
+
+    def test_confirmed_stop_with_all_is_accepted(self):
+        params = self._params(["-c", "stop", "--yes", "--all"])
+
+        assert params["all_targets"] is True
+        assert params["payload"] == {"confirm": True}
+
+    @pytest.mark.parametrize(
+        "target",
+        [["-s", "sess"], ["-p", "123"], ["--socket-path", "/tmp/x.sock"]],
+    )
+    def test_all_conflicts_with_an_explicit_target(self, target, capsys):
+        with pytest.raises(SystemExit) as exc_info:
+            self._params(["-c", "stop", "--yes", "--all"] + target)
+
+        assert exc_info.value.code == 1
+        assert "--all conflicts with" in capsys.readouterr().err
+
+    def test_targeted_confirmed_stop_needs_no_all(self):
+        params = self._params(["-c", "stop", "--yes", "-s", "sess"])
+
+        assert params["all_targets"] is False
+        assert params["payload"] == {"confirm": True}
+
+    def test_unconfirmed_stop_is_a_dry_run(self):
+        params = self._params(["-c", "stop"])
+
+        assert params["dry_run"] is True
+        assert params["payload"] == {}
+
+    def test_confirmed_stop_is_not_a_dry_run(self):
+        params = self._params(["-c", "stop", "--yes", "-s", "sess"])
+
+        assert params["dry_run"] is False
+
+    def test_non_destructive_action_is_never_a_dry_run(self):
+        params = self._params(["-c", "heartbeat"])
+
+        assert params["dry_run"] is False
+
+    def test_all_is_accepted_for_a_non_destructive_action(self):
+        params = self._params(["-c", "heartbeat", "--all"])
+
+        assert params["all_targets"] is True
+
+
+class TestDryRunSendsNothing:
+    """A dry run must report its targets without opening a socket."""
+
+    def test_dry_run_reports_targets_and_sends_nothing(self, tmp_path, capsys):
+        socket_path = str(tmp_path / "probe.sock")
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        with patch.object(sys, "argv", ["script", "-c", "stop", "--socket-path", socket_path]):
+            with patch.object(cli_module, "send_control_request", mock_send):
+                code = cli_module.main()
+
+        assert code == 0
+        mock_send.assert_not_called()
+        out = capsys.readouterr().out
+        assert "[DRY RUN]" in out
+        assert socket_path in out
+        assert "Nothing was sent." in out
+
+    def test_dry_run_json_document(self, tmp_path, capsys):
+        socket_path = str(tmp_path / "probe.sock")
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        with patch.object(
+            sys, "argv",
+            ["script", "-c", "stop", "--socket-path", socket_path, "--json"],
+        ):
+            with patch.object(cli_module, "send_control_request", mock_send):
+                code = cli_module.main()
+
+        assert code == 0
+        mock_send.assert_not_called()
+        document = json.loads(capsys.readouterr().out)
+        assert document["dry_run"] is True
+        assert document["command"] == "stop"
+        assert document["targets"] == [socket_path]
+
+    def test_confirmed_stop_does_send(self, tmp_path):
+        socket_path = str(tmp_path / "probe.sock")
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        with patch.object(
+            sys, "argv",
+            ["script", "-c", "stop", "--yes", "--socket-path", socket_path],
+        ):
+            with patch.object(cli_module, "send_control_request", mock_send):
+                code = cli_module.main()
+
+        assert code == 0
+        mock_send.assert_called_once()
+        _, action, payload, _ = mock_send.call_args[0]
+        assert action == "stop"
+        assert payload == {"confirm": True}
