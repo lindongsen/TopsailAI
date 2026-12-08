@@ -20,21 +20,102 @@ import json
 import os
 import re
 import sys
-from typing import Any, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import _import_topsailai  # noqa: F401
 
 from cli_topsailai.colors import Colors, colored
 from cli_topsailai.log_files import parse_stdout_filename
+from cli_topsailai.process_liveness import ProcessState, pid_state
 from cli_topsailai.runtime_control import (
     build_socket_path, get_control_actions, send_control_request,
 )
+from topsailai.workspace.control_channel.transport import is_socket_live
 from topsailai.workspace.folder_constants import (
     FOLDER_WORKSPACE_TASK,
 )
 
 
 CONTROL_ACTIONS = get_control_actions()
+
+
+def _endpoint_is_reachable(socket_path: str, pid: Optional[str]) -> bool:
+    """Return whether a discovered endpoint is worth a connection attempt.
+
+    A socket file outlives its owner: it survives a crash, a ``SIGKILL`` and an
+    ``os._exit``, so its existence says nothing about whether a server is
+    listening. A missing file is still excluded, because no server can be
+    reached through a path that does not exist.
+
+    When the file exists but the probe fails, the endpoint is kept if the owning
+    process is alive or cannot be classified: a probe can miss a server that is
+    between ``bind()`` and ``listen()``, and dropping a live session is worse
+    than one wasted connect. Only a failed probe together with a provably dead
+    owner removes the candidate.
+    """
+    if not os.path.exists(socket_path):
+        return False
+    if is_socket_live(socket_path):
+        return True
+    try:
+        owner_pid: Optional[int] = int(pid) if pid is not None else None
+    except (TypeError, ValueError):
+        return True
+    return pid_state(owner_pid) is not ProcessState.DEAD
+
+
+def _discover(
+    task_folder: str,
+    session_id: Optional[str] = None,
+    pid: Optional[str] = None,
+    probe: Optional[Callable[[str, Optional[str]], bool]] = None,
+) -> Tuple[List[str], int, int]:
+    """Discover reachable control endpoints and report what was filtered.
+
+    Returns:
+        ``(targets, matched, unreachable)``. ``matched`` counts stdout files
+        that passed the identity filters, and ``unreachable`` counts those
+        dropped because their endpoint is provably gone. The two counts let a
+        caller distinguish "nothing matched" from "matched, but every endpoint
+        is dead", which need different operator responses.
+    """
+    reachable = probe or _endpoint_is_reachable
+    targets: List[Tuple[str, float]] = []
+    matched = 0
+    unreachable = 0
+    if not os.path.isdir(task_folder):
+        return [], matched, unreachable
+
+    for entry in os.listdir(task_folder):
+        if not (entry.endswith(".session.stdout") or entry.endswith(".task.stdout")):
+            continue
+        stdout_path = os.path.join(task_folder, entry)
+        if not os.path.isfile(stdout_path):
+            continue
+
+        sid, spid = parse_stdout_filename(entry)
+        if sid is None or spid is None:
+            continue
+        if session_id is not None and sid != session_id:
+            continue
+        if pid is not None and spid != pid:
+            continue
+
+        matched += 1
+        socket_path = build_socket_path(task_folder, sid, spid)
+        if not reachable(socket_path, spid):
+            unreachable += 1
+            continue
+
+        try:
+            mtime = os.path.getmtime(stdout_path)
+        except OSError:
+            continue
+
+        targets.append((socket_path, mtime))
+
+    targets.sort(key=lambda x: x[1], reverse=True)
+    return [socket_path for socket_path, _ in targets], matched, unreachable
 
 
 def discover_socket_paths(
@@ -52,41 +133,12 @@ def discover_socket_paths(
     Returns:
         Sorted list of socket paths for each matching stdout file. The list is
         sorted by stdout file mtime descending so the most recently active
-        session/task comes first. Only sockets that actually exist on disk are
-        returned, avoiding wasted connection attempts.
+        session/task comes first. A socket whose file exists but whose owner is
+        provably gone is excluded, so a stale endpoint is never reported as a
+        target.
     """
-    targets = []
-    if not os.path.isdir(task_folder):
-        return targets
-
-    for entry in os.listdir(task_folder):
-        if not (entry.endswith(".session.stdout") or entry.endswith(".task.stdout")):
-            continue
-        stdout_path = os.path.join(task_folder, entry)
-        if not os.path.isfile(stdout_path):
-            continue
-
-        sid, spid = parse_stdout_filename(entry)
-        if sid is None or spid is None:
-            continue
-        if session_id is not None and sid != session_id:
-            continue
-        if pid is not None and spid != pid:
-            continue
-
-        socket_path = build_socket_path(task_folder, sid, spid)
-        if not os.path.exists(socket_path):
-            continue
-
-        try:
-            mtime = os.path.getmtime(stdout_path)
-        except OSError:
-            continue
-
-        targets.append((socket_path, mtime))
-
-    targets.sort(key=lambda x: x[1], reverse=True)
-    return [socket_path for socket_path, _ in targets]
+    targets, _matched, _unreachable = _discover(task_folder, session_id, pid)
+    return targets
 
 
 _ANSI_ESCAPE_RE = re.compile(
@@ -502,20 +554,30 @@ def main() -> int:
     params = _ensure_session_id_in_payload(get_params())
 
     socket_path_override = _socket_override(params["socket_path"])
+    matched = 0
+    unreachable = 0
     if socket_path_override is not None:
         targets = [os.path.abspath(socket_path_override)]
     else:
-        targets = discover_socket_paths(
+        targets, matched, unreachable = _discover(
             FOLDER_WORKSPACE_TASK,
             session_id=params["session_id"],
             pid=params["pid"],
         )
 
     if not targets:
-        print(
-            f"[ERROR] No matching session/task stdout file found in {FOLDER_WORKSPACE_TASK}.",
-            file=sys.stderr,
-        )
+        if unreachable:
+            print(
+                f"[ERROR] Matched {matched} session/task stdout file(s) in "
+                f"{FOLDER_WORKSPACE_TASK}, but every control endpoint is gone "
+                f"(the owning process is no longer running).",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"[ERROR] No matching session/task stdout file found in {FOLDER_WORKSPACE_TASK}.",
+                file=sys.stderr,
+            )
         return 1
     if params["dry_run"]:
         return _report_dry_run(targets, params)

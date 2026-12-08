@@ -21,6 +21,10 @@ The command discovers running sessions by scanning `{TOPSAILAI_HOME}/workspace/t
 
 When `--socket-path` is provided, discovery is skipped and only that socket is targeted. Otherwise, all sessions matching `--session_id` and `--pid` filters are targeted.
 
+A discovered socket file is not proof that a server is listening. A Unix socket file outlives its owner: it survives a crash, a `SIGKILL` and an `os._exit`, so a session that died days ago still leaves a `.session.sock` behind. Discovery therefore probes each endpoint and drops a candidate only when the probe fails **and** the owning PID is provably dead. A failed probe with a live or unverifiable owner is kept, because a probe can miss a server between `bind()` and `listen()`, and dropping a live session is worse than one wasted connection attempt. A missing socket file is always excluded, since no server can be reached through a path that does not exist.
+
+This filter changes only which endpoints are attempted, never which sessions match. When stdout files match but every endpoint is gone, the command reports that every control endpoint is gone instead of claiming nothing matched, because the two conditions need different operator responses: a wrong filter versus a dead session.
+
 A supplied `--socket-path` must be a non-blank path. An empty or whitespace-only value is refused with exit `1` before any socket is opened, because reading it as "no override" would silently turn a request the caller believed was targeted into a broadcast to every discovered session. This matters most for a confirmed `stop`, where the broadcast guard would otherwise authorize the request as targeted and the dispatcher would fan out.
 
 ## Options

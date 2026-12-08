@@ -23,6 +23,32 @@ from topsailai_send_control import (
 )
 
 
+#: Listening sockets opened by a test, closed by the autouse fixture below.
+_LISTENING = []
+
+
+@pytest.fixture(autouse=True)
+def _close_listening_sockets():
+    """Close every listening socket a test opened, so no descriptor leaks."""
+    yield
+    while _LISTENING:
+        _LISTENING.pop().close()
+
+
+def _listen(path):
+    """Bind and listen on a real UDS so the liveness probe accepts it.
+
+    Discovery now asks whether a server accepts connections, not whether a file
+    exists, so a fixture must be a real endpoint. A regular file is exactly the
+    stale shape the filter is meant to reject.
+    """
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(path))
+    sock.listen(8)
+    _LISTENING.append(sock)
+    return path
+
+
 class TestBuildSocketPath:
     def test_build(self, tmp_path):
         path = build_socket_path(str(tmp_path), "abc", "123")
@@ -38,8 +64,7 @@ class TestDiscoverSocketPaths:
     def test_specific_session_and_pid(self, tmp_path):
         stdout = tmp_path / "abc.123.session.stdout"
         stdout.write_text("")
-        sock = tmp_path / "abc.123.session.sock"
-        sock.write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         result = discover_socket_paths(
             str(tmp_path),
@@ -63,10 +88,10 @@ class TestDiscoverSocketPaths:
     def test_all_sessions_sorted_by_mtime(self, tmp_path):
         older = tmp_path / "abc.123.session.stdout"
         older.write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         newer = tmp_path / "def.456.session.stdout"
         newer.write_text("")
-        (tmp_path / "def.456.session.sock").write_text("")
+        _listen(tmp_path / "def.456.session.sock")
 
         import time
         time.sleep(0.01)
@@ -84,8 +109,7 @@ class TestDiscoverSocketPaths:
     def test_task_stdout(self, tmp_path):
         stdout = tmp_path / "abc.123.step-1.task.stdout"
         stdout.write_text("")
-        sock = tmp_path / "abc.123.session.sock"
-        sock.write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         result = discover_socket_paths(
             str(tmp_path),
@@ -97,9 +121,9 @@ class TestDiscoverSocketPaths:
 
     def test_filter_by_session(self, tmp_path):
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         (tmp_path / "def.456.session.stdout").write_text("")
-        (tmp_path / "def.456.session.sock").write_text("")
+        _listen(tmp_path / "def.456.session.sock")
 
         result = discover_socket_paths(
             str(tmp_path),
@@ -111,9 +135,9 @@ class TestDiscoverSocketPaths:
 
     def test_filter_by_pid(self, tmp_path):
         (tmp_path / "abc.123.step-1.task.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         (tmp_path / "abc.456.step-2.task.stdout").write_text("")
-        (tmp_path / "abc.456.session.sock").write_text("")
+        _listen(tmp_path / "abc.456.session.sock")
 
         result = discover_socket_paths(
             str(tmp_path),
@@ -130,10 +154,134 @@ class TestDiscoverSocketPaths:
 
     def test_ignores_non_stdout_files(self, tmp_path):
         (tmp_path / "abc.123.session.stderr").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         result = discover_socket_paths(str(tmp_path))
         assert result == []
 
+
+class TestStaleSocketIsNotATarget:
+    """A socket file whose owner is gone must never be reported as a target.
+
+    A socket file survives a crash, a ``SIGKILL`` and an ``os._exit``, so its
+    existence proves only that a channel once existed. Discovery must ask
+    whether a server accepts connections, not whether a file is present.
+    """
+
+    def _stale(self, tmp_path, session_id="wa-dead", pid="999999999"):
+        """Create a stdout file plus a socket file with no listener."""
+        (tmp_path / f"{session_id}.{pid}.session.stdout").write_text("")
+        stale = tmp_path / f"{session_id}.{pid}.session.sock"
+        stale.write_text("")
+        return stale
+
+    def test_stale_socket_with_dead_owner_is_excluded(self, tmp_path):
+        self._stale(tmp_path)
+
+        assert discover_socket_paths(str(tmp_path)) == []
+
+    def test_stale_socket_is_counted_as_unreachable(self, tmp_path):
+        """The counts must distinguish "nothing matched" from "all endpoints gone"."""
+        self._stale(tmp_path)
+
+        targets, matched, unreachable = cli_module._discover(str(tmp_path))
+
+        assert targets == []
+        assert matched == 1
+        assert unreachable == 1
+
+    def test_live_socket_is_kept(self, tmp_path):
+        """The filter must not drop a real endpoint."""
+        (tmp_path / "abc.123.session.stdout").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
+
+        targets, matched, unreachable = cli_module._discover(str(tmp_path))
+
+        assert len(targets) == 1
+        assert matched == 1
+        assert unreachable == 0
+
+    def test_stale_socket_is_excluded_while_a_live_one_survives(self, tmp_path):
+        """One dead endpoint must not hide or displace a live one."""
+        self._stale(tmp_path)
+        (tmp_path / "abc.123.session.stdout").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
+
+        targets = discover_socket_paths(str(tmp_path))
+
+        assert len(targets) == 1
+        assert targets[0].endswith("abc.123.session.sock")
+
+    def test_missing_socket_file_is_still_excluded(self, tmp_path):
+        """A path that does not exist cannot be reached, whatever the owner does."""
+        (tmp_path / "abc.123.session.stdout").write_text("")
+
+        targets, matched, unreachable = cli_module._discover(str(tmp_path))
+
+        assert targets == []
+        assert matched == 1
+        assert unreachable == 1
+
+    def test_failed_probe_with_a_live_owner_is_kept(self, tmp_path):
+        """A probe can miss a server between bind() and listen().
+
+        Dropping a live session is worse than one wasted connect, so a failed
+        probe alone must not remove the candidate.
+        """
+        live_pid = str(os.getpid())
+        (tmp_path / f"abc.{live_pid}.session.stdout").write_text("")
+        (tmp_path / f"abc.{live_pid}.session.sock").write_text("")
+
+        targets, matched, unreachable = cli_module._discover(
+            str(tmp_path), pid=live_pid,
+        )
+
+        assert len(targets) == 1
+        assert matched == 1
+        assert unreachable == 0
+
+    def test_unclassifiable_owner_is_kept(self, tmp_path):
+        """An unanswerable liveness question must not be read as absence."""
+        (tmp_path / "abc.123.session.stdout").write_text("")
+        (tmp_path / "abc.123.session.sock").write_text("")
+
+        assert cli_module._endpoint_is_reachable(
+            str(tmp_path / "abc.123.session.sock"), None,
+        ) is True
+
+    def test_all_endpoints_gone_reports_the_real_reason(self, tmp_path, capsys):
+        """The message must not claim nothing matched when files did match."""
+        self._stale(tmp_path)
+
+        with patch.object(cli_module, "FOLDER_WORKSPACE_TASK", str(tmp_path)):
+            with patch.object(sys, "argv", ["script", "-c", "heartbeat"]):
+                code = cli_module.main()
+
+        assert code == 1
+        err = capsys.readouterr().err
+        assert "every control endpoint is gone" in err
+        assert "No matching session/task stdout file" not in err
+
+    def test_nothing_matched_keeps_the_original_message(self, tmp_path, capsys):
+        """A genuinely empty folder keeps the pre-change wording."""
+        with patch.object(cli_module, "FOLDER_WORKSPACE_TASK", str(tmp_path)):
+            with patch.object(sys, "argv", ["script", "-c", "heartbeat"]):
+                code = cli_module.main()
+
+        assert code == 1
+        assert "No matching session/task stdout file" in capsys.readouterr().err
+
+    def test_stale_endpoint_is_never_sent_to(self, tmp_path):
+        """A dead endpoint must not consume a send attempt."""
+        self._stale(tmp_path)
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        with patch.object(cli_module, "FOLDER_WORKSPACE_TASK", str(tmp_path)):
+            with patch.object(cli_module, "send_control_request", mock_send):
+                with patch.object(sys, "argv", ["script", "-c", "heartbeat"]):
+                    code = cli_module.main()
+
+        assert code == 1
+        mock_send.assert_not_called()
 
 class TestSendControlRequest:
     def test_shared_transport_export(self):
@@ -366,7 +514,7 @@ class TestMain:
     def test_successful_send_readable_by_default(self, tmp_path, capsys):
         """The default output is readable text, not escaped JSON."""
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         mock_response = {
             "request_id": "server-id",
@@ -392,7 +540,7 @@ class TestMain:
     def test_default_output_keeps_multiline_result_readable(self, tmp_path, capsys):
         """A multi-line instruction result must not be escaped into one line."""
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         result = "-----\nInstructions:\n\n  /env.set\n    - set_env\n-----"
         mock_send = MagicMock(return_value=(True, {
@@ -415,7 +563,7 @@ class TestMain:
     def test_default_output_prints_result_for_error_status(self, tmp_path, capsys):
         """A non-empty result is printed even when the status is not ok."""
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         mock_send = MagicMock(return_value=(True, {
             "request_id": "server-id",
@@ -438,7 +586,7 @@ class TestMain:
     def test_default_output_omits_empty_result(self, tmp_path, capsys):
         """Only an empty result may be hidden."""
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         mock_send = MagicMock(return_value=(True, {
             "request_id": "server-id",
@@ -457,7 +605,7 @@ class TestMain:
 
     def test_successful_send_json_output(self, tmp_path, capsys):
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         mock_response = {
             "request_id": "server-id",
@@ -480,7 +628,7 @@ class TestMain:
     def test_json_output_preserves_escaped_multiline_result(self, tmp_path, capsys):
         """--json keeps the pre-change escaped single-line result."""
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         result = "-----\nInstructions:\n-----"
         mock_response = {
@@ -504,9 +652,9 @@ class TestMain:
     def test_multi_target_human_mode_prints_headers(self, tmp_path, capsys):
         """Each target block is headed by its socket path in human mode."""
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         (tmp_path / "def.456.session.stdout").write_text("")
-        (tmp_path / "def.456.session.sock").write_text("")
+        _listen(tmp_path / "def.456.session.sock")
 
         mock_send = MagicMock(return_value=(True, {
             "request_id": "server-id",
@@ -529,7 +677,7 @@ class TestMain:
 
     def test_server_error_exits_nonzero(self, tmp_path, capsys):
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
 
         mock_response = {
             "request_id": "server-id",
@@ -550,9 +698,9 @@ class TestMain:
 
     def test_connection_failure_continues_to_next(self, tmp_path, capsys):
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         (tmp_path / "def.456.session.stdout").write_text("")
-        (tmp_path / "def.456.session.sock").write_text("")
+        _listen(tmp_path / "def.456.session.sock")
 
         def side_effect(socket_path, action, payload, timeout):
             if "abc" in socket_path:
@@ -574,9 +722,9 @@ class TestMain:
 
     def test_all_targets_fail(self, tmp_path, capsys):
         (tmp_path / "abc.123.session.stdout").write_text("")
-        (tmp_path / "abc.123.session.sock").write_text("")
+        _listen(tmp_path / "abc.123.session.sock")
         (tmp_path / "def.456.session.stdout").write_text("")
-        (tmp_path / "def.456.session.sock").write_text("")
+        _listen(tmp_path / "def.456.session.sock")
 
         mock_send = MagicMock(return_value=(False, {"error": "down"}))
 
@@ -662,7 +810,7 @@ class TestMainGetSessionMessages:
 
     def test_main_injects_session_id_for_get_session_messages(self, tmp_path, capsys):
         (tmp_path / "20260804T191116.439605.session.stdout").write_text("")
-        (tmp_path / "20260804T191116.439605.session.sock").write_text("")
+        _listen(tmp_path / "20260804T191116.439605.session.sock")
 
         mock_send = MagicMock(return_value=(True, {
             "status": "ok",
@@ -689,7 +837,7 @@ class TestMainGetSessionMessages:
 
     def test_main_preserves_explicit_session_id(self, tmp_path, capsys):
         (tmp_path / "20260804T191116.439605.session.stdout").write_text("")
-        (tmp_path / "20260804T191116.439605.session.sock").write_text("")
+        _listen(tmp_path / "20260804T191116.439605.session.sock")
 
         mock_send = MagicMock(return_value=(True, {
             "status": "ok",
@@ -846,7 +994,7 @@ class TestBlankSocketOverride:
         """
         for index in (1, 2, 3):
             (tmp_path / f"wa-fake{index}.100{index}.session.stdout").write_text("")
-            (tmp_path / f"wa-fake{index}.100{index}.session.sock").write_text("")
+            _listen(tmp_path / f"wa-fake{index}.100{index}.session.sock")
 
         mock_send = MagicMock(return_value=(True, {"status": "ok"}))
 
