@@ -345,6 +345,48 @@ _sandbox_real_path() {
   ( cd "${path}" 2>/dev/null && pwd -P ) || return 0
 }
 
+# Collapse "." and ".." in a path without resolving any symlink.
+#
+# A link may name its target relative to itself, so the joined path can carry a
+# ".." component. A mount destination containing ".." works but depends on the
+# intermediate directory existing in the sandbox, which is a needless coupling.
+#
+# This is deliberately not readlink -f: resolving the path would hide the
+# intermediate links that still need materializing, and a two-hop chain only
+# works when its middle link is mounted.
+_sandbox_lexical_path() {
+  local path="$1"
+  [ -n "${path}" ] || return 0
+
+  local rest="${path#/}"
+  local -a parts=()
+  local component
+  while [ -n "${rest}" ]; do
+    component="${rest%%/*}"
+    if [ "${component}" = "${rest}" ]; then
+      rest=""
+    else
+      rest="${rest#*/}"
+    fi
+    case "${component}" in
+      ""|.) continue ;;
+      ..)
+        if [ "${#parts[@]}" -gt 0 ]; then
+          unset 'parts[${#parts[@]}-1]'
+        fi
+        continue
+        ;;
+    esac
+    parts+=("${component}")
+  done
+
+  local result=""
+  for component in "${parts[@]}"; do
+    result="${result}/${component}"
+  done
+  printf '%s' "${result:-/}"
+}
+
 # Decide whether a skill link target may be mounted at the path the link names.
 #
 # Each rejection prevents a specific failure:
@@ -614,6 +656,77 @@ _sandbox_append_skill_mounts() {
     [ -d "${root}" ] || continue
     _sandbox_append_skill_link_mounts "${output}" "${root}" \
       "${repo}" "${ws}" "${venv}" 0 || return 1
+  done
+}
+
+# Append bind mounts for the first-level symlinks under the agent home.
+#
+# The home is mounted, so a first-level link such as {TOPSAILAI_HOME}/memory is
+# visible in the sandbox, but a link whose target lies outside every mount
+# dangles. A dangling link is not an error to its consumer: os.path.isdir()
+# returns False and the caller skips the entry silently, so the agent runs with
+# an empty directory and nothing reports why. Measured on a real host: the
+# memory directory is a link to a tree outside the home, and the confined agent
+# saw no memory at all.
+#
+# Only the first level is scanned. A deeper link belongs to the consumer that
+# owns that subtree, and the skill roots already have their own appender, so
+# recursing here would duplicate those mounts and expose trees nothing reads.
+#
+# Three filters keep the result minimal:
+#
+# - Only symlinks are considered. A real directory is already visible through
+#   the home mount, so binding it would be a duplicate.
+# - Only links whose target is a directory are considered. A link to a file
+#   needs no mount, and binding a file target would shadow the real file.
+# - A relative target resolves against the link's own directory, because a link
+#   may name its target relative to itself.
+#
+# The destination is the target's own path, never the link path, because pnut
+# refuses a bind whose destination is itself a symlink. The link then resolves
+# through the mounted target, which is the path its consumer walks.
+#
+# The mounts are writable, unlike the skill mounts. The memory directory is
+# written by the memory tool, so a read-only bind would make every memory write
+# fail. A first-level link is a private part of one operator's home rather than
+# a tree shared between projects, so write access here cannot let one project
+# rewrite another project's data.
+_sandbox_append_home_link_mounts() {
+  local output="$1"
+  local repo="$2" ws="$3" venv="$4"
+  local home
+  home="$(_sandbox_home)"
+  [ -n "${home}" ] || return 0
+  [ -d "${home}" ] || return 0
+
+  local entry target real
+  # Both globs are needed because a dot-prefixed link is not matched by the
+  # plain glob, and enabling dotglob would change the caller's shell options.
+  for entry in "${home}"/* "${home}"/.[!.]*; do
+    [ -L "${entry}" ] || continue
+
+    target="$(readlink "${entry}" 2>/dev/null)" || continue
+    [ -n "${target}" ] || continue
+    case "${target}" in
+      /*) ;;
+      *) target="$(_sandbox_lexical_path "$(dirname "${entry}")/${target}")" ;;
+    esac
+    [ -d "${target}" ] || continue
+
+    real="$(readlink -f "${target}" 2>/dev/null)" || continue
+    [ -n "${real}" ] || continue
+
+    _sandbox_skill_mount_allowed "${output}" "${target}" \
+      "${repo}" "${ws}" "${venv}" || continue
+
+    # A destination whose own components include a dangling symlink cannot be
+    # mounted, so those components are made reachable first. The destination
+    # walk itself never materializes a component, because pnut creates an
+    # unmounted component as a plain directory.
+    _sandbox_append_skill_ancestor_mounts "${output}" "${target}" \
+      "${repo}" "${ws}" "${venv}" 0 0 || return 1
+    printf '\n[[mount]]\ntype = "bind"\nsrc = "%s"\ndst = "%s"\nread_only = false\n' \
+      "${real}" "${target}" >> "${output}" || return 1
   done
 }
 
@@ -983,6 +1096,11 @@ _sandbox_render() {
   # Appended after the install mounts and before the operator mounts, so an
   # operator entry can still override one by naming the same path.
   _sandbox_append_skill_mounts "${output}" "${repo}" "${ws}" "${venv}" || return 1
+  # A first-level home link such as the memory directory points outside every
+  # mount, so it dangles and its consumer silently sees an empty directory.
+  # Appended beside the skill mounts, so an operator entry can still override
+  # one by naming the same path.
+  _sandbox_append_home_link_mounts "${output}" "${repo}" "${ws}" "${venv}" || return 1
 
   # Appended after the template so an operator mount can never shadow a
   # template mount, and before pruning so an entry naming an absent path is

@@ -296,6 +296,39 @@ that is not inside any mount does not exist in the sandbox at all, and pnut crea
 it as a plain directory, so materializing it is unnecessary and was measured to
 fail with the same error for several top-level directories.
 
+### The home's first-level link targets are appended too
+
+The same defect exists one level up. A first-level entry of `TOPSAILAI_HOME` can
+itself be a symlink, and the memory directory is the common case:
+`{TOPSAILAI_HOME}/memory -> /some/other/tree/memory`. The home is mounted, so the
+link file is visible, but its target lies outside every mount and the link
+dangles. The memory tool then sees no memory directory at all and reports
+nothing, because a dangling link is indistinguishable from an absent one.
+
+The wrapper therefore scans the **first level only** of `TOPSAILAI_HOME` and
+appends a bind for each directory link's target, at the target's own path.
+
+| Rule | Reason |
+|---|---|
+| Only the first level is scanned | A deeper link belongs to the consumer that owns that subtree, and the skill roots already have their own appender |
+| Only symlinks are considered | A real directory is already visible through the home mount, so binding it would be a duplicate |
+| Only links whose target is a directory are considered | A link to a file needs no mount, and binding a file target would shadow the real file |
+| A relative target resolves against the link's own directory | A link may name its target relative to itself |
+| `.` and `..` are collapsed lexically, never resolved | A joined relative target can carry `..`, and resolving it would hide the intermediate links that still need materializing |
+| The target is bound at its own path | pnut refuses a bind whose destination is itself a symlink |
+| These mounts are writable | The memory directory is written by the memory tool, so a read-only bind would make every memory write fail |
+| A target already inside an existing mount is skipped | A second bind would replace the existing permission depending on order |
+
+Write access is safe here because a first-level link is a private part of one
+operator's home rather than a tree shared between projects, so it cannot let one
+project rewrite another project's data. That is the opposite of the skill mounts,
+which are read-only for exactly that reason.
+
+Measured on a real host: the memory directory is a link to a tree outside the
+home, and the confined agent saw no memory at all. With the appender in place the
+same sandbox reports the memory directory present, its story entries readable,
+and a write probe succeeding.
+
 ## Two pnut 0.2.1 constraints
 
 Both are structural, and violating either produces a failure that looks like
