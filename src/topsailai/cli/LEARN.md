@@ -1800,3 +1800,14 @@ facts shape the append: `keep` matches names exactly (a wildcard forwards nothin
 a duplicate `keep` key is rejected (so insert into the existing array), and the
 configuration also carries a `[capabilities]` keep array (so match the `[env]`
 section, not the word `keep`).
+A hand-written list of the required names is itself a second copy of a contract the
+launcher owns, so it reintroduces the same silent failure one level up: a variable
+the launcher adds but the list omits is dropped without error. The list was
+therefore replaced by discovery — scan the environment for `TOPSAILAI_*` names at
+render time, when the launcher's variables are already present, and append them.
+The one exception is the `TOPSAILAI_SANDBOX_*` control plane, which must stay
+excluded because `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` carries the whole
+confinement configuration. The general rule: when a program must guarantee a set of
+values crosses a filtering boundary, derive the set from the source that owns it
+(the environment the launcher populated) rather than maintaining a parallel list
+that can drift.

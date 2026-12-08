@@ -1,4 +1,4 @@
-"""Contract tests for appending launcher env names to the pnut keep allowlist.
+"""Contract tests for the pnut keep allowlist extension.
 
 The pnut configuration clears the confined environment and keeps only the names
 listed in ``[env] keep``. The launcher-provided names (``TOPSAILAI_TASK`` and
@@ -7,9 +7,17 @@ with no task and blocks at its prompt. The allowlist is therefore extended after
 rendering, from the program side, so a project that never declared the names
 still works.
 
-These tests drive the shipped ``_sandbox_append_keep`` against real TOML files
-and parse the result, so the assertion is about the file pnut would actually
-read rather than about the text of the script.
+The names are discovered from the environment rather than kept in a hand-written
+list: a list is a second copy of a contract the launcher owns, and a name the
+launcher adds but the list omits fails silently. The discovery must exclude the
+``TOPSAILAI_SANDBOX_*`` control plane, because ``TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT``
+carries the whole confinement configuration and forwarding it would hand the
+confined process its own policy.
+
+These tests drive the shipped ``_sandbox_discover_keep_names`` and
+``_sandbox_append_keep`` against real TOML files and parse the result, so the
+assertion is about the file pnut would actually read rather than about the text
+of the script.
 
 Author: DawsonLin
 """
@@ -27,8 +35,10 @@ import pytest
 CLI_ROOT = Path(__file__).resolve().parents[3]
 SANDBOX_HELPER = CLI_ROOT.parent / "bin" / "_sandbox_exec.sh"
 
-# The four names the launcher provides. They are read from the shipped array so
-# the test cannot drift from the program's own list.
+# Representative launcher-provided names, used as the argument list for the
+# append tests. The shipped code no longer keeps a hand-written list; these are
+# simply the names the launcher is known to provide, so the append tests exercise
+# a realistic multi-name input.
 KEEP_NAMES = (
     "TOPSAILAI_TASK",
     "TOPSAILAI_USER_MESSAGE",
@@ -210,3 +220,139 @@ def test_does_not_touch_the_capabilities_keep_array(tmp_path: Path) -> None:
         data = tomllib.load(handle)
     assert data["env"]["keep"] == ["TERM", *KEEP_NAMES]
     assert data["capabilities"]["keep"] == ["read", "write"]
+
+
+def _run_discover(env: dict[str, str]) -> list[str]:
+    """Run the shipped ``_sandbox_discover_keep_names`` with a controlled environment.
+
+    The helper is sourced from the real script and the function is called with
+    the given environment, so the test exercises the shipped discovery logic
+    rather than a copy of it. The environment is built from scratch so the
+    result depends only on the names the test sets.
+    """
+    if not SANDBOX_HELPER.is_file():
+        pytest.skip(f"sandbox helper not present: {SANDBOX_HELPER}")
+
+    script = f'source "{SANDBOX_HELPER}"\n'
+    script += "_sandbox_discover_keep_names\n"
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    return [line for line in result.stdout.splitlines() if line]
+
+
+def test_discovery_emits_only_topsailai_prefixed_names() -> None:
+    """Only ``TOPSAILAI_*`` names are discovered; foreign names are ignored."""
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/root",
+        "TOPSAILAI_TASK": "do the thing",
+        "TOPSAILAI_AGENT_DRIVER": "topsailai_agent_chats",
+        "NOT_TOPSAILAI": "no",
+        "PATH_EXTRA": "yes",
+    }
+
+    names = _run_discover(env)
+
+    assert "TOPSAILAI_TASK" in names
+    assert "TOPSAILAI_AGENT_DRIVER" in names
+    assert "NOT_TOPSAILAI" not in names
+    assert "PATH_EXTRA" not in names
+    assert "PATH" not in names
+    assert "HOME" not in names
+
+
+def test_discovery_excludes_the_sandbox_control_plane() -> None:
+    """``TOPSAILAI_SANDBOX_*`` names are never discovered, even though they match the prefix.
+
+    ``TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT`` carries the whole confinement
+    configuration; forwarding it would hand the confined process its own policy.
+    """
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "TOPSAILAI_TASK": "do the thing",
+        "TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT": "[env]\nsecret = 1\n",
+        "TOPSAILAI_SANDBOX_PNUT_TOML_FILE": "/tmp/x.toml",
+        "TOPSAILAI_SANDBOX_ACTIVE": "1",
+        "TOPSAILAI_SANDBOX_MOUNTS": "a:b",
+    }
+
+    names = _run_discover(env)
+
+    assert "TOPSAILAI_TASK" in names
+    for leaked in (
+        "TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT",
+        "TOPSAILAI_SANDBOX_PNUT_TOML_FILE",
+        "TOPSAILAI_SANDBOX_ACTIVE",
+        "TOPSAILAI_SANDBOX_MOUNTS",
+    ):
+        assert leaked not in names, f"{leaked} leaked into the keep allowlist"
+
+
+def test_discovery_skips_names_that_are_not_identifiers() -> None:
+    """A ``TOPSAILAI_`` name that is not a valid identifier is skipped.
+
+    Such a name would break the TOML string when appended, so discovery must
+    not emit it. A dash is a legal environment-variable name but not a legal
+    shell identifier, so it exercises the filter without needing a name that
+    ``execve`` would reject.
+    """
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "TOPSAILAI_TASK": "ok",
+        "TOPSAILAI_BAD-NAME": "x",
+    }
+
+    names = _run_discover(env)
+
+    assert "TOPSAILAI_TASK" in names
+    assert not any("-" in name or '"' in name or "=" in name for name in names)
+
+
+def test_discovery_with_no_topsailai_names_is_empty() -> None:
+    """An environment with no ``TOPSAILAI_*`` name yields no output."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LANG": "C"}
+
+    assert _run_discover(env) == []
+
+
+def test_discovery_then_append_passes_a_new_launcher_var_through(tmp_path: Path) -> None:
+    """End to end: a discovered name lands in the rendered keep allowlist.
+
+    This is the contract the whole change exists for: a variable the launcher
+    sets is passed to the confined agent without anyone editing a list or a
+    project template.
+    """
+    config = tmp_path / "pnut.toml"
+    config.write_text('[env]\nclear = true\nkeep = [\n    "TERM",\n]\n')
+
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/root",
+        "TOPSAILAI_TASK": "do the thing",
+        "TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT": "secret",
+    }
+    quoted = " ".join(shlex.quote(name) for name in _run_discover(env))
+    script = f'source "{SANDBOX_HELPER}"\n'
+    script += f'_sandbox_append_keep "{config}" {quoted}\n'
+
+    result = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+
+    keep = _keep(config)
+    assert "TOPSAILAI_TASK" in keep
+    assert not any(name.startswith("TOPSAILAI_SANDBOX_") for name in keep)

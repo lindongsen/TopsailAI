@@ -311,24 +311,32 @@ separate decision.
 
 ## The launcher-provided variables are appended to the allowlist
 
-The launcher and its wrappers set four variables for the agent they start:
-`TOPSAILAI_TASK`, `TOPSAILAI_USER_MESSAGE`, `TOPSAILAI_TASK_ID` and
-`TOPSAILAI_AGENT_DRIVER`. Because `clear = true` drops every variable not named in
-`keep`, and the allowlist lives in the project template, a project whose template
-predates these names would start the agent without its task or driver. The wrapper
-appends the four names to the `[env]` keep array after rendering, so a project that
-never named them still works. This is the same reasoning as the appended install-root
-mounts: a guarantee that belongs to the program must be emitted by the program, not
-left to a per-project template edit.
+The launcher and its wrappers set `TOPSAILAI_*` variables for the agent they start
+(`TOPSAILAI_TASK`, `TOPSAILAI_USER_MESSAGE`, `TOPSAILAI_TASK_ID`,
+`TOPSAILAI_AGENT_DRIVER`, and others). Because `clear = true` drops every variable
+not named in `keep`, and the allowlist lives in the project template, a project
+whose template predates these names would start the agent without its task or
+driver. The wrapper appends the discovered names to the `[env]` keep array after
+rendering, so a project that never named them still works. This is the same
+reasoning as the appended install-root mounts: a guarantee that belongs to the
+program must be emitted by the program, not left to a per-project template edit.
 
-Two pnut constraints shape the implementation:
+The names are discovered from the environment rather than kept in a hand-written
+list. A list is a second copy of a contract the launcher owns: every variable the
+launcher adds but the list omits fails silently, because the agent still starts and
+simply runs without it. Discovery scans the environment for `TOPSAILAI_*` names at
+render time, when the launcher's variables are already present, so a new variable
+is passed through with zero maintenance.
+
+Two pnut constraints and one security boundary shape the implementation:
 
 - A wildcard such as `TOPSAILAI_*` is not supported; `keep` matches names exactly,
-  so a wildcard would forward nothing. A blanket prefix would also forward
-  `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT`, which carries the whole configuration text
-  into the sandbox.
+  so a wildcard would forward nothing. The names are therefore expanded one by one.
 - A duplicate `keep` key is rejected, so the names are inserted into the existing
   array rather than appended as a second key.
+- The `TOPSAILAI_SANDBOX_*` control plane is excluded. `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT`
+  carries the whole confinement configuration, and forwarding it would hand the
+  confined process its own policy. These names match the prefix but are skipped.
 
 Only the `[env]` section is touched. A configuration also carries a `[capabilities]`
 keep array, and matching on the word `keep` alone would append capability names to
@@ -336,6 +344,11 @@ it and make pnut reject the whole file. A name already present is skipped, and a
 name that is not a plain identifier is skipped because it would break the TOML
 string. A configuration with no `[env]` keep array is left byte-identical, because
 inventing an allowlist would change what the sandbox keeps.
+
+One boundary is accepted: discovery also forwards a `TOPSAILAI_*` variable the
+caller's shell happened to set, not only the ones the launcher set. This is
+normally desirable, because a user who exports the variable wants it to take
+effect, and those names are already in the template's `keep` array.
 
 ## Extra mounts
 

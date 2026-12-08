@@ -411,28 +411,43 @@ _sandbox_append_mounts() {
       "${path}" "${path}" "${ro}" >> "${output}" || return 1
   done
 }
-# Names the launcher and the wrappers set for the confined agent.
+# Discover the TOPSAILAI_* names to pass through to the confined agent.
 #
 # The pnut configuration clears the environment and keeps an explicit allowlist,
 # so a variable the launcher set is dropped unless the template names it. The
 # agent then starts with no task and blocks at its input prompt, which reads as
 # "the launch failed" rather than as a confinement mistake.
 #
-# The list is explicit rather than a TOPSAILAI_* wildcard for two reasons. pnut
-# matches names exactly, so a wildcard is not honoured at all. And a blanket
-# pass-through would also forward TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT, which
-# holds the whole configuration text, turning a confinement setting into
-# configuration the confined process can read.
+# The names are discovered from the environment instead of a hand-written list,
+# because a list is a second copy of a contract the launcher already owns: every
+# variable the launcher adds has to be remembered here too, and a forgotten one
+# fails silently — the agent runs, it just lacks the variable. Scanning the
+# environment means a variable the launcher set is passed through with no
+# second list to maintain.
 #
-# Every name here is one the launcher or a wrapper sets for this agent, so the
-# variable is intended to be seen. Nothing is added that the program did not
-# set itself.
-_SANDBOX_KEEP_NAMES=(
-  TOPSAILAI_TASK
-  TOPSAILAI_USER_MESSAGE
-  TOPSAILAI_TASK_ID
-  TOPSAILAI_AGENT_DRIVER
-)
+# The TOPSAILAI_SANDBOX_ namespace is excluded. Those names are the confinement
+# control plane: TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT carries the whole rendered
+# configuration text, and forwarding it would hand the confined process the very
+# policy that confines it. TOPSAILAI_SANDBOX_ACTIVE is a nesting latch the
+# confined process must not see either.
+#
+# A name that is not a plain identifier is skipped, because it would break the
+# TOML string when it is appended to the keep array.
+_sandbox_discover_keep_names() {
+  local name
+  while IFS='=' read -r name _rest; do
+    [ -n "${name}" ] || continue
+    case "${name}" in
+      TOPSAILAI_SANDBOX_*) continue ;;
+      TOPSAILAI_*) ;;
+      *) continue ;;
+    esac
+    case "${name}" in
+      *[!A-Za-z0-9_]*) continue ;;
+    esac
+    printf '%s\n' "${name}"
+  done < <(env)
+}
 
 # Append the launcher-provided names to the [env] keep allowlist.
 #
@@ -685,9 +700,13 @@ _sandbox_render() {
   _sandbox_append_mounts "${output}" || return 1
   # The keep allowlist is extended after the template so a project that never
   # named a launcher-provided variable still passes it to the confined agent.
-  # This runs before pruning, which only rewrites bind entries and leaves the
-  # [env] section untouched.
-  _sandbox_append_keep "${output}" "${_SANDBOX_KEEP_NAMES[@]}" || return 1
+  # The names are discovered from the environment, so a variable the launcher
+  # adds is passed through without a second list to maintain. This runs before
+  # pruning, which only rewrites bind entries and leaves the [env] section
+  # untouched.
+  local -a keep_names
+  mapfile -t keep_names < <(_sandbox_discover_keep_names)
+  _sandbox_append_keep "${output}" "${keep_names[@]}" || return 1
 }
 
 # Drop bind entries whose source path does not exist.
