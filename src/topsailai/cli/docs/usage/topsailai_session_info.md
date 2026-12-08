@@ -54,13 +54,33 @@ topsailai_session_info <session_id>
 | `total_completion_tokens` | Accumulated completion tokens. |
 | `total_usage_tokens` | Combined prompt and completion tokens. |
 | `total_cached_tokens` | Accumulated cached prompt tokens. |
+| `turn_total_count` | Settled User2Agent turns. Display alias for the stored `turn_count` column, so it counts settled turns rather than user messages or LLM requests. |
+| `turn_failure_count` | Settled turns that failed. |
+| `turn_back_count` | Settled turns abandoned by a Back request. |
+| `turn_interrupt_count` | Settled turns ended by an interrupt. |
+| `summary_count` | Successfully applied summaries. |
+| `llm_request_count` | LLM requests attempted. |
+| `llm_request_failure_count` | Failed LLM requests. |
+| `response_content_errors` | Responses whose content could not be used. |
+| `tool_call_count` | Measured tool calls. |
+| `tool_error_count` | Tool calls that reported an error. |
+| `tool_duration_ms_sum` | Total tool duration in milliseconds. |
+| `llm_request_duration_ms_sum` | Total LLM request duration in milliseconds. |
+| `first_byte_count` | Requests that reported a first-byte latency. |
+| `first_byte_sum_ms` | Total first-byte latency in milliseconds. |
+| `requests_per_minute_max` | Peak requests observed in one minute. |
+| `max_prompt_tokens` | Largest prompt size observed at settle. |
+| `heavy_task_warning_count` | Heavy-task advisory warnings delivered. |
+| `heavy_task_block_count` | Heavy-task hard terminations raised. |
+| `first_byte_avg_ms` | Mean first-byte latency in milliseconds, derived as `first_byte_sum_ms / first_byte_count`; `0.0` when no request reported a latency. |
+| `model_name` | Most recent model name used by the session; `""` when unrecorded. |
 | `create_time` | Creation timestamp. |
 | `status` | `Running` or `Idle`. |
 | `is_running` | Boolean running status (JSON output only). |
 | `create_time_relative` | Human-readable relative time, e.g. "3 minutes ago". |
 | `runtime` | Runtime record collected from the running process, or `null`. Always present in JSON. |
 
-The human-readable card labels these metrics as `Prompt Tokens`, `Completion Tokens`, `Total Usage Tokens`, and `Cached Prompt Tokens`. The JSON result does not expose the ambiguous `total_tokens` name. No additional database columns are used: `total_prompt_tokens` maps the internal legacy prompt-only `total_tokens` column to an explicit query field, and `total_usage_tokens` is calculated from prompt plus completion totals.
+The human-readable card labels the four token metrics as `Prompt Tokens`, `Completion Tokens`, `Total Usage Tokens`, and `Cached Prompt Tokens`, and prints every execution metric from `turn_total_count` through `model_name` under its own field name, so the card and the JSON document carry the same metric set. The JSON result does not expose the ambiguous `total_tokens` name. Three fields are not stored columns: `total_prompt_tokens` maps the internal legacy prompt-only `total_tokens` column to an explicit query field, `total_usage_tokens` is calculated from prompt plus completion totals, and `first_byte_avg_ms` is derived from the first-byte sum and count. `turn_total_count` is likewise a display alias for the stored `turn_count` column, which is why the database column and the printed field have different names.
 
 ## Runtime Data
 
