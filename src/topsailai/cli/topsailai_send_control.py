@@ -178,6 +178,38 @@ def format_human_response(response: dict, color: Optional[bool] = None) -> str:
     return "\n".join(lines)
 
 
+def _socket_override(value: Optional[str]) -> Optional[str]:
+    """Normalize a ``--socket-path`` value into one meaning for every caller.
+
+    The broadcast guard decides whether a request is targeted and the dispatcher
+    decides whether to skip discovery, so both must agree about the same value.
+    A blank value is rejected here instead of being read as "no override": an
+    empty string is usually an unset shell variable, and treating it as absent
+    would turn a request the caller believed was targeted into a broadcast to
+    every discovered session.
+
+    Args:
+        value: The raw ``--socket-path`` argument, or ``None`` when omitted.
+
+    Returns:
+        ``None`` when the option was omitted, otherwise the path unchanged.
+
+    Raises:
+        SystemExit: when the option was supplied but is blank.
+    """
+    if value is None:
+        return None
+    if not value.strip():
+        print(
+            "[ERROR] --socket-path must be a non-empty path. A blank value "
+            "would otherwise be read as no override and broadcast to every "
+            "discovered session.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return value
+
+
 def get_params() -> dict:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(
@@ -281,13 +313,14 @@ def get_params() -> dict:
         sys.exit(1)
 
     payload = _apply_confirmation(args.command, payload, args.yes)
+    socket_path = _socket_override(args.socket_path)
     _guard_broadcast(
         args.command,
         args.yes,
         args.all_targets,
         args.session_id,
         args.pid,
-        args.socket_path,
+        socket_path,
     )
 
     return {
@@ -295,7 +328,7 @@ def get_params() -> dict:
         "pid": args.pid,
         "command": args.command,
         "payload": payload,
-        "socket_path": args.socket_path,
+        "socket_path": socket_path,
         "timeout": args.timeout,
         "json_output": args.json_output,
         "all_targets": args.all_targets,
@@ -383,9 +416,11 @@ def _guard_broadcast(
         socket_path: The explicit socket override, if any.
 
     Raises:
-        SystemExit: when a destructive broadcast is not authorized, or when
-            ``--all`` is combined with an explicit target.
+        SystemExit: when a destructive broadcast is not authorized, when
+            ``--all`` is combined with an explicit target, or when the socket
+            override is blank.
     """
+    socket_path = _socket_override(socket_path)
     targeted = session_id is not None or pid is not None or socket_path is not None
 
     if all_targets and targeted:
@@ -466,8 +501,8 @@ def _report_dry_run(targets: List[str], params: dict) -> int:
 def main() -> int:
     params = _ensure_session_id_in_payload(get_params())
 
-    socket_path_override = params["socket_path"]
-    if socket_path_override:
+    socket_path_override = _socket_override(params["socket_path"])
+    if socket_path_override is not None:
         targets = [os.path.abspath(socket_path_override)]
     else:
         targets = discover_socket_paths(

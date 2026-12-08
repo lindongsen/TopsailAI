@@ -781,6 +781,89 @@ class TestBroadcastAuthorization:
         assert params["all_targets"] is True
 
 
+class TestBlankSocketOverride:
+    """A blank ``--socket-path`` must be refused, never read as "no override".
+
+    The guard decides whether a request is targeted and the dispatcher decides
+    whether to skip discovery. If the two disagree about a blank value, the
+    request is authorized as targeted and then broadcast to every discovered
+    session, which is the defect this class pins.
+    """
+
+    def _params(self, argv):
+        with patch.object(sys, "argv", ["script"] + argv):
+            return cli_module.get_params()
+
+    @pytest.mark.parametrize(
+        "argv",
+        [
+            ["-c", "stop", "--yes", "--socket-path", ""],
+            ["-c", "stop", "--yes", "--socket-path="],
+            ["-c", "stop", "--yes", "--socket-path", " "],
+            ["-c", "stop", "--yes", "--socket-path", "\t"],
+        ],
+    )
+    def test_blank_socket_override_is_refused(self, argv, capsys):
+        with pytest.raises(SystemExit) as exc_info:
+            self._params(argv)
+
+        assert exc_info.value.code == 1
+        assert "must be a non-empty path" in capsys.readouterr().err
+
+    def test_blank_socket_override_is_refused_for_a_non_destructive_action(self, capsys):
+        """The refusal is about the value, not about the action being destructive."""
+        with pytest.raises(SystemExit) as exc_info:
+            self._params(["-c", "heartbeat", "--socket-path", ""])
+
+        assert exc_info.value.code == 1
+        assert "must be a non-empty path" in capsys.readouterr().err
+
+    def test_guard_refuses_a_blank_override_directly(self, capsys):
+        """A direct caller of the guard must not be authorized by a blank value."""
+        with pytest.raises(SystemExit) as exc_info:
+            cli_module._guard_broadcast("stop", True, False, None, None, "")
+
+        assert exc_info.value.code == 1
+        assert "must be a non-empty path" in capsys.readouterr().err
+
+    def test_omitted_socket_override_stays_none(self):
+        params = self._params(["-c", "heartbeat"])
+
+        assert params["socket_path"] is None
+
+    def test_non_blank_socket_override_is_preserved(self):
+        params = self._params(["-c", "heartbeat", "--socket-path", "/tmp/x.sock"])
+
+        assert params["socket_path"] == "/tmp/x.sock"
+
+    @pytest.mark.parametrize("blank", ["", " ", "\t"])
+    def test_blank_socket_override_never_fans_out(self, tmp_path, blank, capsys):
+        """The dispatcher must not reach discovery when the override is blank.
+
+        Three fake targets exist, so a broadcast would attempt three sends. The
+        assertion is on the send count rather than on the exit code, because a
+        fan-out that fails on every target also exits non-zero.
+        """
+        for index in (1, 2, 3):
+            (tmp_path / f"wa-fake{index}.100{index}.session.stdout").write_text("")
+            (tmp_path / f"wa-fake{index}.100{index}.session.sock").write_text("")
+
+        mock_send = MagicMock(return_value=(True, {"status": "ok"}))
+
+        with patch.object(cli_module, "FOLDER_WORKSPACE_TASK", str(tmp_path)):
+            with patch.object(cli_module, "send_control_request", mock_send):
+                with patch.object(
+                    sys, "argv",
+                    ["script", "-c", "stop", "--yes", "--socket-path", blank],
+                ):
+                    with pytest.raises(SystemExit) as exc_info:
+                        cli_module.main()
+
+        assert exc_info.value.code == 1
+        mock_send.assert_not_called()
+        assert "must be a non-empty path" in capsys.readouterr().err
+
+
 class TestDryRunSendsNothing:
     """A dry run must report its targets without opening a socket."""
 

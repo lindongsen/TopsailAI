@@ -21,6 +21,8 @@ The command discovers running sessions by scanning `{TOPSAILAI_HOME}/workspace/t
 
 When `--socket-path` is provided, discovery is skipped and only that socket is targeted. Otherwise, all sessions matching `--session_id` and `--pid` filters are targeted.
 
+A supplied `--socket-path` must be a non-blank path. An empty or whitespace-only value is refused with exit `1` before any socket is opened, because reading it as "no override" would silently turn a request the caller believed was targeted into a broadcast to every discovered session. This matters most for a confirmed `stop`, where the broadcast guard would otherwise authorize the request as targeted and the dispatcher would fan out.
+
 ## Options
 
 | Option | Description |
@@ -30,7 +32,7 @@ When `--socket-path` is provided, discovery is skipped and only that socket is t
 | `-p PID`, `--pid PID` | Target only stdout files whose PID matches this value. |
 | `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`, `stop`. See [Control handlers](#control-handlers) for payloads, results and errors. |
 | `-a ARGS`, `--args ARGS` | JSON object with action-specific arguments. Defaults to `{}`. |
-| `--socket-path SOCKET_PATH` | Send the request directly to this socket path. |
+| `--socket-path SOCKET_PATH` | Send the request directly to this socket path. Must be non-blank; an empty or whitespace-only value is refused with exit `1`. |
 | `--timeout TIMEOUT` | Set the socket connection timeout in seconds. Defaults to `5.0`. |
 | `--json` | Print the raw server response as JSON instead of readable text. Use this for scripts; the default output is for humans. See [Output](#output). |
 
@@ -231,6 +233,15 @@ topsailai_send_control --command stop --yes --all
 ```
 
 `--all` is mutually exclusive with `--session_id`, `--pid` and `--socket-path`, because naming a target already limits the request to that target. Both refusals happen before target discovery, so a refused request opens no socket and cannot partially succeed.
+
+A blank `--socket-path` is refused rather than treated as omitted, so it can never be authorized as targeted and then dispatched as a broadcast:
+
+```bash
+# Refused: a blank override is a mistake, not a request to broadcast.
+topsailai_send_control --command stop --yes --socket-path ""
+```
+
+The guard and the dispatcher read the override through one normalizer, so "supplied" and "non-blank" are the same fact and the two cannot disagree about the same value.
 
 A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast.
 
