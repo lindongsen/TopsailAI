@@ -23,6 +23,7 @@ from topsailai.workspace.control_channel.protocol import (
     ControlContext,
     ControlRequest,
     ControlResponse,
+    describe_caller,
 )
 from topsailai.workspace.control_handlers.interrupt import _validate_target
 
@@ -104,10 +105,11 @@ class StopHandler(ControlHandler):
 
         if not confirmed:
             logger.warning(
-                "stop dry run for session=%s pid=%s; nothing was terminated. "
-                "Resend with payload {%s: true} to end the process",
+                "stop dry run for session=%s pid=%s caller=%s; nothing was "
+                "terminated. Resend with payload {%s: true} to end the process",
                 session_id,
                 pid,
+                describe_caller(context),
                 self.CONFIRM_KEY,
             )
             return ControlResponse(
@@ -128,10 +130,11 @@ class StopHandler(ControlHandler):
             )
 
         logger.warning(
-            "stop requested for session=%s pid=%s; the process exits after the "
-            "response is sent and no cleanup runs",
+            "stop requested for session=%s pid=%s caller=%s; the process exits "
+            "after the response is sent and no cleanup runs",
             session_id,
             pid,
+            describe_caller(context),
         )
         return ControlResponse(
             request_id=request.request_id,

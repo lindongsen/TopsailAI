@@ -70,6 +70,16 @@ class ControlContext:
         ctx_runtime_data: Optional reference to User2Agent context manager.
         agent_chat: Optional reference to the AgentChat instance.
         control_event: Optional threading.Event for interrupt/pause/resume signals.
+        caller_pid: Kernel-reported pid of the connected caller, if available.
+        caller_uid: Kernel-reported uid of the connected caller, if available.
+
+    ``caller_pid`` and ``caller_uid`` describe one connection, not the process
+    lifetime. The server builds a per-connection copy of the shared context so a
+    handler can attribute an action to the caller that actually sent it. They are
+    read from the kernel (``SO_PEERCRED``) rather than from the request payload,
+    because a caller-supplied identity can be forged and would make attribution
+    worthless for an audit of a destructive action. Both stay ``None`` when the
+    platform cannot report peer credentials.
     """
 
     session_id: Optional[str] = None
@@ -79,6 +89,28 @@ class ControlContext:
     ctx_runtime_data: Optional[Any] = None
     agent_chat: Optional[Any] = None
     control_event: Optional[Any] = None
+    caller_pid: Optional[int] = None
+    caller_uid: Optional[int] = None
+
+
+def describe_caller(context: ControlContext) -> str:
+    """Render the caller identity of a control request for a log line.
+
+    A missing identity is rendered as an explicit ``unknown`` marker instead of
+    being omitted, so a log reader can tell "the platform could not report the
+    caller" from "the caller was never recorded". Attribution must never be
+    guessed: an invented identity is worse than a visible gap, because it would
+    send an investigation after the wrong process.
+
+    Args:
+        context: The per-connection context carrying the peer identity.
+
+    Returns:
+        A stable human-readable description of the caller.
+    """
+    if context.caller_pid is None and context.caller_uid is None:
+        return "unknown"
+    return f"pid={context.caller_pid} uid={context.caller_uid}"
 
 
 def encode_response(response: ControlResponse) -> bytes:

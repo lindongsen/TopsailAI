@@ -15,9 +15,10 @@ import atexit
 import logging
 import os
 import socket
+import struct
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from topsailai.utils import env_tool
@@ -43,6 +44,44 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BACKLOG = 128
 DEFAULT_TIMEOUT = 30.0
+
+#: Size of the ``struct ucred`` triple (pid, uid, gid) reported by SO_PEERCRED.
+_PEERCRED_STRUCT = "3i"
+
+
+def read_peer_credentials(conn: socket.socket) -> tuple[Optional[int], Optional[int]]:
+    """Return the kernel-reported ``(pid, uid)`` of the connected peer.
+
+    The identity comes from the kernel through ``SO_PEERCRED``, never from the
+    request payload, because a caller-supplied identity can be forged and would
+    make an audit of a destructive action worthless. The value describes the
+    process that opened this connection, so it must be read per connection and
+    never cached on the shared context.
+
+    Platforms without ``SO_PEERCRED`` (for example macOS or Windows) and any
+    socket that cannot report credentials return ``(None, None)``. A missing
+    identity is reported as unknown rather than guessed, so a log line never
+    claims an attribution the kernel did not provide.
+
+    Args:
+        conn: The accepted connection socket.
+
+    Returns:
+        A ``(pid, uid)`` tuple, with ``None`` for each value that is unavailable.
+    """
+    if not hasattr(socket, "SO_PEERCRED"):
+        return None, None
+    try:
+        raw = conn.getsockopt(
+            socket.SOL_SOCKET,
+            socket.SO_PEERCRED,
+            struct.calcsize(_PEERCRED_STRUCT),
+        )
+        pid, uid, _gid = struct.unpack(_PEERCRED_STRUCT, raw)
+    except (OSError, struct.error) as error:
+        logger.warning("Failed to read control channel peer credentials: %s", error)
+        return None, None
+    return pid, uid
 
 
 def _flush_output_streams() -> None:
@@ -220,7 +259,15 @@ class ControlServer:
         never receives the frame cannot tell a successful stop from a transport
         failure. The write side is shut down first so the client observes a clean
         end of stream instead of a reset.
+
+        The caller identity is read once from the kernel for this connection and
+        attached to a per-connection copy of the shared context. The shared
+        context is never mutated, because it is built once at startup and reused
+        by every connection: writing a peer into it would make every later
+        request report the identity of whichever caller connected last.
         """
+        caller_pid, caller_uid = read_peer_credentials(conn)
+        context = replace(self.context, caller_pid=caller_pid, caller_uid=caller_uid)
         with conn:
             while not self._stop_event.is_set():
                 try:
@@ -233,7 +280,7 @@ class ControlServer:
                     break
                 if not line:
                     continue
-                response = self._dispatch(line)
+                response = self._dispatch(line, context)
                 encoded = encode_response(response)
                 if not send_bytes(conn, encoded):
                     break
@@ -249,8 +296,20 @@ class ControlServer:
         except OSError as error:
             logger.warning("Failed to shut down the control write side: %s", error)
 
-    def _dispatch(self, raw: str) -> ControlResponse:
-        """Decode and dispatch a single raw JSONL line."""
+    def _dispatch(self, raw: str, context: Optional[ControlContext] = None) -> ControlResponse:
+        """Decode and dispatch a single raw JSONL line.
+
+        Args:
+            raw: A single JSONL line received from the client.
+            context: The per-connection context carrying the caller identity.
+                When omitted, the shared context is used, which reports an
+                unknown caller instead of inventing one.
+
+        Returns:
+            The handler response for the decoded request.
+        """
+        if context is None:
+            context = self.context
         try:
             request = decode_request(raw)
         except ControlProtocolError as e:
@@ -259,7 +318,7 @@ class ControlServer:
                 status="error",
                 error=e.message,
             )
-        return self.registry.handle(request, self.context)
+        return self.registry.handle(request, context)
 
 
 @dataclass
