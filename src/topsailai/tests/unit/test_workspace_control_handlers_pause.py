@@ -169,3 +169,80 @@ def test_build_pause_payload_ignores_non_dict_payload():
 
     assert payload["prompt"] == DEFAULT_PAUSE_PROMPT
     assert payload["default"] == DEFAULT_PAUSE_ANSWER
+
+
+def test_pause_logs_the_caller(tmp_path, caplog):
+    """A pause request must name the caller so the block is attributable."""
+    import logging
+
+    context = ControlContext(
+        session_id="session",
+        pid=123,
+        task_folder=str(tmp_path),
+        caller_pid=98765,
+        caller_uid=1000,
+    )
+    with caplog.at_level(logging.WARNING):
+        PauseHandler().handle(
+            ControlRequest(request_id="pause-caller", action="pause"),
+            context,
+        )
+
+    assert "pause marker written for session=session pid=123" in caplog.text
+    assert "caller=pid=98765 uid=1000" in caplog.text
+
+
+def test_clear_pause_logs_the_caller(tmp_path, caplog):
+    """Clearing a pause marker must name the caller as well."""
+    import logging
+
+    context = ControlContext(
+        session_id="session",
+        pid=123,
+        task_folder=str(tmp_path),
+        caller_pid=98765,
+        caller_uid=1000,
+    )
+    PauseHandler().handle(
+        ControlRequest(request_id="pause-make", action="pause"),
+        context,
+    )
+    with caplog.at_level(logging.WARNING):
+        ClearPauseHandler().handle(
+            ControlRequest(request_id="pause-clear", action="clear_pause"),
+            context,
+        )
+
+    assert "pause marker cleared for session=session pid=123" in caplog.text
+    assert "caller=pid=98765 uid=1000" in caplog.text
+
+
+def test_pause_without_caller_identity_logs_unknown(tmp_path, caplog):
+    """An unattributable pause must say unknown instead of omitting the field."""
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        PauseHandler().handle(
+            ControlRequest(request_id="pause-unknown", action="pause"),
+            _context(tmp_path),
+        )
+
+    assert "caller=unknown" in caplog.text
+
+
+def test_pause_caller_identity_is_not_added_to_the_result_payload(tmp_path):
+    """Attribution belongs in the log; the pause response contract is unchanged."""
+    context = ControlContext(
+        session_id="session",
+        pid=123,
+        task_folder=str(tmp_path),
+        caller_pid=98765,
+        caller_uid=1000,
+    )
+    response = PauseHandler().handle(
+        ControlRequest(request_id="pause-payload", action="pause"),
+        context,
+    )
+
+    assert "caller_pid" not in response.result
+    assert "caller_uid" not in response.result

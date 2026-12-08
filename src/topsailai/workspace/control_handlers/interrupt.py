@@ -19,6 +19,7 @@ from topsailai.workspace.control_channel.protocol import (
     ControlContext,
     ControlRequest,
     ControlResponse,
+    describe_caller,
 )
 from topsailai.workspace.folder_constants import (
     FOLDER_WORKSPACE_TASK,
@@ -197,9 +198,10 @@ class HardInterruptHandler(ControlHandler):
 
         if _atomic_write_flag(flag_path):
             logger.warning(
-                "hard interrupt flag written for session=%s pid=%s: %s",
+                "hard interrupt flag written for session=%s pid=%s caller=%s: %s",
                 session_id,
                 pid,
+                describe_caller(context),
                 flag_path,
             )
             return ControlResponse(
@@ -244,9 +246,10 @@ class SoftInterruptHandler(ControlHandler):
 
         if _append_jsonl_message(file_path, content):
             logger.warning(
-                "soft interrupt message appended for session=%s pid=%s: %s",
+                "soft interrupt message appended for session=%s pid=%s caller=%s: %s",
                 session_id,
                 pid,
+                describe_caller(context),
                 file_path,
             )
             return ControlResponse(
@@ -305,9 +308,10 @@ class ClearInterruptHandler(ControlHandler):
         try:
             os.remove(flag_path)
             logger.warning(
-                "hard interrupt flag cleared for session=%s pid=%s: %s",
+                "hard interrupt flag cleared for session=%s pid=%s caller=%s: %s",
                 session_id,
                 pid,
+                describe_caller(context),
                 flag_path,
             )
             return ControlResponse(
