@@ -226,3 +226,74 @@ A live run supplements the other layers rather than replacing them. When it
 confirms repeatable behavior that can be automated in-process, convert that
 behavior into a BDD scenario and keep the live run only for the part that
 genuinely needs a terminal.
+
+## The Run Identity and Its Umask Decide Hook Trust, Not the Code
+
+### Rule
+
+Run the core BDD suite as the account that owns the source tree, with a umask
+that yields `0755` directories. `make core-bdd-test` now pins `umask 0022` and
+passes `--confcutdir` plus an explicit `--basetemp` under `.tmp`, so the target
+itself is reproducible. A direct `pytest` call MUST supply the same three
+settings, because the defaults depend on the caller.
+
+### Why
+
+`hooks/artifact_validation.py::_validate_directory_status()` rejects any
+source-ancestry directory that is not owned by root or the effective uid, or
+whose mode has a group- or other-write bit (`mode & 0o022`). Two independent
+consequences follow, and both look like product defects.
+
+- **The umask decides the mode.** `mkdir` derives a directory's mode from the
+  umask. A shared account commonly logs in with `0002`, which yields `0775`, so
+  every scenario directory is rejected with `trust_rejected` and the Hook ledger
+  stays empty. The same code passes under `0022`. Measured on this host:
+  `test_configured_hook_readiness.py` reported 14 failed with umask `0002` and
+  14 passed with `0022`, with no product change.
+- **The interpreter must be owned by the effective uid.** The trust policy
+  allows only `Path(sys.executable).resolve()`, and the guard then requires that
+  interpreter's ancestry to satisfy the same ownership and mode rule. As root,
+  `expected_uid` is 0 while the uv interpreter is uid 1000, so root can never
+  pass. As the tree owner, the stock uv interpreter is `0775` and is rejected
+  too; a `0755` interpreter is required.
+
+The confinement scenarios had the same shape of defect, and it was in the test
+fixture rather than in the sandbox. The template hardcoded `uid_map outside = 0`
+with `count = 1001`. Writing a map whose outside id differs from the caller's
+requires `CAP_SETUID`, so those scenarios passed for a privileged caller and
+failed for everyone else with `pnut: idmap: failed to write
+/proc/<pid>/uid_map: Operation not permitted`. The template now renders
+`outside` from `os.geteuid()` and `os.getegid()` with `count = 1`, which is the
+unprivileged form and asserts the same boundary. Measured after the change:
+`test_process_confinement.py` reports 10 passed as root and 10 passed as an
+unprivileged account.
+
+### Scope / Applies to
+
+Every core BDD run, and especially any run started from a login shell, a
+container, or a CI job whose umask differs from the developer's. The Hook
+readiness, simplified-configuration, summarize, and unified-hook-point suites
+are the ones that fail on a trust rejection.
+
+### How to verify
+
+Print the two facts before attributing a failure to the code:
+
+- `umask` must be `0022`, and `stat -c '%a %U' <scenario-dir>` must show `755`
+  owned by the run identity.
+- `stat -c '%a %U' "$(uv run python -c 'import sys; print(sys.executable)')"`
+  must show a mode without group or other write, owned by the run identity.
+
+If either check fails, correct the environment and rerun. Do not relax
+`_validate_directory_status`; it is the guard that prevents another user from
+replacing a Hook script between validation and execution.
+
+### The confinement binary lives in `TOPSAILAI_HOME`
+
+`find_pnut()` resolves `{TOPSAILAI_HOME}/bin/pnut` first and falls back to
+`PATH`. `TOPSAILAI_HOME` is configuration, not a fixed path, so a test identity
+whose home differs from the operator's needs its own copy at
+`{TOPSAILAI_HOME}/bin/pnut`. When the binary is absent the five
+`@requires_pnut` scenarios skip with a stated reason instead of passing
+vacuously, which is the intended behavior: a confinement scenario that runs
+without a confinement binary proves nothing.

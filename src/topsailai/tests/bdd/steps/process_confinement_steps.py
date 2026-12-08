@@ -29,6 +29,13 @@ ENTRY_POINT = WORKSPACE / "bin" / "agent_chat"
 
 # A configuration that mounts only the workspace. Everything else is absent, so
 # a write anywhere else is refused by the kernel rather than by a path check.
+#
+# The id map must name the caller's own uid and gid. Writing a map whose outside
+# id differs from the caller's requires CAP_SETUID, so a hardcoded 0 makes these
+# scenarios pass only for a privileged caller and fail for everyone else with
+# "pnut: idmap: failed to write /proc/<pid>/uid_map: Operation not permitted".
+# Mapping the caller's own id is the unprivileged form and asserts the same
+# boundary.
 CONFINED_CONFIG = """\
 [sandbox]
 cwd = "@WORKSPACE@"
@@ -46,13 +53,13 @@ cgroup = true
 
 [uid_map]
 inside = 0
-outside = 0
-count = 1001
+outside = @OUTSIDE_UID@
+count = 1
 
 [gid_map]
 inside = 0
-outside = 0
-count = 1001
+outside = @OUTSIDE_GID@
+count = 1
 
 [[mount]]
 type = "bind"
@@ -169,9 +176,23 @@ def confinement_ctx(bdd_tmp_path: Path) -> dict[str, Any]:
     yield context
 
 
+def render_config(template: str, workspace: Path) -> str:
+    """Fill every placeholder in a confinement configuration template.
+
+    The id map is rendered from the running process so the same template works
+    for a privileged and an unprivileged caller. Leaving a placeholder in place
+    would make pnut reject the file, which would look like a confinement defect.
+    """
+    return (
+        template.replace("@WORKSPACE@", str(workspace))
+        .replace("@OUTSIDE_UID@", str(os.geteuid()))
+        .replace("@OUTSIDE_GID@", str(os.getegid()))
+    )
+
+
 def confined_config(context: dict[str, Any]) -> str:
     """Render the confined configuration for the scenario workspace."""
-    return CONFINED_CONFIG.replace("@WORKSPACE@", str(context["workspace"]))
+    return render_config(CONFINED_CONFIG, context["workspace"])
 
 
 def enabled_env(context: dict[str, Any], **extra: str) -> dict[str, str]:
@@ -243,8 +264,8 @@ def confinement_without_latch(confinement_ctx: dict[str, Any]) -> None:
     """Use a configuration that does not set the nesting latch variable."""
     confinement_ctx["env"] = enabled_env(
         confinement_ctx,
-        TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT=CONFINED_CONFIG_WITHOUT_LATCH.replace(
-            "@WORKSPACE@", str(confinement_ctx["workspace"])
+        TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT=render_config(
+            CONFINED_CONFIG_WITHOUT_LATCH, confinement_ctx["workspace"]
         ),
     )
 
