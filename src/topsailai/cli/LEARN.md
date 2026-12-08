@@ -1811,3 +1811,38 @@ confinement configuration. The general rule: when a program must guarantee a set
 values crosses a filtering boundary, derive the set from the source that owns it
 (the environment the launcher populated) rather than maintaining a parallel list
 that can drift.
+
+## A dangling link is indistinguishable from an absent directory
+
+### Trigger
+
+The sandbox mounted `TOPSAILAI_HOME` writable, so the first-level `memory` entry
+was visible inside it, but `memory` is a symlink to a tree outside every mount.
+The link therefore dangled, `os.path.isdir()` returned `False`, and the memory
+tool saw no memory directory at all — with no error, no warning, and no way to
+tell the difference from a host that genuinely has no memory.
+
+### Action taken
+
+Added `_sandbox_append_home_link_mounts()`, which scans only the first level of
+the home, skips non-symlinks and links whose target is not a directory, resolves
+a relative target against the link's own directory, and binds each directory
+target at the target's own path. The mounts are writable, unlike the skill
+mounts, because the memory tool writes there. Added
+`_sandbox_lexical_path()` to collapse `.` and `..` without resolving symlinks,
+because a joined relative target can carry `..` and `readlink -f` would hide the
+intermediate links that still need materializing. Verified inside a real pnut
+sandbox: memory present, 15 story entries readable, write probe succeeding, and
+skills at exact parity with the host (8 == 8).
+
+### Why this prevents recurrence
+
+A mounted directory makes its entries visible but says nothing about whether
+their targets are reachable, so any entry that is a symlink is a candidate for a
+silent empty result. When a consumer reports "nothing found", check whether the
+path is a link whose target lies outside the mount set before concluding the data
+is absent. Also decide the write mode per link rather than copying the mode of a
+neighbouring appender: the skill mounts are read-only because they are shared
+between projects, while a first-level home link is private to one operator and is
+written by the tool that owns it, so reusing the read-only mode would have turned
+a visibility bug into a write failure.
