@@ -8,11 +8,21 @@ RUN apt-get update && apt-get install -y \
 # Install uv (Python package manager)
 RUN pip install uv
 
-# Copy and install TopsailAI binary packages
+# Copy and install TopsailAI binary packages.
+# The topsailai-data deb is optional: it is packaged by its own repository
+# (TopsailAI-Data). COPY fails when a source file is missing, so the Makefile
+# always stages this path, writing an empty placeholder when no data deb exists.
+# An empty file is not a valid package, so the install below is guarded by -s.
 COPY docker/deb-output/topsailai-1.0.deb /tmp/topsailai-1.0.deb
 COPY docker/deb-output/topsailai-data-1.0.deb /tmp/topsailai-data-1.0.deb
 
-RUN dpkg -i /tmp/topsailai-1.0.deb /tmp/topsailai-data-1.0.deb \
+RUN export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    && dpkg -i /tmp/topsailai-1.0.deb \
+    && if [ -s /tmp/topsailai-data-1.0.deb ]; then \
+         dpkg -i /tmp/topsailai-data-1.0.deb; \
+       else \
+         echo "topsailai-data deb not staged; building the image without it"; \
+       fi \
     && rm -f /tmp/topsailai-*.deb
 
 # Ensure pyproject.toml and uv.lock are present (deb may not install them correctly)
@@ -22,15 +32,24 @@ COPY uv.lock /TopsailAI/uv.lock
 # Install TopsailAI Python dependencies via uv (pyproject.toml + uv.lock are bundled in the deb)
 RUN cd /TopsailAI && uv pip install --system -e .
 
-# Set up environment
+# Set up environment.
+# The topsailai_data bin directory is listed unconditionally: a PATH entry that
+# does not exist is harmless, and it becomes live as soon as the optional data
+# deb is installed.
 ENV PATH="/TopsailAI/src/topsailai/bin:/TopsailAI/src/topsailai_data/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV UV_NO_DEV=1
 ENV PYTHONPATH="/TopsailAI/src/topsailai/cli"
 
-# Set up TopsailAI home: .env symlink + .env.local copy + skill symlink
+# Set up TopsailAI home: .env symlink + .env.local copy + skill symlink.
+# The data skill symlink is created only when the optional data package is
+# installed, so the image never carries a dangling skill link.
 RUN mkdir -p /root/.topsailai/skill && \
     ln -sf /TopsailAI/src/topsailai/env_template /root/.topsailai/.env && \
-    ln -sf /TopsailAI/src/topsailai_data/skills/topsailai-data /root/.topsailai/skill/topsailai-data
+    if [ -d /TopsailAI/src/topsailai_data/skills/topsailai-data ]; then \
+      ln -sf /TopsailAI/src/topsailai_data/skills/topsailai-data /root/.topsailai/skill/topsailai-data; \
+    else \
+      echo "topsailai-data skill not installed; skipping its skill symlink"; \
+    fi
 
 # Copy local .env.local into the container (staged by Makefile build-docker,
 # which resolves the repo-root .env.local symlink to its real file)
@@ -40,7 +59,13 @@ COPY docker/.env.local /root/.topsailai/.env.local
 COPY docker/pause /pause
 RUN chmod +x /pause
 
-# Fix skill internal bin symlink to point to the actual binary location
-RUN ln -sf /TopsailAI/src/topsailai_data/bin/topsailai-data /TopsailAI/src/topsailai_data/skills/topsailai-data/bin/topsailai-data
+# Fix skill internal bin symlink to point to the actual binary location.
+# Guarded because the parent directory only exists when the optional data
+# package is installed; ln fails when its target directory is missing.
+RUN if [ -d /TopsailAI/src/topsailai_data/skills/topsailai-data/bin ]; then \
+      ln -sf /TopsailAI/src/topsailai_data/bin/topsailai-data /TopsailAI/src/topsailai_data/skills/topsailai-data/bin/topsailai-data; \
+    else \
+      echo "topsailai-data skill bin directory absent; skipping internal symlink"; \
+    fi
 
 ENTRYPOINT ["/pause"]

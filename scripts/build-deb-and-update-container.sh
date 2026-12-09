@@ -173,41 +173,54 @@ fi
 # Step 2: Locate the freshly built debs (latest by mtime)
 # ---------------------------------------------------------------------------
 DEB_CORE=$(ls -t "${OUTPUT_DIR}"/topsailai-[0-9]*.deb 2>/dev/null | head -1 || true)
+# topsailai-data is packaged by its own repository (TopsailAI-Data), so a data
+# deb is optional here: use one when it is present, skip it when it is not.
 DEB_DATA=$(ls -t "${OUTPUT_DIR}"/topsailai-data-[0-9]*.deb 2>/dev/null | head -1 || true)
 
 [ -n "${DEB_CORE}" ]  || die "no topsailai deb found in ${OUTPUT_DIR}"
-[ -n "${DEB_DATA}" ]  || die "no topsailai-data deb found in ${OUTPUT_DIR}"
 
 log "Deb packages:"
 log "  ${DEB_CORE}"
-log "  ${DEB_DATA}"
+if [ -n "${DEB_DATA}" ]; then
+  log "  ${DEB_DATA}"
+else
+  warn "no topsailai-data deb in ${OUTPUT_DIR}; installing the core package only"
+fi
 
 # ---------------------------------------------------------------------------
 # Step 3: Copy debs into the container via the host shared-folder mount
 # ---------------------------------------------------------------------------
 log "Copying debs into host mount folder ${HOST_DIR} ..."
 cp -f "${DEB_CORE}" "${HOST_DIR}/"
-cp -f "${DEB_DATA}" "${HOST_DIR}/"
-
 CORE_NAME=$(basename "${DEB_CORE}")
-DATA_NAME=$(basename "${DEB_DATA}")
+DATA_NAME=""
+if [ -n "${DEB_DATA}" ]; then
+  cp -f "${DEB_DATA}" "${HOST_DIR}/"
+  DATA_NAME=$(basename "${DEB_DATA}")
+fi
 
 # ---------------------------------------------------------------------------
 # Step 4: Upgrade-install inside the container
 # ---------------------------------------------------------------------------
 log "Installing debs inside container ${CONTAINER} (dpkg -i) ..."
-docker exec "${CONTAINER}" dpkg -i \
-  "${CONTAINER_DIR}/${CORE_NAME}" \
-  "${CONTAINER_DIR}/${DATA_NAME}"
+if [ -n "${DATA_NAME}" ]; then
+  docker exec "${CONTAINER}" dpkg -i \
+    "${CONTAINER_DIR}/${CORE_NAME}" \
+    "${CONTAINER_DIR}/${DATA_NAME}"
+else
+  docker exec "${CONTAINER}" dpkg -i "${CONTAINER_DIR}/${CORE_NAME}"
+fi
 
 # ---------------------------------------------------------------------------
 # Step 5: Clean up the temporary debs (logged deletion)
 # ---------------------------------------------------------------------------
 log "Cleaning up temporary debs ..."
-docker exec "${CONTAINER}" rm -f \
-  "${CONTAINER_DIR}/${CORE_NAME}" \
-  "${CONTAINER_DIR}/${DATA_NAME}"
-log "Removed ${CONTAINER_DIR}/${CORE_NAME} and ${CONTAINER_DIR}/${DATA_NAME} inside ${CONTAINER}"
+docker exec "${CONTAINER}" rm -f "${CONTAINER_DIR}/${CORE_NAME}"
+log "Removed ${CONTAINER_DIR}/${CORE_NAME} inside ${CONTAINER}"
+if [ -n "${DATA_NAME}" ]; then
+  docker exec "${CONTAINER}" rm -f "${CONTAINER_DIR}/${DATA_NAME}"
+  log "Removed ${CONTAINER_DIR}/${DATA_NAME} inside ${CONTAINER}"
+fi
 
 # ---------------------------------------------------------------------------
 # Step 6: Verify installed version matches the built deb
@@ -215,22 +228,29 @@ log "Removed ${CONTAINER_DIR}/${CORE_NAME} and ${CONTAINER_DIR}/${DATA_NAME} ins
 if [ "${DO_VERIFY}" -eq 1 ]; then
   log "Verifying installed versions ..."
   CORE_TS=$(basename "${DEB_CORE}" | sed -E 's/^topsailai-([0-9][^.]*)\.deb$/\1/')
-  DATA_TS=$(basename "${DEB_DATA}" | sed -E 's/^topsailai-data-([0-9][^.]*)\.deb$/\1/')
 
   INSTALLED_CORE=$(docker exec "${CONTAINER}" dpkg-query -W -f='${Version}' topsailai 2>/dev/null || true)
-  INSTALLED_DATA=$(docker exec "${CONTAINER}" dpkg-query -W -f='${Version}' topsailai-data 2>/dev/null || true)
 
   log "  topsailai      built=${CORE_TS} installed=${INSTALLED_CORE}"
-  log "  topsailai-data built=${DATA_TS} installed=${INSTALLED_DATA}"
 
-  if [ "${INSTALLED_CORE}" = "${CORE_TS}" ] && [ "${INSTALLED_DATA}" = "${DATA_TS}" ]; then
-    log "Verification OK: container ${CONTAINER} is up to date."
-  else
-    warn "Verification mismatch: installed versions differ from the built debs."
+  if [ "${INSTALLED_CORE}" != "${CORE_TS}" ]; then
+    warn "Verification mismatch: installed topsailai differs from the built deb."
     warn "  topsailai      expected=${CORE_TS} actual=${INSTALLED_CORE}"
-    warn "  topsailai-data expected=${DATA_TS} actual=${INSTALLED_DATA}"
     exit 1
   fi
+
+  if [ -n "${DATA_NAME}" ]; then
+    DATA_TS=$(basename "${DEB_DATA}" | sed -E 's/^topsailai-data-([0-9][^.]*)\.deb$/\1/')
+    INSTALLED_DATA=$(docker exec "${CONTAINER}" dpkg-query -W -f='${Version}' topsailai-data 2>/dev/null || true)
+    log "  topsailai-data built=${DATA_TS} installed=${INSTALLED_DATA}"
+    if [ "${INSTALLED_DATA}" != "${DATA_TS}" ]; then
+      warn "Verification mismatch: installed topsailai-data differs from the built deb."
+      warn "  topsailai-data expected=${DATA_TS} actual=${INSTALLED_DATA}"
+      exit 1
+    fi
+  fi
+
+  log "Verification OK: container ${CONTAINER} is up to date."
 else
   log "Skipping verification (--no-verify)"
 fi

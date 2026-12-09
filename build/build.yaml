@@ -6,7 +6,6 @@ topsailai:
       - topsailai/
     exclude:
       - topsailai_server
-      - topsailai_data
     lib_home: '/TopsailAI/src'
   version_file: 'topsailai/version'
   non-src:
@@ -25,13 +24,3 @@ topsailai:
     template: 'build/data/template/postinst'
     params:
       lib_home: '/TopsailAI/src'
-
-topsailai-data:
-  version: '1.0'
-  non-src:
-    'src/topsailai_data/bin/topsailai-data': '/TopsailAI/src/topsailai_data/bin/topsailai-data'
-    'src/topsailai_data/skills': '/TopsailAI/src/topsailai_data/skills'
-  control:
-    template: 'build/data/template/control'
-    params:
-      depends: ''

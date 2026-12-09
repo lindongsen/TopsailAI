@@ -1,7 +1,7 @@
 # TopsailAI Makefile
 #
 # Targets:
-#   build-deb     - Build TopsailAI binary deb packages (core-agent + topsailai_data)
+#   build-deb     - Build the TopsailAI core-agent binary deb package
 #   build-docker  - Build Docker image from the deb packages (Dockerfile.binary)
 #   clean         - Remove build artifacts
 # Environment:
@@ -28,14 +28,19 @@ DOCKER_TAG ?= topsailai:$(BUILD_DATE).$(BUILD_SEQ)
 # IMPORTANT: Always use REQUIRE_NEW_SO=0. If packaging fails, analyze the
 #            root cause instead of setting this variable to work around it.
 REQUIRE_NEW_SO ?= 0
+# dev-tools is not on the non-login PATH, so resolve it explicitly instead of
+# relying on the caller's shell. The default searches PATH first and then the
+# standard FHS sbin directory; override with DEV_TOOLS=/path/to/dev-tools when
+# the tool lives elsewhere.
+DEV_TOOLS ?= $(shell command -v dev-tools 2>/dev/null || echo /usr/local/sbin/dev-tools)
 
 .PHONY: build-deb build-docker clean help
 
-## Build TopsailAI binary deb packages (core-agent + topsailai_data)
+## Build the TopsailAI core-agent binary deb package
 build-deb:
 	@echo "==> Building TopsailAI deb packages..."
 	@mkdir -p $(OUTPUT_DIR)
-	@REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) dev-tools deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR)
+	@REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR)
 	@echo "==> Done. deb packages are in $(OUTPUT_DIR)/"
 	@ls -lh $(OUTPUT_DIR)/*.deb
 
@@ -44,7 +49,17 @@ build-docker: build-deb
 	@echo "==> Building Docker image $(DOCKER_TAG)..."
 	@mkdir -p docker/deb-output
 	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1) docker/deb-output/topsailai-1.0.deb
-	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb
+	@# topsailai-data is packaged by its own repository (TopsailAI-Data). Stage its
+	@# deb when one is present; otherwise write an empty placeholder, because the
+	@# Dockerfile COPY fails when the source path is missing. The Dockerfile treats
+	@# an empty file as "not staged" and skips the install.
+	@if ls $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb >/dev/null 2>&1; then \
+		cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb; \
+		echo "==> Staged topsailai-data deb from $(OUTPUT_DIR)"; \
+	else \
+		: > docker/deb-output/topsailai-data-1.0.deb; \
+		echo "==> No topsailai-data deb in $(OUTPUT_DIR); staged an empty placeholder"; \
+	fi
 	@# Resolve the repo-root .env.local symlink to its real file so Docker can COPY it
 	@# (Docker cannot follow symlinks that point outside the build context).
 	@cp -fL .env.local docker/.env.local
@@ -67,7 +82,7 @@ help:
 	@echo "  make <target>"
 	@echo ""
 	@echo "Targets:"
-	@echo "  build-deb      Build TopsailAI binary deb packages (core-agent + topsailai_data)"
+	@echo "  build-deb      Build the TopsailAI core-agent binary deb package"
 	@echo "  build-docker   Build Docker image from the deb packages (Dockerfile.binary)"
 	@echo "  clean          Remove build artifacts"
 	@echo "  help           Show this help message"
