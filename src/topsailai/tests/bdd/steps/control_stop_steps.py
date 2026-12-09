@@ -153,21 +153,17 @@ def stop_server(stop_state, session):
     assert state.child_pid == state.process.pid
 
 
-@when("the operator requests stop without confirmation")
-def request_stop_without_confirmation(stop_state):
-    """Send one real stop request that carries no confirmation."""
+@when("the operator requests stop")
+def request_stop(stop_state):
+    """Send one real stop request with an empty payload.
+
+    An empty payload is the whole request: the handler accepts no parameters, so
+    reaching it is the authorization and the human-facing confirmation belongs to
+    the CLI a person operates.
+    """
     state = stop_state
     state.responses["stop"] = _exchange(
-        state.socket_path, "stop", {}, "stop-dry"
-    )
-
-
-@when("the operator requests stop with confirmation")
-def request_stop_with_confirmation(stop_state):
-    """Send one real stop request that explicitly confirms the exit."""
-    state = stop_state
-    state.responses["stop"] = _exchange(
-        state.socket_path, "stop", {"confirm": True}, "stop-confirmed"
+        state.socket_path, "stop", {}, "stop-accepted"
     )
 
 
@@ -180,12 +176,17 @@ def request_stop_with_payload(stop_state):
     )
 
 
-@when("the operator requests stop with an ambiguous confirmation")
-def request_stop_with_ambiguous_confirmation(stop_state):
-    """Send one real stop request whose confirmation is not a boolean."""
+@when("the operator requests stop with the retired confirm key")
+def request_stop_with_retired_confirm(stop_state):
+    """Send the confirmation key the handler no longer accepts.
+
+    A caller that still sends ``confirm`` must be told the request is invalid
+    rather than have the value silently ignored, because a value that looks
+    honoured while the process simply exits is a false assurance.
+    """
     state = stop_state
     state.responses["stop"] = _exchange(
-        state.socket_path, "stop", {"confirm": "yes"}, "stop-ambiguous"
+        state.socket_path, "stop", {"confirm": True}, "stop-retired-confirm"
     )
 
 
@@ -196,22 +197,6 @@ def request_heartbeat(stop_state):
     state.responses["heartbeat"] = _exchange(
         state.socket_path, "heartbeat", {}, "hb-after-stop"
     )
-
-
-@then("the client receives a dry run response")
-def dry_run_response(stop_state):
-    """Require a preview that names the target and confirms nothing happened."""
-    state = stop_state
-    response = state.responses["stop"]
-    assert response["status"] == "ok", response
-    result = response["result"]
-    assert result["state"] == "dry_run"
-    assert result["confirmed"] is False
-    assert result["action"] == "stop"
-    assert result["session_id"] == state.session_id
-    assert result["pid"] == state.child_pid
-    # A preview must not carry the internal exit instruction.
-    assert "terminate_process" not in response
 
 
 @then("the client receives an accepted stop response")
@@ -227,6 +212,9 @@ def accepted_stop(stop_state):
     assert result["pid"] == state.child_pid
     # The internal exit instruction must never reach the wire.
     assert "terminate_process" not in response
+    # The retired confirmation field must not come back: a caller reading it
+    # would believe the handler still gates the exit on a payload value.
+    assert "confirmed" not in result
 
 
 @then("the server process exits without running cleanup")
@@ -257,25 +245,6 @@ def heartbeat_accepted(stop_state):
     state = stop_state
     response = state.responses["heartbeat"]
     assert response["status"] == "ok", response
-
-
-@then("a confirmed stop is still accepted afterwards")
-def confirmed_stop_still_accepted(stop_state):
-    """Require the rejection to be selective rather than a blanket refusal.
-
-    Without this step a rejection scenario also passes on a handler that refuses
-    every payload, which is exactly the behaviour before confirmation existed.
-    Sending a valid confirmed stop afterwards proves the rejection targeted the
-    malformed payload and not the action itself.
-    """
-    state = stop_state
-    response = _exchange(
-        state.socket_path, "stop", {"confirm": True}, "stop-after-reject"
-    )
-    assert response["status"] == "ok", response
-    assert response["result"]["state"] == "stop_requested"
-    assert response["result"]["confirmed"] is True
-
 
 @then("the server process is still alive")
 def process_alive(stop_state):

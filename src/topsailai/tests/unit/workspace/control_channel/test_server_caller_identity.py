@@ -229,8 +229,8 @@ class TestDescribeCaller:
 class TestStopLogsTheCaller:
     """Tests that the stop handler records who asked for the termination."""
 
-    def test_confirmed_stop_logs_the_caller(self, caplog):
-        """A confirmed stop must name the caller in the warning it emits."""
+    def test_stop_logs_the_caller(self, caplog):
+        """An accepted stop must name the caller in the warning it emits."""
         context = ControlContext(
             session_id="victim-session",
             pid=4321,
@@ -240,7 +240,7 @@ class TestStopLogsTheCaller:
         )
         with caplog.at_level(logging.WARNING):
             response = StopHandler().handle(
-                ControlRequest("stop-1", "stop", {"confirm": True}),
+                ControlRequest("stop-1", "stop"),
                 context,
             )
 
@@ -248,8 +248,12 @@ class TestStopLogsTheCaller:
         assert "stop requested for session=victim-session pid=4321" in caplog.text
         assert "caller=pid=98765 uid=1000" in caplog.text
 
-    def test_dry_run_logs_the_caller(self, caplog):
-        """A dry run must also name the caller, so a probe is attributable too."""
+    def test_rejected_payload_logs_no_termination(self, caplog):
+        """A rejected request must not emit a termination record.
+
+        The warning states that the process exits, so emitting it for a request
+        that was refused would make the log claim an exit that never happened.
+        """
         context = ControlContext(
             session_id="victim-session",
             pid=4321,
@@ -259,13 +263,12 @@ class TestStopLogsTheCaller:
         )
         with caplog.at_level(logging.WARNING):
             response = StopHandler().handle(
-                ControlRequest("stop-2", "stop", {}),
+                ControlRequest("stop-2", "stop", {"confirm": True}),
                 context,
             )
 
         assert response.terminate_process is False
-        assert "stop dry run for session=victim-session pid=4321" in caplog.text
-        assert "caller=pid=98765 uid=1000" in caplog.text
+        assert "stop requested" not in caplog.text
 
     def test_stop_without_caller_identity_logs_unknown(self, caplog):
         """A stop from an unattributable caller must say so instead of omitting it."""
@@ -276,7 +279,7 @@ class TestStopLogsTheCaller:
         )
         with caplog.at_level(logging.WARNING):
             StopHandler().handle(
-                ControlRequest("stop-3", "stop", {"confirm": True}),
+                ControlRequest("stop-3", "stop"),
                 context,
             )
 
@@ -293,7 +296,7 @@ class TestStopLogsTheCaller:
         )
         with caplog.at_level(logging.WARNING):
             response = StopHandler().handle(
-                ControlRequest("stop-4", "stop", {"confirm": True}),
+                ControlRequest("stop-4", "stop"),
                 context,
             )
 

@@ -889,7 +889,7 @@ class TestBroadcastAuthorization:
         params = self._params(["-c", "stop", "--yes", "--all"])
 
         assert params["all_targets"] is True
-        assert params["payload"] == {"confirm": True}
+        assert params["payload"] == {}
 
     @pytest.mark.parametrize(
         "target",
@@ -906,7 +906,7 @@ class TestBroadcastAuthorization:
         params = self._params(["-c", "stop", "--yes", "-s", "sess"])
 
         assert params["all_targets"] is False
-        assert params["payload"] == {"confirm": True}
+        assert params["payload"] == {}
 
     def test_unconfirmed_stop_is_a_dry_run(self):
         params = self._params(["-c", "stop"])
@@ -974,14 +974,33 @@ class TestBroadcastAuthorization:
         )
 
     def test_confirmation_is_a_separate_axis_from_effect(self):
-        """--yes is limited to actions with a handler confirmation step."""
+        """--yes is limited to the actions this CLI refuses to send unconfirmed."""
         assert set(cli_module.CONFIRMABLE_ACTIONS) <= set(cli_module.MUTATING_ACTIONS)
 
     def test_mutating_action_without_a_confirmation_step_is_not_a_dry_run(self):
-        """pause has no confirm key, so it must not be silently previewed."""
+        """pause is not in CONFIRMABLE_ACTIONS, so it must not be silently previewed."""
         params = self._params(["-c", "pause", "-s", "sess"])
 
         assert params["dry_run"] is False
+
+    def test_retired_confirm_key_is_refused(self, capsys):
+        """Refuse --args confirm, because the handler rejects every payload key.
+
+        A caller that still passes the retired key would otherwise get an
+        ``invalid_payload`` rejection from the server with no hint that the key
+        itself is the problem.
+        """
+        with pytest.raises(SystemExit) as exc_info:
+            self._params(["-c", "stop", "--yes", "-s", "sess", "-a", '{"confirm": true}'])
+
+        assert exc_info.value.code == 1
+        assert "must not carry 'confirm'" in capsys.readouterr().err
+
+    def test_yes_never_adds_a_payload_key(self):
+        """--yes is a local gate, so the payload it sends stays empty."""
+        params = self._params(["-c", "stop", "--yes", "-s", "sess"])
+
+        assert params["payload"] == {}
 
     def test_dry_run_previews_a_broadcast_without_all(self):
         """A preview sends nothing, so it may list every target."""
@@ -1223,4 +1242,5 @@ class TestDryRunSendsNothing:
         mock_send.assert_called_once()
         _, action, payload, _ = mock_send.call_args[0]
         assert action == "stop"
-        assert payload == {"confirm": True}
+        # --yes authorizes the send locally; the handler accepts no payload keys.
+        assert payload == {}

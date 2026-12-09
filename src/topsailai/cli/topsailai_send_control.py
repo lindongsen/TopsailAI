@@ -56,14 +56,16 @@ MUTATING_ACTIONS = tuple(
     action for action in CONTROL_ACTIONS if action not in READ_ONLY_ACTIONS
 )
 
-#: Actions that accept an explicit confirmation and are destructive without it.
+#: Actions this CLI refuses to send without ``--yes``.
 #:
 #: This is a different axis from the effect classification above: it records
-#: which actions have a handler-level confirmation step, not which actions
-#: change state. Only ``stop`` defines a ``confirm`` payload key, so only
-#: ``stop`` can honour ``--yes``. An action that changes state without a
-#: confirmation step is authorized by naming a target or by ``--all``, not by
-#: ``--yes``.
+#: which actions are destructive enough that a person must confirm them at the
+#: surface they operate, not which actions change state. The confirmation is
+#: entirely local. ``--yes`` authorizes the send and adds nothing to the payload,
+#: because the control handler accepts no parameters: reaching it is the
+#: authorization, and the socket is a privileged local channel. An action that
+#: changes state without being listed here is authorized by naming a target or by
+#: ``--all``, not by ``--yes``.
 CONFIRMABLE_ACTIONS = ("stop",)
 
 
@@ -358,9 +360,10 @@ def get_params() -> dict:
         action="store_true",
         default=False,
         help=(
-            "Confirm a destructive action. Only 'stop' accepts it: without "
+            "Confirm a destructive action. Only 'stop' requires it: without "
             "--yes a stop request is a dry run that reports the target and "
-            "terminates nothing."
+            "terminates nothing. The confirmation is local to this command and "
+            "adds nothing to the payload."
         ),
     )
     parser.add_argument(
@@ -419,13 +422,17 @@ def get_params() -> dict:
 
 
 def _apply_confirmation(command: str, payload: dict, yes: bool) -> dict:
-    """Translate ``--yes`` into the action's confirmation payload key.
+    """Authorize a destructive action locally, without touching the payload.
+
+    ``--yes`` is a gate on this command, not a protocol field. The control
+    handler for ``stop`` accepts no parameters at all, so a confirmation key
+    would be rejected as an invalid payload; the human-facing confirmation
+    belongs to the surface a person operates, which is this CLI.
 
     ``--yes`` is deliberately not a silent no-op for other actions: a caller
     that passes a confirmation flag and sees a successful response would believe
-    the action was confirmed, which is the same false-assurance defect the stop
-    handler rejects payloads for. An unsupported combination therefore fails
-    loudly instead of being ignored.
+    the action was confirmed. An unsupported combination therefore fails loudly
+    instead of being ignored.
 
     Args:
         command: The control action being sent.
@@ -433,11 +440,12 @@ def _apply_confirmation(command: str, payload: dict, yes: bool) -> dict:
         yes: Whether ``--yes`` was passed.
 
     Returns:
-        The payload to send, with ``confirm: true`` added for a confirmed stop.
+        The payload unchanged. This function never adds a key.
 
     Raises:
-        SystemExit: when ``--yes`` is used with an action that cannot honour it,
-            or when ``--args`` already carries a conflicting ``confirm`` value.
+        SystemExit: when ``--yes`` is used with an action that has no
+            confirmation step, or when ``--args`` still carries the retired
+            ``confirm`` key.
     """
     if not yes:
         return payload
@@ -450,15 +458,16 @@ def _apply_confirmation(command: str, payload: dict, yes: bool) -> dict:
         )
         sys.exit(1)
 
-    if "confirm" in payload and payload["confirm"] is not True:
+    if "confirm" in payload:
         print(
-            "[ERROR] --yes conflicts with --args confirm="
-            f"{payload['confirm']!r}. Drop one of them.",
+            "[ERROR] --args must not carry 'confirm'. The control handler "
+            "accepts no payload keys; --yes is the confirmation and it is "
+            "applied locally.",
             file=sys.stderr,
         )
         sys.exit(1)
 
-    return {**payload, "confirm": True}
+    return payload
 
 
 def _guard_broadcast(
@@ -541,10 +550,10 @@ def _ensure_session_id_in_payload(params: dict) -> dict:
 def _report_dry_run(targets: List[str], params: dict) -> int:
     """Report what a destructive request would reach without sending anything.
 
-    A dry run must not open a socket. Sending an unconfirmed payload and letting
-    the handler reject it would look like a preview while still putting a request
-    on the wire, and the rejection would be reported as a failure rather than as
-    the preview the caller asked for.
+    A dry run must not open a socket. The handler now terminates on any accepted
+    request, so sending one "to see what happens" would end the process instead
+    of previewing it; the preview therefore has to happen entirely before the
+    connection is opened.
 
     Args:
         targets: The socket paths discovery resolved.

@@ -25,7 +25,7 @@ A discovered socket file is not proof that a server is listening. A Unix socket 
 
 This filter changes only which endpoints are attempted, never which sessions match. When stdout files match but every endpoint is gone, the command reports that every control endpoint is gone instead of claiming nothing matched, because the two conditions need different operator responses: a wrong filter versus a dead session.
 
-A supplied `--socket-path` must be a non-blank path. An empty or whitespace-only value is refused with exit `1` before any socket is opened, because reading it as "no override" would silently turn a request the caller believed was targeted into a broadcast to every discovered session. This matters most for a confirmed `stop`, where the broadcast guard would otherwise authorize the request as targeted and the dispatcher would fan out.
+A supplied `--socket-path` must be a non-blank path. An empty or whitespace-only value is refused with exit `1` before any socket is opened, because reading it as "no override" would silently turn a request the caller believed was targeted into a broadcast to every discovered session. This matters most for a `stop` sent with `--yes`, where the broadcast guard would otherwise authorize the request as targeted and the dispatcher would fan out.
 
 ## Options
 
@@ -138,7 +138,7 @@ Handlers are discovered from the live registry, so the accepted action names can
 | `llm_control` | `operation` (must be `force_retry`) | `state: "flag_written"` | `unavailable`, `invalid_operation`, `unsupported_target`, `flag_write_failed`, `not_waiting` |
 | `pause` | `reason` (optional string), `prompt` (optional string), `timeout_seconds` (optional number), `default` (optional `continue` or `interrupt`) | `action`, `session_id`, `pid`, `flag_path`, `state: "pause_requested"`, `message` | `missing session_id`, `missing pid`, `failed to write pause marker: ...` |
 | `soft_interrupt` | `message` (optional string) | `action`, `session_id`, `pid`, `file_path`, `message` | `missing session_id`, `missing pid`, `failed to append inject message: ...` |
-| `stop` | `confirm` (boolean, optional; absent or `false` is a dry run) | `action`, `session_id`, `pid`, `state: "dry_run"` or `"stop_requested"`, `confirmed`, `message` | `invalid_payload` when any other payload field is supplied or `confirm` is not a boolean, `missing session_id`, `missing pid`, `missing task_folder` |
+| `stop` | must be empty | `action`, `session_id`, `pid`, `state: "stop_requested"`, `message` | `invalid_payload` when any payload field is supplied, `missing session_id`, `missing pid`, `missing task_folder` |
 
 A handler that rejects a request returns top-level `status: "error"` with an `error` string; the CLI then exits non-zero. A successful response means the handler accepted and performed its own local step, not that the agent has already reacted to it.
 
@@ -196,21 +196,21 @@ The message is queued for the next LLM call; appending it does not prove the age
 
 Ends the target agent process immediately. The handler accepts the request, the server writes the correlated response frame, and only then does the process exit. The response is delivered first because a caller that never receives it cannot tell a successful stop from a transport failure.
 
-The exit is irreversible, so a request without an explicit confirmation is a **dry run**: it reports the target it would end and changes nothing.
+The exit is irreversible, so this command previews by default: without `--yes` it reports the target it would end and sends nothing at all. The preview happens before any socket is opened, because the handler now terminates on any accepted request, so a request sent "to see what happens" would end the process instead of previewing it.
 
 ```bash
-# Dry run: reports the target, terminates nothing.
+# Preview: reports the target, sends nothing.
 topsailai_send_control --session_id SESSION_ID --pid PID --command stop
 
 # Confirmed: ends the process after the response is delivered.
 topsailai_send_control --session_id SESSION_ID --pid PID --command stop --yes
 ```
 
-`--yes` is the command-line spelling of the payload `{"confirm": true}`. The confirmation is enforced by the handler rather than by the flag, because `/control.stop` and any direct socket caller reach the same handler without passing through the command line.
+`--yes` is a gate on this command, not a protocol field. It authorizes the send and adds nothing to the payload, because the handler accepts no parameters: reaching the handler is the authorization, and the control socket is a privileged local channel. The human-facing confirmation therefore lives where a person operates, which is this command line.
 
-The payload accepts exactly one key, `confirm`, and its value must be the boolean `true` or `false`. Any other key is rejected with `invalid_payload`, and so is a non-boolean value such as `"yes"`, `1` or `null`, because an ambiguous value must not authorize a destructive action. A message or a delay would let a caller believe a value was honoured when the process simply exits, so those are rejected too.
+The payload must be empty. Any key is rejected with `invalid_payload`, including the retired `confirm` key, so a caller cannot believe a value such as a message or a delay was honoured when the process simply exits. `--args` carrying `confirm` is refused locally with a clear message instead of being forwarded to a server rejection.
 
-A dry run returns `state: "dry_run"` with `confirmed: false`. A confirmed request returns `state: "stop_requested"` with `confirmed: true`.
+An accepted request returns `state: "stop_requested"`. There is no dry-run state on the wire, because a preview never reaches the server.
 
 The exit is forced, so no cleanup runs. Three consequences are deliberate:
 
@@ -250,7 +250,7 @@ topsailai_send_control --command stop --yes --socket-path ""
 
 The guard and the dispatcher read the override through one normalizer, so "supplied" and "non-blank" are the same fact and the two cannot disagree about the same value.
 
-A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast. Only `stop` has a dry run, because only `stop` has a handler-level confirmation step; the other state-changing actions are authorized by naming a target or by `--all`.
+A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast. Only `stop` has a dry run, because only `stop` is in the CLI's confirmation list; the other state-changing actions are authorized by naming a target or by `--all`.
 
 ### `get_runtime_messages` and `get_session_messages`
 
