@@ -149,9 +149,33 @@ def test_hard_raises_when_forced_compression_cannot_recover():
     agent_chat, runtime, ai_agent = _build_agent_chat(
         [_watermark(CONTEXT_WATERMARK_HARD, 920), _watermark(CONTEXT_WATERMARK_HARD, 910)]
     )
+    # Fix 4: recovery finds no tool result to drop, so the context stays
+    # HARD and the terminal raise is still the correct outcome.
+    runtime._recover_by_dropping_largest_tool_results.return_value = []
 
     with pytest.raises(ContextWindowLimitError, match="send_limit=900"):
         ai_agent.hooks_pre_chat[0](ai_agent)
+
+
+def test_hard_recovers_by_dropping_largest_tool_results():
+    """Fix 4: HARD recovers when dropping the largest tool result unblocks the summary."""
+    agent_chat, runtime, ai_agent = _build_agent_chat(
+        [
+            _watermark(CONTEXT_WATERMARK_HARD, 920),   # initial classification
+            _watermark(CONTEXT_WATERMARK_HARD, 910),   # still HARD after first summary
+            _watermark(CONTEXT_WATERMARK_HIGH, 750),   # after dropping tool results
+            _watermark(CONTEXT_WATERMARK_HIGH, 700),   # after retry summary
+        ]
+    )
+    # Recovery drops the largest tool-result pair, so the context is no longer HARD.
+    runtime._recover_by_dropping_largest_tool_results.return_value = [3, 4]
+
+    ai_agent.hooks_pre_chat[0](ai_agent)
+
+    # The recovery path ran and the summary was retried once more.
+    runtime._recover_by_dropping_largest_tool_results.assert_called_once_with()
+    assert runtime.summarize_messages_for_processing.call_count == 2
+    runtime.summarize_messages_for_processing.assert_called_with(force=True)
 
 
 def test_hard_priority_is_not_short_circuited_by_lower_watermarks():
@@ -161,6 +185,9 @@ def test_hard_priority_is_not_short_circuited_by_lower_watermarks():
     agent_chat, runtime, ai_agent = _build_agent_chat(
         [_watermark(CONTEXT_WATERMARK_HARD, 950), _watermark(CONTEXT_WATERMARK_HARD, 940)]
     )
+    # Fix 4: recovery finds no tool result to drop, so the context stays
+    # HARD and the terminal raise is still the correct outcome.
+    runtime._recover_by_dropping_largest_tool_results.return_value = []
 
     with pytest.raises(ContextWindowLimitError):
         ai_agent.hooks_pre_chat[0](ai_agent)
@@ -302,6 +329,9 @@ def test_hard_stays_forced_after_an_ineffective_low_summary():
             _watermark(CONTEXT_WATERMARK_HARD, 910),
         ]
     )
+    # Fix 4: recovery finds no tool result to drop, so the context stays
+    # HARD and the terminal raise is still the correct outcome.
+    runtime._recover_by_dropping_largest_tool_results.return_value = []
     hook = ai_agent.hooks_pre_chat[0]
 
     hook(ai_agent)

@@ -772,3 +772,202 @@ class TestCtxBtw:
         assert len(runtime_instructions.ai_agent.messages) == 3
         texts = [json.loads(m["content"])["raw_text"] for m in runtime_instructions.ai_agent.messages]
         assert texts == ["first", "second", "third"]
+# =============================================================================
+# Group I: Fix 4 Summary-Recovery Tests
+# =============================================================================
+
+class TestSummaryRecoveryDropPairs:
+    """Test _get_summary_recovery_drop_pairs knob resolution."""
+
+    @pytest.fixture
+    def mock_agent2llm(self):
+        from topsailai.workspace.context.agent2llm import ContextRuntimeAgent2LLM
+        instance = ContextRuntimeAgent2LLM()
+        instance.ai_agent = MagicMock()
+        instance.messages = []
+        return instance
+
+    def test_default_is_one_pair(self, mock_agent2llm, monkeypatch):
+        """Default drop count is one pair when the env var is unset."""
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", raising=False)
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", raising=False)
+        assert mock_agent2llm._get_summary_recovery_drop_pairs() == 1
+
+    def test_configured_value_is_used(self, mock_agent2llm, monkeypatch):
+        """A configured value within the bound is used as-is."""
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", "3")
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", "10")
+        assert mock_agent2llm._get_summary_recovery_drop_pairs() == 3
+
+    def test_value_above_max_is_clamped(self, mock_agent2llm, monkeypatch):
+        """A configured value above the bound is clamped to the max."""
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", "99")
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", "10")
+        assert mock_agent2llm._get_summary_recovery_drop_pairs() == 10
+
+    def test_invalid_value_falls_back_to_default(self, mock_agent2llm, monkeypatch):
+        """A non-integer value falls back to the default of one."""
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", "abc")
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", "10")
+        assert mock_agent2llm._get_summary_recovery_drop_pairs() == 1
+
+    def test_zero_value_falls_back_to_default(self, mock_agent2llm, monkeypatch):
+        """A zero or negative value falls back to the default of one."""
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", "0")
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", "10")
+        assert mock_agent2llm._get_summary_recovery_drop_pairs() == 1
+
+    def test_invalid_max_falls_back_to_ten(self, mock_agent2llm, monkeypatch):
+        """An invalid max bound falls back to 10."""
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", "5")
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", "notanint")
+        assert mock_agent2llm._get_summary_recovery_drop_pairs() == 5
+
+
+class TestRecoverByDroppingLargestToolResults:
+    """Test _recover_by_dropping_largest_tool_results recovery path."""
+
+    @pytest.fixture
+    def mock_agent2llm(self):
+        from topsailai.workspace.context.agent2llm import ContextRuntimeAgent2LLM
+        instance = ContextRuntimeAgent2LLM()
+        instance.ai_agent = MagicMock()
+        instance.messages = []
+        return instance
+
+    def _assistant(self, tool_call_id):
+        return json.dumps({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": tool_call_id, "function": {"name": "fn"}}],
+        })
+
+    def _tool(self, tool_call_id, size):
+        return json.dumps({
+            "role": "tool",
+            "content": "x" * size,
+            "tool_call_id": tool_call_id,
+        })
+
+    def test_no_ai_agent_returns_empty(self, mock_agent2llm):
+        """No ai_agent means nothing to drop."""
+        mock_agent2llm.ai_agent = None
+        assert mock_agent2llm._recover_by_dropping_largest_tool_results() == []
+
+    def test_no_work_memory_returns_empty(self, mock_agent2llm):
+        """None work-memory position means nothing to drop."""
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = None
+        assert mock_agent2llm._recover_by_dropping_largest_tool_results() == []
+
+    def test_no_tool_messages_returns_empty(self, mock_agent2llm):
+        """No tool-role messages means nothing to drop."""
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = 0
+        mock_agent2llm.ai_agent.messages = [
+            json.dumps({"role": "user", "content": "hello"}),
+            json.dumps({"role": "assistant", "content": "hi"}),
+        ]
+        assert mock_agent2llm._recover_by_dropping_largest_tool_results() == []
+
+    def test_drops_largest_pair_by_default(self, mock_agent2llm, monkeypatch):
+        """The single largest tool-result pair is dropped by default."""
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", raising=False)
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", raising=False)
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = 0
+        mock_agent2llm.ai_agent.messages = [
+            json.dumps({"role": "user", "content": "q"}),
+            self._assistant("call_small"),
+            self._tool("call_small", 10),
+            self._assistant("call_big"),
+            self._tool("call_big", 500),
+        ]
+        deleted = mock_agent2llm._recover_by_dropping_largest_tool_results()
+        # The big pair (assistant index 3 + tool index 4) is removed.
+        assert 3 in deleted and 4 in deleted
+        assert 1 not in deleted and 2 not in deleted
+        remaining = [json.loads(m) for m in mock_agent2llm.ai_agent.messages]
+        # Only the small pair survives; the big tool result is gone.
+        assert len(remaining) == 3
+        assert remaining[0]["role"] == "user"
+        assert remaining[1]["role"] == "assistant"
+        assert remaining[2]["role"] == "tool"
+        assert remaining[2]["tool_call_id"] == "call_small"
+
+    def test_drops_multiple_pairs_when_configured(self, mock_agent2llm, monkeypatch):
+        """Multiple pairs are dropped when the count is configured."""
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", "2")
+        monkeypatch.setenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", "10")
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = 0
+        mock_agent2llm.ai_agent.messages = [
+            json.dumps({"role": "user", "content": "q"}),
+            self._assistant("call_a"),
+            self._tool("call_a", 100),
+            self._assistant("call_b"),
+            self._tool("call_b", 300),
+            self._assistant("call_c"),
+            self._tool("call_c", 200),
+        ]
+        deleted = mock_agent2llm._recover_by_dropping_largest_tool_results()
+        # Two largest pairs: call_b (300) and call_c (200).
+        assert 3 in deleted and 4 in deleted  # call_b
+        assert 5 in deleted and 6 in deleted  # call_c
+        assert 1 not in deleted and 2 not in deleted  # call_a kept
+
+    def test_pairing_integrity_no_orphan_tool(self, mock_agent2llm, monkeypatch):
+        """Dropping never leaves an orphaned tool observation or dangling tool_calls."""
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", raising=False)
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", raising=False)
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = 0
+        mock_agent2llm.ai_agent.messages = [
+            json.dumps({"role": "user", "content": "q"}),
+            self._assistant("call_x"),
+            self._tool("call_x", 400),
+        ]
+        mock_agent2llm._recover_by_dropping_largest_tool_results()
+        # After recovery, no tool message may reference a missing assistant call.
+        assistant_ids = set()
+        for m in mock_agent2llm.ai_agent.messages:
+            d = json.loads(m)
+            if d.get("role") == "assistant" and d.get("tool_calls"):
+                for tc in d["tool_calls"]:
+                    assistant_ids.add(tc["id"])
+        for m in mock_agent2llm.ai_agent.messages:
+            d = json.loads(m)
+            if d.get("role") == "tool":
+                assert d["tool_call_id"] in assistant_ids
+
+    def test_records_event_on_drop(self, mock_agent2llm, monkeypatch):
+        """A recovery event is recorded when tool results are dropped."""
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", raising=False)
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", raising=False)
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = 0
+        mock_agent2llm.ai_agent.messages = [
+            json.dumps({"role": "user", "content": "q"}),
+            self._assistant("call_e"),
+            self._tool("call_e", 250),
+        ]
+        recorded = []
+
+        def fake_record(event_type, payload, session_id=None, **kwargs):
+            recorded.append((event_type, payload))
+
+        with patch("topsailai.events.record_event", side_effect=fake_record):
+            mock_agent2llm._recover_by_dropping_largest_tool_results()
+        assert len(recorded) == 1
+        event_type, payload = recorded[0]
+        assert event_type == "context.summary.recovery_dropped_tool_results"
+        assert payload["dropped_pairs"] == 1
+        assert payload["deleted_indexes"]
+
+    def test_event_failure_does_not_break_recovery(self, mock_agent2llm, monkeypatch):
+        """An event-recording failure is swallowed and recovery still succeeds."""
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS", raising=False)
+        monkeypatch.delenv("TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS", raising=False)
+        mock_agent2llm.ai_agent.get_work_memory_first_position.return_value = 0
+        mock_agent2llm.ai_agent.messages = [
+            json.dumps({"role": "user", "content": "q"}),
+            self._assistant("call_f"),
+            self._tool("call_f", 150),
+        ]
+        with patch("topsailai.events.record_event", side_effect=RuntimeError("boom")):
+            deleted = mock_agent2llm._recover_by_dropping_largest_tool_results()
+        assert deleted  # recovery still returned deleted indexes

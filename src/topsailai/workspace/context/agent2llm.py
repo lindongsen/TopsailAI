@@ -21,6 +21,7 @@ from topsailai.hooks.points.context.summary_adapter import (
 )
 from topsailai.ai_base.constants import (
     ROLE_SYSTEM,
+    ROLE_TOOL,
 )
 from topsailai.utils.print_tool import (
     print_info,
@@ -96,6 +97,116 @@ class ContextRuntimeAgent2LLM(ContextRuntimeBase):
             return []
         self.ai_agent.messages = self.ai_agent.messages[:first_position] + new_messages
         return deleted_list
+
+    def _get_summary_recovery_drop_pairs(self) -> int:
+        """Return how many largest tool-result pairs to drop before a summary.
+
+        This is the Fix 4 recovery knob: when the context is still above the
+        model send limit after a forced summary, the largest tool-result
+        pairs are dropped so the next summary can run. The count defaults to
+        one pair and is bounded by ``TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS``
+        (default 10); a configured value above the bound is clamped to it and
+        an invalid value falls back to the default.
+        """
+        default_pairs = 1
+        max_pairs = env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS",
+            default=10,
+            formatter=int,
+        )
+        if not isinstance(max_pairs, int) or max_pairs < 1:
+            max_pairs = 10
+        pairs = env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS",
+            default=default_pairs,
+            formatter=int,
+        )
+        if not isinstance(pairs, int) or pairs < 1:
+            pairs = default_pairs
+        return min(pairs, max_pairs)
+
+    def _recover_by_dropping_largest_tool_results(self) -> list[int]:
+        """Drop the largest tool-result pairs to unblock a stuck summary.
+
+        When the Agent2LLM context is still above the model send limit after a
+        forced summary, the summary LLM itself can no longer be invoked
+        (``summary_input_exceeds_safe_limit``), so the session would otherwise
+        terminate. This is the recovery path: it removes the largest
+        ``role="tool"`` result pairs from the work messages so the next summary
+        has room to run. Tool results are process data rather than user
+        conversation, so dropping the largest ones preserves the session's
+        main thread while reclaiming the most tokens.
+
+        Each dropped tool message is expanded to its complete tool-call group
+        (owning assistant message plus all sibling replies) via
+        ``message_tool.expand_indexes_for_tool_pairing``, so pruning never
+        leaves an orphaned tool observation or a dangling ``tool_calls``.
+
+        Returns:
+            list[int]: Indexes (relative to the work-message region) that were
+            deleted, or an empty list when nothing could be dropped.
+        """
+        if not self.ai_agent:
+            return []
+        first_position = self.ai_agent.get_work_memory_first_position()
+        if first_position is None:
+            return []
+        work_messages = self.ai_agent.messages[first_position:]
+        if not work_messages:
+            return []
+
+        # Measure each tool message by character length (a cheap, monotonic
+        # proxy for token size) and process the largest first.
+        tool_sizes = []
+        for index, msg in enumerate(work_messages):
+            view = message_tool._message_view(msg)
+            if not view or view.get("role") != ROLE_TOOL:
+                continue
+            tool_sizes.append((len(str(msg)), index))
+        if not tool_sizes:
+            return []
+        tool_sizes.sort(key=lambda item: item[0], reverse=True)
+
+        drop_pairs = self._get_summary_recovery_drop_pairs()
+        selected_indexes = set()
+        dropped_pairs = 0
+        for _size, index in tool_sizes:
+            if dropped_pairs >= drop_pairs:
+                break
+            group = message_tool.expand_indexes_for_tool_pairing(
+                work_messages, [index], logger,
+            )
+            # A group already covered by a previous selection is not a new pair.
+            if group and not (set(group) & selected_indexes):
+                selected_indexes.update(group)
+                dropped_pairs += 1
+
+        if not selected_indexes:
+            return []
+
+        deleted = self.del_agent_messages(sorted(selected_indexes))
+        logger.warning(
+            "[Fix4] dropped %s largest tool-result pair(s) to unblock summary: "
+            "deleted_indexes=%s, session_id=%s",
+            dropped_pairs, deleted, self.session_id or "",
+        )
+        try:
+            from topsailai.events import record_event
+
+            record_event(
+                "context.summary.recovery_dropped_tool_results",
+                {
+                    "dropped_pairs": dropped_pairs,
+                    "deleted_indexes": deleted,
+                    "session_id": self.session_id or "",
+                },
+                session_id=self.session_id or None,
+            )
+        except Exception:
+            logger.exception(
+                "failed to record context.summary.recovery_dropped_tool_results event"
+            )
+        return deleted
 
 
     @staticmethod
