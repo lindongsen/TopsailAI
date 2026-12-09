@@ -12,6 +12,7 @@ from contextlib import contextmanager
 
 import chardet
 
+from topsailai.context import ctx_safe
 from topsailai.tools.tool_utils.parameter import resolve_end_num, resolve_finite_int
 
 
@@ -146,6 +147,8 @@ def read_file_with_context(
         - The first '-' or ':' after the line number is the separator, not part of the content
         - Context lines are deduplicated when matches are close together
         - Uses streaming decoding to avoid loading the entire file into memory
+        - Output is bounded: when matches are numerous the result is truncated
+          to the shared per-message size limit with a truncation suffix
     """
     context_num, error = resolve_finite_int(context_num, "context_num")
     if error:
@@ -190,8 +193,12 @@ def read_file_with_context(
         if not result:
             return ""
 
-        return "\n".join(
-            result[line_num] for line_num in sorted(result)
+        # Bound the output: a broad pattern on a large log can match
+        # thousands of lines (incident: 3.7M chars in one result blew the
+        # model send limit). Truncate through the shared context-safe
+        # helper so every caller inherits the same message-size policy.
+        return ctx_safe.truncate_message(
+            "\n".join(result[line_num] for line_num in sorted(result))
         )
 
     except FileNotFoundError:
