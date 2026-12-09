@@ -86,6 +86,60 @@ def test_create_session_meta_writes_correct_json():
     assert "feature_flags" in meta
 
 
+_TOOL_SELECTION_KEYS = (
+    "TOPSAILAI_ENABLED_TOOLS",
+    "TOPSAILAI_DISABLED_TOOLS",
+    "TOPSAILAI_PLUGIN_TOOLS",
+    "TOPSAILAI_PLUGIN_SKILLS",
+    "TOPSAILAI_PLUGIN_INSTRUCTIONS",
+)
+
+
+def test_create_session_meta_records_tool_selection_verbatim(monkeypatch):
+    """The configured tool and plugin selection is stored exactly as given."""
+    configured = {
+        "TOPSAILAI_ENABLED_TOOLS": "cmd_tool;file_tool",
+        "TOPSAILAI_DISABLED_TOOLS": "ssh_tool",
+        "TOPSAILAI_PLUGIN_TOOLS": "plugins.tools",
+        "TOPSAILAI_PLUGIN_SKILLS": "/skills/a;/skills/b",
+        "TOPSAILAI_PLUGIN_INSTRUCTIONS": "plugins.instructions",
+    }
+    for key, value in configured.items():
+        monkeypatch.setenv(key, value)
+
+    path = session_meta.create_session_meta("s-tool-selection")
+    flags = _read_meta(path)["feature_flags"]
+
+    for key, value in configured.items():
+        assert flags[key] == value
+
+
+def test_create_session_meta_records_unset_tool_selection_as_empty(monkeypatch):
+    """An unset selection variable is recorded as an empty string, not a default."""
+    for key in _TOOL_SELECTION_KEYS:
+        monkeypatch.delenv(key, raising=False)
+
+    path = session_meta.create_session_meta("s-tool-selection-unset")
+    flags = _read_meta(path)["feature_flags"]
+
+    for key in _TOOL_SELECTION_KEYS:
+        assert flags[key] == ""
+
+
+def test_create_session_meta_keeps_boolean_flags_boolean(monkeypatch):
+    """Adding string selection entries must not change the boolean flag types."""
+    monkeypatch.setenv("TOPSAILAI_ENABLED_TOOLS", "cmd_tool")
+    monkeypatch.setenv("TOPSAILAI_INPUT_PIPE_ENABLED", "1")
+
+    path = session_meta.create_session_meta("s-tool-selection-types")
+    flags = _read_meta(path)["feature_flags"]
+
+    assert flags["TOPSAILAI_INPUT_PIPE_ENABLED"] is True
+    assert flags["TOPSAILAI_ENABLE_SESSION_TEE_OUT"] is True
+    assert flags["TOPSAILAI_ENABLE_SESSION_LOCK"] is False
+    assert flags["TOPSAILAI_ENABLED_TOOLS"] == "cmd_tool"
+
+
 def test_create_session_meta_without_agent():
     path = session_meta.create_session_meta("s-002")
     assert path is not None
