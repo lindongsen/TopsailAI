@@ -72,6 +72,8 @@ def list_skills() -> list[str]:
         # Scan subdirectories
         try:
             for item in os.listdir(base_path):
+                if item.startswith('.'):
+                    continue
                 item_path = os.path.join(base_path, item)
                 if os.path.isdir(item_path):
                     _scan_folder(item_path, current_depth + 1)

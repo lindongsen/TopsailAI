@@ -440,6 +440,8 @@ def get_skill_markdown_with_subfolders(parent_folder: str, recursion_depth=0) ->
         )
     result = ""
     for item in os.listdir(parent_folder):
+        if item.startswith('.'):
+            continue
         subfolder = os.path.join(parent_folder, item)
         if os.path.isdir(subfolder):
             sub_skill_info = parse_skill_folder(subfolder)
