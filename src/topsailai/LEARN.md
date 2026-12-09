@@ -1531,3 +1531,39 @@ platform cannot report it is the second half of the same mistake: a reader canno
 The explicit marker keeps the gap visible, and the fallback keeps the feature from crashing on
 a platform that lacks the option. Verified end-to-end with two real processes: victim pid
 48801 logged `caller=pid=48835 uid=0`, a genuinely different process.
+
+## A compiled entry's `__file__` is relative, so anchoring on it makes package roots depend on the working directory
+
+Trigger: the packaged `session_agent_driver` entry died with
+`ModuleNotFoundError: No module named 'topsailai.context'` on every installed node,
+while the same source entry worked. Cython embeds a **relative** filename
+(`strings <entry>` shows `topsailai/scripts/session_agent_driver/session_agent_driver.py`),
+so `Path(__file__).resolve()` resolves against the **current working directory**. The
+launcher starts the driver with `cwd={TOPSAILAI_HOME}`, so the `../..` chain that
+derives `SRC_DIR`/`PROJECT_DIR`/`CLI_DIR` always pointed outside the package tree.
+Measured on one binary with only `cwd` varied: driver directory `EXIT=0`,
+`/TopsailAI/src` `TypeError` at `module_tool.py:132`, `/tmp/zz` and
+`/root/.topsailai` `ModuleNotFoundError`.
+
+Action: anchor on `sys.argv[0]` (the absolute path the launcher execs, verified in
+`execve`) and fall back to `/proc/self/exe`, never on `__file__` alone. Apply the same
+anchor to every module that derives paths from its own location — here both
+`session_agent_driver.py` and `driver_reaper.py:107,366`. A compiled runtime also has
+no interpreter and no standalone reaper file, so the reaper child must re-enter the
+same binary with a `--reaper` flag that the entry dispatches before `argparse`; passing
+a script path makes argparse reject the child with `EXIT=2`.
+
+Why this prevents recurrence: the defect is invisible in a source checkout, because
+`__file__` is absolute there and the anchor is correct by accident. It also cannot be
+found by reading the code, because `Path(__file__).resolve()` is the ordinary spelling
+and the path arithmetic it feeds is itself correct — the deb installs to
+`./TopsailAI/src/`, so the installed absolute path computes exactly the right roots.
+Only the anchor is wrong, and only a run from a foreign `cwd` exposes it. Two further
+traps matter. First, the precedence must be `__file__` when absolute and `argv[0]` only
+when relative: preferring `argv[0]` unconditionally makes every imported module resolve
+to its host program, so under pytest the driver believes it lives in the venv — the
+negative control showed exactly `PosixPath('/usr/local/bin/pytest')`. Second, the
+`PYTHONPATH` variant of this failure (`TypeError` inside `list_sub_mods_name()`) is the
+same root cause, not an independent defect: adding the driver directory to `PYTHONPATH`
+makes the same binary exit 0, because `_configure_plugin_tools()` appends
+`plugins.tools`, which lives in the driver directory.

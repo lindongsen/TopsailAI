@@ -100,15 +100,65 @@ def register_exit_reaper():
     atexit.register(_spawn_reaper)
 
 
+def _resolve_module_path() -> Path:
+    """Return this module's own path without trusting the working directory.
+
+    An absolute ``__file__`` is authoritative and is used first, because a
+    module imported by another program (a test runner, for example) has an
+    unrelated ``sys.argv[0]``. A compiled module embeds a *relative*
+    ``__file__``, which resolves against the current working directory, so in
+    that case ``sys.argv[0]`` — the absolute path the launcher execs — is the
+    only trustworthy anchor.
+    """
+    module_file = globals().get("__file__")
+    if module_file:
+        candidate = Path(module_file)
+        if candidate.is_absolute():
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                resolved = None
+            if resolved is not None and resolved.is_file():
+                return resolved
+    argv0 = sys.argv[0] if sys.argv else ""
+    if argv0:
+        try:
+            resolved = Path(argv0).resolve()
+        except OSError:
+            resolved = None
+        if resolved is not None and resolved.is_file():
+            return resolved
+    if module_file:
+        return Path(module_file).resolve()
+    return Path.cwd() / "driver_reaper.py"
+
+
+def _runtime_is_compiled() -> bool:
+    """Return whether this process runs as a compiled binary.
+
+    A compiled installation exposes its own binary through ``sys.executable``
+    instead of a Python interpreter, so the reaper cannot be started as a
+    separate script file and must be dispatched through that binary.
+    """
+    executable = getattr(sys, "executable", "") or ""
+    return bool(executable) and not Path(executable).name.lower().startswith("python")
+
+
 def build_reaper_command(parent_pid, home, session_ids):
-    """Build the detached reaper command line for one parent process."""
-    return [
-        sys.executable,
-        str(Path(__file__).resolve()),
+    """Build the detached reaper command line for one parent process.
+
+    A source run starts the reaper module with the interpreter. A compiled run
+    has no interpreter and no standalone reaper file, so it re-enters the same
+    binary with ``--reaper`` and lets the entry dispatch to this module.
+    """
+    payload = [
         "--parent-pid", str(parent_pid),
         "--home", str(home),
         "--sessions", json.dumps(list(session_ids)),
     ]
+    if _runtime_is_compiled():
+        return [sys.executable, "--reaper"] + payload
+    return [sys.executable, str(_resolve_module_path())] + payload
 
 
 def _child_environment(home):
@@ -363,7 +413,7 @@ def _configure_child_logging(home):
 
 def _ensure_project_paths():
     """Make the framework importable when this module runs as a child process."""
-    script_dir = Path(__file__).resolve().parent
+    script_dir = _resolve_module_path().parent
     for path in (script_dir.parent.parent.parent, script_dir.parent.parent,
                  script_dir.parent.parent / "cli", script_dir):
         text = str(path)
