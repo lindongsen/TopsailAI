@@ -511,7 +511,7 @@ class TestGetExtraTools(unittest.TestCase):
     def test_get_extra_tools_with_tools(self, mock_env_reader, mock_read, mock_exists):
         """Verify get_extra_tools reads and formats tool prompts."""
         from topsailai.prompt_hub.prompt_tool import get_extra_tools
-        mock_env_reader.get_list_str.return_value = "tool1.md;tool2.md"
+        mock_env_reader.get_list_str.return_value = ["tool1.md", "tool2.md"]
         mock_exists.return_value = True
         mock_read.side_effect = ["tool content 1", "tool content 2"]
         result = get_extra_tools()
@@ -519,6 +519,67 @@ class TestGetExtraTools(unittest.TestCase):
         self.assertIn("tool content 1", result)
         self.assertIn("tool content 2", result)
         self.assertIn("# Extra Tools End", result)
+
+    def test_get_extra_tools_reads_real_environment_value(self):
+        """Verify a real environment value reaches the prompt without a mock.
+
+        Every other test in this class replaces EnvReaderInstance, so the
+        double decides the type of the value. That is how a real crash
+        survived a green suite: the doubles returned a string while
+        get_list_str returns list[str]. This test sets the real variable and
+        reads it through the real reader, so the type is production's.
+        """
+        import tempfile
+        from topsailai.prompt_hub.prompt_tool import get_extra_tools
+
+        with tempfile.TemporaryDirectory() as folder:
+            first = os.path.join(folder, "first.md")
+            second = os.path.join(folder, "second.md")
+            with open(first, "w", encoding="utf-8") as fd:
+                fd.write("first remote tool doc")
+            with open(second, "w", encoding="utf-8") as fd:
+                fd.write("second remote tool doc")
+
+            with patch.dict(
+                os.environ,
+                {"TOPSAILAI_PROMPT_EXTRA_TOOLS": f"{first};{second}"},
+                clear=False,
+            ):
+                os.environ.pop("EXTRA_TOOLS", None)
+                result = get_extra_tools()
+
+        self.assertIn("# Extra Tools Start", result)
+        self.assertIn("first remote tool doc", result)
+        self.assertIn("second remote tool doc", result)
+        self.assertIn("# Extra Tools End", result)
+
+    def test_get_extra_tools_accepts_legacy_variable_name(self):
+        """Verify the legacy EXTRA_TOOLS name still supplies the file list."""
+        import tempfile
+        from topsailai.prompt_hub.prompt_tool import get_extra_tools
+
+        with tempfile.TemporaryDirectory() as folder:
+            legacy = os.path.join(folder, "legacy.md")
+            with open(legacy, "w", encoding="utf-8") as fd:
+                fd.write("legacy remote tool doc")
+
+            with patch.dict(os.environ, {"EXTRA_TOOLS": legacy}, clear=False):
+                os.environ.pop("TOPSAILAI_PROMPT_EXTRA_TOOLS", None)
+                result = get_extra_tools()
+
+        self.assertIn("legacy remote tool doc", result)
+
+    def test_get_extra_tools_returns_empty_for_blank_value(self):
+        """Verify a set-but-empty variable yields no prompt section."""
+        from topsailai.prompt_hub.prompt_tool import get_extra_tools
+
+        with patch.dict(
+            os.environ, {"TOPSAILAI_PROMPT_EXTRA_TOOLS": ""}, clear=False
+        ):
+            os.environ.pop("EXTRA_TOOLS", None)
+            result = get_extra_tools()
+
+        self.assertEqual(result, "")
 
 
 class TestModuleExports(unittest.TestCase):

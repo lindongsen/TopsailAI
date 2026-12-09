@@ -672,11 +672,13 @@ TOPSAILAI_CMD_ENV_KEYS=""
 # Example (files): '/path/to/rules_a.json;/path/to/rules_b.json'
 # TOPSAILAI_TOOL_APPROVAL_RULES=
 
-# Extra Tools
-# Additional external tools to include in the agent's toolset
+# Prompt Extra Tools
+# Markdown files whose content is appended to the tool prompt to advertise
+# tools implemented outside this process. This registers no callable, so a
+# separate executor must exist for every advertised name.
 # Format: File paths separated by semicolons (';')
 # Each tool should be defined in a separate Markdown (.md) file
-TOPSAILAI_EXTRA_TOOLS=""
+TOPSAILAI_PROMPT_EXTRA_TOOLS=""
 
 # Plugin Tools
 # External plugin tools to dynamically load

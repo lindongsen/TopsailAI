@@ -21,15 +21,17 @@ def get_extra_prompt() -> str:
     return prompt_content
 
 def get_extra_tools():
-    """
-    return string for prompt content of extra tools
+    """Return the prompt section that advertises externally implemented tools.
+
+    The file list comes from TOPSAILAI_PROMPT_EXTRA_TOOLS, with the legacy
+    EXTRA_TOOLS name as a fallback. Each entry is a Markdown file whose content
+    is appended between the Extra Tools markers. This only advertises a tool to
+    the model; it registers no callable, so a separate executor must exist for
+    every advertised name.
     """
     result = ""
-    extra_tools = env_tool.EnvReaderInstance.get_list_str("TOPSAILAI_EXTRA_TOOLS", separator='') or \
+    extra_tools = env_tool.EnvReaderInstance.get_list_str("TOPSAILAI_PROMPT_EXTRA_TOOLS", separator='') or \
         env_tool.EnvReaderInstance.get_list_str("EXTRA_TOOLS", separator='')
-    if extra_tools:
-        # split by ';'
-        extra_tools = extra_tools.split(';')
     for tool_prompt_file in extra_tools or []:
         tool_prompt_file = tool_prompt_file.strip()
         if not tool_prompt_file:

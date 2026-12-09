@@ -148,7 +148,7 @@ The legacy aliases `PLUGIN_TOOLS`, `ENABLED_TOOLS`, and `DISABLED_TOOLS` remain 
 
 ### Prompt-only extra tools
 
-`TOPSAILAI_EXTRA_TOOLS` is different from `TOPSAILAI_PLUGIN_TOOLS`. It is a semicolon-separated list of Markdown files read by `prompt_hub/prompt_tool.py` and appended between `Extra Tools` markers in the prompt.
+`TOPSAILAI_PROMPT_EXTRA_TOOLS` is different from `TOPSAILAI_PLUGIN_TOOLS`. It is a semicolon-separated list of Markdown files read by `prompt_hub/prompt_tool.py` and appended between `Extra Tools` markers in the prompt.
 
 This mechanism advertises externally available tools to the model but does not register a Python callable. A separate execution integration must exist for any advertised name. The legacy `EXTRA_TOOLS` variable is a fallback.
 
@@ -500,7 +500,7 @@ Use the narrowest mechanism matching the requirement:
 | Requirement | Preferred mechanism |
 |---|---|
 | Add an agent-callable Python function | External tool package through `TOPSAILAI_PLUGIN_TOOLS` |
-| Advertise a tool implemented outside this process | Prompt-only file through `TOPSAILAI_EXTRA_TOOLS`, paired with a real executor |
+| Advertise a tool implemented outside this process | Prompt-only file through `TOPSAILAI_PROMPT_EXTRA_TOOLS`, paired with a real executor |
 | Add prompt content from files, text, or generated stdout | Prompt composition inputs or `TOPSAILAI_OBTAIN_*_PROMPT_SCRIPT` |
 | Add a user-facing `/` command | Instruction package through `TOPSAILAI_PLUGIN_INSTRUCTIONS` |
 | Add reusable agent guidance and scripts | Skill folder through `TOPSAILAI_PLUGIN_SKILLS` |
