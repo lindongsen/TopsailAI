@@ -89,6 +89,7 @@ def test_create_session_meta_writes_correct_json():
 _TOOL_SELECTION_KEYS = (
     "TOPSAILAI_ENABLED_TOOLS",
     "TOPSAILAI_DISABLED_TOOLS",
+    "TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS",
     "TOPSAILAI_PLUGIN_TOOLS",
     "TOPSAILAI_PLUGIN_SKILLS",
     "TOPSAILAI_PLUGIN_INSTRUCTIONS",
@@ -100,6 +101,7 @@ def test_create_session_meta_records_tool_selection_verbatim(monkeypatch):
     configured = {
         "TOPSAILAI_ENABLED_TOOLS": "cmd_tool;file_tool",
         "TOPSAILAI_DISABLED_TOOLS": "ssh_tool",
+        "TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS": "agent_tool;human_tool",
         "TOPSAILAI_PLUGIN_TOOLS": "plugins.tools",
         "TOPSAILAI_PLUGIN_SKILLS": "/skills/a;/skills/b",
         "TOPSAILAI_PLUGIN_INSTRUCTIONS": "plugins.instructions",
@@ -138,6 +140,25 @@ def test_create_session_meta_keeps_boolean_flags_boolean(monkeypatch):
     assert flags["TOPSAILAI_ENABLE_SESSION_TEE_OUT"] is True
     assert flags["TOPSAILAI_ENABLE_SESSION_LOCK"] is False
     assert flags["TOPSAILAI_ENABLED_TOOLS"] == "cmd_tool"
+
+
+def test_create_session_meta_records_instance_scoped_exclusion_separately(monkeypatch):
+    """The per-agent exclusion is recorded independently of the process-wide one.
+
+    ``TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS`` removes tools from a single
+    agent instance, while ``TOPSAILAI_DISABLED_TOOLS`` removes them from the
+    process-wide registry. Recording only one of them would make a session
+    whose tools were narrowed by the instance-scoped variable look identical
+    to a session that was never narrowed at all.
+    """
+    monkeypatch.setenv("TOPSAILAI_DISABLED_TOOLS", "ssh_tool")
+    monkeypatch.setenv("TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS", "agent_tool;human_tool")
+
+    path = session_meta.create_session_meta("s-tool-selection-instance")
+    flags = _read_meta(path)["feature_flags"]
+
+    assert flags["TOPSAILAI_DISABLED_TOOLS"] == "ssh_tool"
+    assert flags["TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS"] == "agent_tool;human_tool"
 
 
 def test_create_session_meta_without_agent():

@@ -223,6 +223,10 @@ def _get_tool_selection() -> dict:
     The values are recorded exactly as configured, so an unset variable is
     stored as an empty string instead of an inferred default. The tool loader
     owns those defaults, and duplicating them here would let the two drift.
+
+    ``TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS`` is recorded alongside the
+    process-wide selection variables because it decides which tools a single
+    agent instance receives, and it can differ between agents in one process.
     """
     return {
         "TOPSAILAI_ENABLED_TOOLS": env_tool.EnvReaderInstance.get(
@@ -230,6 +234,9 @@ def _get_tool_selection() -> dict:
         ) or "",
         "TOPSAILAI_DISABLED_TOOLS": env_tool.EnvReaderInstance.get(
             "TOPSAILAI_DISABLED_TOOLS", ""
+        ) or "",
+        "TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS", ""
         ) or "",
         "TOPSAILAI_PLUGIN_TOOLS": env_tool.EnvReaderInstance.get(
             "TOPSAILAI_PLUGIN_TOOLS", ""

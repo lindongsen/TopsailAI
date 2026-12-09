@@ -843,8 +843,26 @@ TOPSAILAI_SANDBOX_ACTIVE=""
 # CLI Configuration
 # =============================================================================
 
-# Format: Tool names separated by semicolons (';')
-# TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS="agent_tool"
+# Tools excluded from the agent instance being created, separated by ';'.
+# Prefix matching applies, so "file" excludes every "file_tool-*" entry.
+# This narrows one agent only; TOPSAILAI_DISABLED_TOOLS removes tools from the
+# whole process instead. The excluded tool's usage text is also withheld from
+# that agent's tool prompt.
+#
+# Three states, and empty is not the same as unset:
+#   unset  -> the caller-supplied exclusion list is used
+#   ""     -> nothing is excluded, the caller-supplied list is discarded
+#   names  -> the configured names are excluded, the caller list is discarded
+#
+# The variable intentionally outranks the caller-supplied list, including when
+# it is empty, so an operator can narrow or clear an agent's exclusions without
+# editing the code that creates it. Only ';' separates names; a comma is not a
+# separator here, unlike TOPSAILAI_DISABLED_TOOLS.
+#
+# The non-interactive session driver always appends agent_tool, human_tool and
+# file_tool for the agents it starts.
+# Example: TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS="agent_tool;human_tool"
+TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS=""
 
 # DONOT SET IT, only for runtime
 TOPSAILAI_USER_MESSAGE=""

@@ -370,8 +370,26 @@ Confinement cannot be entered when the process already runs inside a user namesp
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` | `""` | Tool names to disable in CLI agent chat, separated by `;`. Example: `agent_tool`. |
+| `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` | `""` | Tool names excluded from the agent instance being created, separated by `;`. Prefix matching applies, so `file` excludes every `file_tool-*` entry. Unlike `TOPSAILAI_DISABLED_TOOLS`, which removes tools from the process-wide registry, this narrows only one agent and can differ between agents in the same process. See [Per-Agent Tool Exclusion](#per-agent-tool-exclusion). |
 | `TOPSAILAI_USER_MESSAGE` | `""` | Runtime only. User message passed to the agent. Do not set manually. |
+
+### Per-Agent Tool Exclusion
+
+`TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` decides which tools one agent instance receives. The excluded tools stay registered in the process, so other agents created afterwards still receive them. The exclusion also removes the tool's usage text from that agent's tool prompt, so the model is never told about a tool it cannot call.
+
+The variable has three distinct states, and the empty state is not the same as the unset state:
+
+| State | Effect |
+|-------|--------|
+| Unset | The caller-supplied exclusion list is used. |
+| Set to an empty string | Nothing is excluded, and the caller-supplied list is discarded. |
+| Set to one or more names | The configured names are excluded, and the caller-supplied list is discarded. |
+
+The environment variable intentionally takes precedence over the caller-supplied exclusion list, including when it is set to an empty string. This is the one documented exception to the general rule that a function parameter outranks an environment variable: the variable expresses a deployment-level decision about what an agent may do, so an operator must be able to narrow an agent without editing the code that creates it, and must be able to clear a code-level exclusion without changing that code either.
+
+Only `;` separates names. A comma is not a separator here, so `a,b` is read as the single name `a,b` and matches nothing; this differs from `TOPSAILAI_DISABLED_TOOLS`, which also accepts commas. An unmatched name is ignored silently rather than reported.
+
+The non-interactive session driver always excludes `agent_tool`, `human_tool`, and `file_tool` for the agents it starts, appending them to whatever this variable already contains. Those three are withheld because a background analysis process has no operator to answer a question, must not spawn further agents, and must not modify user files.
 
 ## Hook Configuration
 

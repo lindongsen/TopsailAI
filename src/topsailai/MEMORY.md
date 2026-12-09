@@ -206,3 +206,11 @@ timing are all under the test's control, while everything the test is actually
 about remains real. The tmux requirement is not cosmetic: an interactive agent
 reads from a terminal, so a plain subprocess hangs, loses prompts, or exits on
 EOF, and the resulting evidence would not describe the path a human uses.
+
+## The per-agent tool exclusion variable intentionally outranks the function parameter
+
+Trigger: `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` overrides the `disabled_tools` parameter of `get_ai_agent()`, including when it is set to an empty string, which contradicts the general project rule that a parameter takes precedence over an environment variable. The Human reviewed this and decided on 2026-12-09: "环境变量压过参数"是有意为之，更新文档.
+
+Action: treat the precedence as intended behaviour and document it; do not "fix" it into parameter-first. The variable expresses a deployment-level decision about what an agent may do, so an operator must be able to narrow an agent without editing the code that creates it, and must be able to clear a code-level exclusion without changing that code either. Record the three states explicitly, because the empty state is not the same as the unset state: unset uses the caller-supplied list, an empty string excludes nothing and discards the caller list, and a non-empty value excludes the configured names and discards the caller list.
+
+Why this prevents recurrence: the general rule is correct for ordinary configuration, so a future reader who finds this exception will read it as a defect and "repair" it, silently removing the operator's ability to override a code-level exclusion. Writing the exception down with its reason keeps the general rule intact while making the deliberate deviation visible. The empty-string state is the part most likely to be misread, because a guard written as `if env_value:` collapses it into the unset case and changes behaviour without any visible error.
