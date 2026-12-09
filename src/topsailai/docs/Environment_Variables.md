@@ -299,7 +299,7 @@ For team agents, the effective offset is resolved in this order:
 | `TOPSAILAI_FILE_WHITE_LIST_NO_TRUNCATE_EXT` | `""` | White list of file extensions that should not be truncated, separated by `;`. |
 | `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | `""` | Script for obtaining the system prompt. |
 | `TOPSAILAI_OBTAIN_TOOL_PROMPT_SCRIPT` | `""` | Script for obtaining the tool prompt. |
-| `TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN` | `300000` | Maximum return result size of a tool call in bytes (default 300KB). |
+| `TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN` | `100000` | Maximum return result size of a tool call in bytes (default 100KB). |
 | `TOPSAILAI_SUBAGENT_TOOL_AVAILABLE_LLMS` | `""` | Available LLMs for the subagent tool. |
 | `TOPSAILAI_SUBAGENT_TOOL_PROMPT` | `""` | Prompt for the subagent tool. |
 | `TOPSAILAI_SUBAGENT_SYSTEM_PROMPT` | `""` | System prompt for subagents. |
