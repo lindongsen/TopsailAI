@@ -214,3 +214,29 @@ Trigger: `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` overrides the `disabled_tools
 Action: treat the precedence as intended behaviour and document it; do not "fix" it into parameter-first. The variable expresses a deployment-level decision about what an agent may do, so an operator must be able to narrow an agent without editing the code that creates it, and must be able to clear a code-level exclusion without changing that code either. Record the three states explicitly, because the empty state is not the same as the unset state: unset uses the caller-supplied list, an empty string excludes nothing and discards the caller list, and a non-empty value excludes the configured names and discards the caller list.
 
 Why this prevents recurrence: the general rule is correct for ordinary configuration, so a future reader who finds this exception will read it as a defect and "repair" it, silently removing the operator's ability to override a code-level exclusion. Writing the exception down with its reason keeps the general rule intact while making the deliberate deviation visible. The empty-string state is the part most likely to be misread, because a guard written as `if env_value:` collapses it into the unset case and changes behaviour without any visible error.
+
+## A compiled install must be supported; never fall back to shipping the source entry
+
+Trigger: the packaged `session_agent_driver` entry failed on every installed node with
+`ModuleNotFoundError`, and the first recommendation was to ship the `.py` entry alongside
+the compiled one. The Human rejected that direction on 2026-12-09 by asking
+"session_agent_driver.py 不能编译吗？一定要源码吗", which established that a compiled
+installation is the supported form and that the defect must be fixed inside it.
+
+Action: treat "the compiled entry cannot work" as a defect to repair, not as a reason to
+distribute source. Anchor self-location on `sys.argv[0]` (falling back to
+`/proc/self/exe`), never on `__file__` alone, because a compiled entry embeds a *relative*
+`__file__` that resolves against the working directory. When a compiled runtime has no
+interpreter and no standalone module file, re-enter the same binary with an explicit flag
+(`--reaper`) and dispatch it before argument parsing, instead of handing a script path to
+`sys.executable`. Shipping the `.py` entry stays available only as an emergency rollback,
+and it additionally requires `TOPSAILAI_CLI_SESSION_DRIVER_PYTHON`, because the launcher
+refuses a compiled runtime with no interpreter.
+
+Why this prevents recurrence: the source entry works, so "ship the source" looks like the
+cheap fix and passes every local test, while it silently converts every node from a
+compiled install back to a source install and defeats the packaging pipeline. The
+compiled form is also the only form that proves the packaging works, so a fallback to
+source hides packaging defects permanently. Recording the decision keeps a future reader
+from re-proposing the same rollback as a fix, and the anchor rule is what makes the
+compiled form actually correct rather than merely present.
