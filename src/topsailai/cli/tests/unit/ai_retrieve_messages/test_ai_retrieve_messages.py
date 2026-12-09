@@ -330,5 +330,76 @@ class TestMainJson(unittest.TestCase):
         self.assertIn("database error", stderr.getvalue())
 
 
+class TestMainSessionNotFound(unittest.TestCase):
+    """An absent session must not be reported as an empty history.
+
+    A session that was never created and a session that exists with no stored
+    messages both retrieve zero messages, so the exit status is the only signal
+    that separates them. These tests pin that separation on both output paths.
+    """
+
+    @patch("ai_retrieve_messages.print_context_messages")
+    @patch("ai_retrieve_messages.get_session_manager")
+    def test_absent_session_exits_with_not_found(self, mock_get_manager, mock_print):
+        """An absent session exits with the not-found status, not success."""
+        mock_manager = MagicMock()
+        mock_manager.get_session.return_value = None
+        mock_get_manager.return_value = mock_manager
+
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            with self.assertRaises(SystemExit) as cm:
+                ai_retrieve_messages.main(["abc123"])
+
+        self.assertEqual(cm.exception.code, ai_retrieve_messages._SESSION_NOT_FOUND)
+        self.assertIn("Session not found: abc123", stdout.getvalue())
+        mock_manager.retrieve_messages.assert_not_called()
+        mock_print.assert_not_called()
+
+    @patch("ai_retrieve_messages.get_session_manager")
+    def test_absent_session_json_keeps_stdout_clean(self, mock_get_manager):
+        """In JSON mode the not-found diagnostic goes to stderr, not stdout."""
+        mock_manager = MagicMock()
+        mock_manager.get_session.return_value = None
+        mock_get_manager.return_value = mock_manager
+
+        with patch("sys.stdout", new_callable=io.StringIO) as stdout:
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as cm:
+                    ai_retrieve_messages.main(["abc123", "--json"])
+
+        self.assertEqual(cm.exception.code, ai_retrieve_messages._SESSION_NOT_FOUND)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("Session not found: abc123", stderr.getvalue())
+
+    @patch("ai_retrieve_messages.print_context_messages")
+    @patch("ai_retrieve_messages.get_session_manager")
+    def test_existing_empty_session_still_succeeds(self, mock_get_manager, mock_print):
+        """A session that exists with no messages stays a successful empty read."""
+        mock_manager = MagicMock()
+        mock_manager.get_session.return_value = MagicMock()
+        mock_manager.retrieve_messages.return_value = []
+        mock_get_manager.return_value = mock_manager
+
+        ai_retrieve_messages.main(["abc123"])
+
+        mock_manager.retrieve_messages.assert_called_once_with("abc123")
+        mock_print.assert_called_once_with([], content_max_length=None)
+
+    @patch("ai_retrieve_messages.get_session_manager")
+    def test_existence_probe_uses_the_same_connection(self, mock_get_manager):
+        """The probe reuses the manager built from the given connection string."""
+        mock_manager = MagicMock()
+        mock_manager.get_session.return_value = None
+        mock_get_manager.return_value = mock_manager
+
+        with patch("sys.stdout", new_callable=io.StringIO):
+            with self.assertRaises(SystemExit):
+                ai_retrieve_messages.main(["abc123", "sqlite:///custom.db"])
+
+        mock_get_manager.assert_called_once_with("sqlite:///custom.db")
+        mock_manager.get_session.assert_called_once_with("abc123")
+
+
+
 if __name__ == "__main__":
     unittest.main()
