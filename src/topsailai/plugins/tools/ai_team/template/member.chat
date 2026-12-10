@@ -1,0 +1,51 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: YYYY-MM-DD
+# Purpose: Launch a team_chat instance for this member.
+#
+# Usage:
+#   1. Copy this file to your team directory, e.g.:
+#        cp template/member.chat team_example/alice.chat
+#   2. Replace the placeholders below with concrete values.
+#   3. Make the file executable:
+#        chmod +x team_example/alice.chat
+#   4. Run it:
+#        ./team_example/alice.chat
+#
+# This launcher is intentionally minimal. Most configuration should live in the
+# corresponding .member profile and .values file; use this script only for
+# member-specific model overrides or runtime flags.
+#
+# Note on sessions:
+#   team_chat relies on the caller's SESSION_ID environment variable to attach
+#   to an existing session. It does not use TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE
+#   (that flag is specific to team_agent launchers).
+
+# Active exported variables: keep this block contiguous.
+
+# Required: model used by team_chat for this member.
+# Examples: DeepSeek-V3.2, Kimi-K2.5, GPT-4o
+export OPENAI_MODEL="REPLACE_WITH_MODEL_NAME"
+
+# Optional: custom API base URL. Uncomment and set only when using a private
+# or local endpoint.
+# export OPENAI_API_BASE="https://openapi.example.com/v1"
+
+# Optional: enable native tool calls for models that support them.
+# The canonical TopsailAI name is TOPSAILAI_USE_TOOL_CALLS.
+# export TOPSAILAI_USE_TOOL_CALLS=0
+
+# Optional: first-byte timeout for streaming LLM responses (seconds).
+# export TOPSAILAI_LLM_FIRST_BYTE_TIMEOUT=300
+
+# Optional: context-management thresholds. Uncomment to override team defaults.
+# export CONTEXT_MESSAGES_SLIM_THRESHOLD_LENGTH=100
+# export CONTEXT_MESSAGES_SLIM_THRESHOLD_TOKENS=27000
+# export TOPSAILAI_CONTEXT_MESSAGES_QUANTITY_THRESHOLD=37
+
+# Optional: team session head/tail offset for context truncation.
+# export TOPSAILAI_TEAM_SESSION_HEAD_AND_TAIL_OFFSET=3
+
+# Launch team_chat, forwarding any extra arguments.
+team_chat "$@"

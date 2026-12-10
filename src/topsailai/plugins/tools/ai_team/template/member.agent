@@ -1,0 +1,54 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: YYYY-MM-DD
+# Purpose: Launch a team_agent instance for member {{MEMBER_ID}}.
+# Usage: Copy this file to <team>/<member-id>.agent, replace {{...}} placeholders,
+#        make it executable (chmod +x), and run it.
+
+# Capture the task arguments so we can optionally prepend a context-connection
+# message injected by the team manager.
+_TASK="$@"
+
+# Optional: prepend a context-connection message from the team manager.
+# Uncomment and customize the fallback if the manager does not provide one.
+# [ -n "${TOPSAILAI_TEAM_AGENT_CTX_CONN_MSG}" ] || \
+#   TOPSAILAI_TEAM_AGENT_CTX_CONN_MSG="Focus on the present:"
+#
+# [ -n "${TOPSAILAI_TEAM_AGENT_CTX_CONN_MSG}" ] && \
+#   _TASK="${TOPSAILAI_TEAM_AGENT_CTX_CONN_MSG} ${_TASK}"
+
+# Active environment variables for this member.
+# Keep this block contiguous; the last variable must NOT end with a backslash.
+OPENAI_MODEL="{{OPENAI_MODEL}}" \
+OPENAI_API_BASE="{{OPENAI_API_BASE}}" \
+TOPSAILAI_USE_TOOL_CALLS="{{TOPSAILAI_USE_TOOL_CALLS}}" \
+TOPSAILAI_PLUGIN_SKILLS="{{TOPSAILAI_PLUGIN_SKILLS}}" \
+TOPSAILAI_DISABLED_TOOLS="{{TOPSAILAI_DISABLED_TOOLS}}" \
+TOPSAILAI_ENABLED_TOOLS="{{TOPSAILAI_ENABLED_TOOLS}}" \
+TOPSAILAI_SANDBOX_SETTINGS="{{TOPSAILAI_SANDBOX_SETTINGS}}" \
+team_agent "${_TASK}"
+
+# Recommended alternative: keep the variables above in a sibling
+# <member-id>.env file and let this launcher stay generic. Replace the inline
+# block above with the following lines, then create <member-id>.env next to
+# this launcher and put the KEY=value assignments there.
+#
+# _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# set -a
+# # shellcheck source=<member-id>.env
+# source "${_SCRIPT_DIR}/<member-id>.env"
+# set +a
+#
+# team_agent "${_TASK}"
+
+# Optional variables: uncomment and adjust as needed.
+#
+# TOPSAILAI_LLM_FIRST_BYTE_TIMEOUT=300
+# TOPSAILAI_TEAM_SESSION_HEAD_AND_TAIL_OFFSET=3
+#
+# Tool/sandbox variable names: this template uses the canonical
+# TOPSAILAI_-prefixed forms (TOPSAILAI_DISABLED_TOOLS, TOPSAILAI_ENABLED_TOOLS,
+# TOPSAILAI_SANDBOX_SETTINGS). Some legacy team launchers may still use the
+# short forms (DISABLED_TOOLS, ENABLED_TOOLS, SANDBOX_SETTINGS); update them
+# if your runtime expects the prefixed form.

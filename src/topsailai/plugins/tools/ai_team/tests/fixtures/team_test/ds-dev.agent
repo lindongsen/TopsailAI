@@ -1,0 +1,16 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-01-20
+# Purpose:
+# trap "trap - SIGTERM && kill -- -$$" SIGINT SIGTERM EXIT
+
+# Load member environment variables from ds-dev.env in the same folder.
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+set -a
+# shellcheck source=ds-dev.env
+source "${_SCRIPT_DIR}/ds-dev.env"
+set +a
+
+team_agent "$@"
+

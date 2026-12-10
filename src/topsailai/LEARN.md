@@ -1604,3 +1604,27 @@ is a configuration value whose wrong form fails open: an empty registry looks
 exactly like a correctly configured run with the plugin disabled, so every
 assertion about "the plugin is not loaded" still passes. Only a positive assertion
 that the expected tools are present distinguishes the two.
+
+## A copied `__pycache__` embeds the source path, so deleting the original breaks the moved tree
+
+Trigger: after moving the `ai_team` plugin workspace into
+`plugins/tools/ai_team` and deleting the original `/work/topsailai-plugins/ai_team`,
+the plugin BDD suite failed during collection with `FileNotFoundError` naming a
+feature file under the **deleted** path. The feature files themselves were present
+and correct. The cause was the copied `__pycache__` directories: a `.pyc` records
+the absolute `co_filename` of the source it was compiled from, and pytest-bdd
+resolves a feature file relative to the step module's `__file__` as recorded in
+that cache, so the interpreter read the old location out of the bytecode.
+
+Action: delete every `__pycache__` directory as part of any tree move, before
+running the suite, and re-run the suite **after** the original tree is gone rather
+than only before. A move that is verified while both trees still exist cannot
+expose this, because the stale path still resolves.
+
+Why this prevents recurrence: the failure appears only in the window between
+"original deleted" and "cache regenerated", and it points at a missing feature file
+rather than at a stale cache, so the natural reaction is to look for a lost file or
+a wrong path constant. Both trees existing during verification is exactly the state
+that hides it, which is why the deletion must be part of the verification sequence
+instead of a cleanup step afterwards. The same trap applies to any tool that
+derives a path from `__file__` inside cached bytecode, not only to pytest-bdd.

@@ -1,0 +1,35 @@
+# Member context prompt for ai_team members.
+# Copy this file to your team directory as <member-id>.values and customize.
+# This file is injected into the member's prompt as supplementary background
+# information. It is NOT an environment-variable file; agent runtime settings
+# (TOPSAILAI_*, OPENAI_*, etc.) belong in the .agent and .chat launcher files.
+
+## Project context
+
+<!-- Describe the project or task domain the member is working in. -->
+<!-- Example: We are building a cloud-native automation platform. -->
+
+## Conventions the member should follow
+
+<!-- List coding, writing, or workflow conventions the member should respect. -->
+<!-- Example: Prefer English for all code comments and documentation. -->
+<!-- Example: Use environment variables with the TOPSAILAI_ prefix. -->
+
+## Communication style
+
+<!-- Describe how the member should express itself. -->
+<!-- Example: Be concise, ask clarifying questions when requirements are ambiguous. -->
+
+## Domain knowledge to keep in mind
+
+<!-- Add background knowledge that helps the member do its work. -->
+<!-- Example: The team uses Python for backend services and Go for CLI tools. -->
+
+## Reference documents
+
+<!-- List documents the member should consult when relevant. -->
+<!-- Example: ./docs/API.md, ./docs/Environment_Variables.md -->
+
+## Additional notes
+
+<!-- Any other supplementary context or reminders. -->
