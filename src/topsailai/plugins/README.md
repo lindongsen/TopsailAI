@@ -16,4 +16,6 @@ Both bundled modules default to disabled. Set `TOPSAILAI_ENABLED_TOOLS` to `agen
 
 Run `make test` from this workspace, or `make plugins-test` from the core workspace. Separate targets are `test-unit` and `test-bdd`. The core aggregate unit and BDD targets also invoke these suites. Test artifacts go under the core workspace's `.tmp/plugins-workspace/` directory; no model service is contacted.
 
-Plugin export, discovery and file-reading tests live in `tests/`. Core helper tests remain in the core test tree. The plugin Makefile puts `tools/` on the test import path so tests import individual tool modules without importing the workspace as a package.
+Plugin export, discovery and file-reading tests live in `tests/<category>/`, one folder per plugin category (`tests/tools/`, `tests/hooks/`, ...). Core helper tests remain in the core test tree. The plugin Makefile puts `tools/` and every category folder on the test import path so tests import individual tool modules without importing the workspace as a package.
+
+The categorization convention — folder layout, the unit/BDD filename split, how to add a category, and where a shared helper belongs — lives in [tests/README.md](./tests/README.md).

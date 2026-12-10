@@ -9,7 +9,8 @@ from topsailai.utils.env_tool import resolve_python_interpreter
 
 def inspect_plugin(storage, configured, enabled="*", disabled=""):
     """Inspect the real registry and prompts in a fresh process without LLM I/O."""
-    root = Path(__file__).resolve().parents[2]
+    # plugins/tests/<category>/plugin_harness.py -> the topsailai package root.
+    root = Path(__file__).resolve().parents[3]
     storage = Path(storage)
     storage.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items()

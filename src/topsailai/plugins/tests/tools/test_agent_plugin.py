@@ -61,6 +61,7 @@ def test_workspace_has_no_package_initializers():
     """Keep plugin discovery independent of package marker files."""
     from pathlib import Path
 
-    workspace = Path(__file__).resolve().parents[1]
+    # plugins/tests/<category>/test_*.py -> the plugin workspace root.
+    workspace = Path(__file__).resolve().parents[2]
     assert not (workspace / "__init__.py").exists()
     assert not (workspace / "tools" / "__init__.py").exists()
