@@ -11,6 +11,21 @@ These tools will be called by the AI agent.
 | `jev_tool.py` | `evaluate` | Evaluate typed JEV questions against bounded Agent2LLM user, assistant, and paired tool context while excluding system messages. |
 | `self_tool.py` | `get_self_info` | Report the agent's own runtime identity and work details by reading its session metadata file, including absolute paths of related session files. |
 
+## External Plugin Tools
+
+A tool module does not have to live in this folder. `TOPSAILAI_PLUGIN_TOOLS` points at one or more
+external plugin roots, and each root's direct child modules that export `TOOLS` are registered
+alongside the built-in tools.
+
+A plugin root is imported as a Python package whose name is the **folder name**, so the folder name
+must not already resolve to another package or module. A colliding name loads nothing and reports
+nothing, which is the one failure in this area that produces no error.
+
+The full contract — folder rules, the folder-name constraint and how to diagnose a missing plugin
+tool, `FLAG_TOOL_ENABLED` and allowlist interaction, the `{module}-{function}` naming rule, and a
+worked example — lives in
+[docs/cookbook/tool/External_Custom_Tools.md](../docs/cookbook/tool/External_Custom_Tools.md).
+
 ## Variables & Functions
 
 - TOOLS: required, dict, func_name=func_call
