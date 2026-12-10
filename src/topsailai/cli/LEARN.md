@@ -1846,3 +1846,36 @@ neighbouring appender: the skill mounts are read-only because they are shared
 between projects, while a first-level home link is private to one operator and is
 written by the tool that owns it, so reusing the read-only mode would have turned
 a visibility bug into a write failure.
+
+## A test that patches a symbol the module never imports proves nothing
+
+### Trigger
+
+The first version of `test_build_report_never_initializes_a_session` patched
+`topsailai.workspace.session_identity.initialize_session_id` with a
+`side_effect=AssertionError` and asserted nothing else. It passed, and it would
+have passed even if the command had created a full session, because
+`cli_topsailai/agent_info.py` never imports or calls that symbol — `grep` for
+`initialize_session_id` in the module returned no hit at all.
+
+### Action taken
+
+Replaced it with `test_build_report_passes_no_session_identity_to_the_agent`,
+which asserts the call the module actually makes: `get_ai_agent` is called once,
+its kwargs are exactly `{agent_type, agent_role, agent_name}`, and no kwarg name
+contains `session`. Proved sensitivity with a negative control that injected
+`session_id="injected"` into the real call site: exactly that one test went red
+while the other 12 stayed green, then restored the file and confirmed
+`grep -c` returned 0 and `ast.parse` reported OK.
+
+### Why this prevents recurrence
+
+A `patch(..., side_effect=AssertionError)` only fires if the patched name is
+resolved through that module path at call time. When the module under test never
+touches the symbol, the patch installs a trap nobody can step in, so the test
+reports success for a guarantee it never checked — the most dangerous kind of
+green, because it also discourages anyone from adding the real check. Before
+trusting such a test, grep the module for the patched name; if it is absent, the
+test is decoration. Then pin the contract at the seam the module really uses
+(the call arguments) and prove the assertion is sensitive by making the defect
+real and watching exactly that test fail.
