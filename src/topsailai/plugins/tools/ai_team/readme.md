@@ -292,6 +292,19 @@ ln -s "$(command -v topsailai_agent_team)" ./topsailai_agent_team.team_dev
 
 Direct invocation remains compatible: `ai-team team_dev "Coordinate this task"` uses the first argument as the team when the invoked name has no suffix. To override a suffix explicitly, use `--team TEAM`; for example, `ai-team.team_dev --team team_prod "Coordinate this task"`. The suffix is the last dot-separated segment, so `ai-team.group.team_dev` selects `team_dev`. Empty suffixes are ignored, while suffixes containing whitespace, non-ASCII characters, or characters other than letters, digits, `_`, and `-` are rejected.
 
+### Options and Exit Status
+
+`ai-team` parses options up to the first non-option argument or an explicit `--`, so an option is never mistaken for a team name or forwarded to the agent.
+
+| Option | Effect |
+| --- | --- |
+| `--team TEAM` | Use `TEAM` explicitly, overriding a suffix inferred from the invoked name. `--team=TEAM` is equivalent. |
+| `--list-teams` | List the teams visible from both search locations, then exit without launching. A name already supplied by an earlier location is marked as shadowed, because the search stops at the first match. |
+| `-h`, `--help` | Show usage, then exit. A bare `help` is accepted as an alias. |
+| `--` | End option parsing; every remaining argument is forwarded unchanged. |
+
+Exit status is `0` when `ai_team` exits successfully or `--help` or `--list-teams` was requested, `1` when a team environment file cannot be sourced, and `2` for invalid usage such as an unknown option, a missing team, or an invalid team suffix. A usage error writes its reason to stderr before the usage text.
+
 ### Loading Team Environment Files
 
 After resolving the final team path, `ai-team` first loads `<team_path>/<team_name>.env`, where `team_name` is the team folder name, then `<team_path>/.env`, and finally `<team_path>/.env.local` when each file is present. Assignments are exported to the dispatched `ai_team` process, and files loaded later take precedence when multiple files assign the same variable. Missing files are ignored. These files use Bash syntax because the entry script sources them; if an existing file cannot be sourced successfully, startup stops with an error before `ai_team` is invoked.

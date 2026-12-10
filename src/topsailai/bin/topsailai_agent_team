@@ -118,43 +118,102 @@ load_team_environment() {
   [ "${restore_allexport}" -eq 0 ] || set +a
 }
 
-# List the teams visible from both search locations, marking where each one came
-# from so a duplicate name is obvious instead of silently shadowed. Only folders
-# are listed, because the same folder also holds launcher symlinks whose names
-# begin with "team" and are not teams.
+# List the teams visible from both search locations, indented under the location
+# that supplies each one. A name already listed by an earlier location is marked
+# as shadowed, because the search stops at the first match and the later copy can
+# never be selected. Only folders are listed, because the same folder also holds
+# launcher symlinks whose names begin with "team" and are not teams.
 list_teams() {
   local teams_root
   local candidate
+  local entry
+  local name
+  local seen=" "
+  local found
+
   teams_root=$(get_teams_root)
   for candidate in "${CWD}" "${teams_root}"; do
     [ -d "${candidate}" ] || continue
-    local found=0
+    found=0
     for entry in "${candidate}"/team*; do
       [ -d "${entry}" ] || continue
+      name=$(basename -- "${entry}")
       if [ "${found}" -eq 0 ]; then
-        echo "  [${candidate}]"
+        printf '  [%s]\n' "${candidate}"
         found=1
       fi
-      echo "$(basename -- "${entry}")"
+      case "${seen}" in
+        *" ${name} "*)
+          printf '    %s (shadowed by an earlier location)\n' "${name}"
+          ;;
+        *)
+          printf '    %s\n' "${name}"
+          seen="${seen}${name} "
+          ;;
+      esac
     done
   done
 }
 
+# Print usage. The first argument is the exit status, so an explicit --help exits
+# 0 while a usage error exits 2. An optional second argument is the reason, which
+# is written to stderr before the usage text so the cause is the first thing the
+# caller reads.
 help() {
-  echo "$0 [--team TEAM | TEAM] [ARGS]
+  local exit_code="${1:-0}"
+  local message="${2:-}"
+  local program
 
-  [TEAM]
-    team name or folder_path
-    a name is searched in the script folder first, then in {TOPSAILAI_HOME}/teams
-    --team TEAM explicitly overrides a team inferred from a symlink name
-    an invocation such as topsailai_agent_team.team_dev infers team_dev and treats all ARGS as downstream arguments
-    teams:
-$(list_teams)
+  program=$(basename -- "$0")
 
-------------------------------------
-"
-  echo "$@"
-  exit 1
+  if [ -n "${message}" ]; then
+    printf '%s: %s\n\n' "${program}" "${message}" >&2
+  fi
+
+  printf 'Usage: %s [OPTIONS] [TEAM] [ARGS...]\n\n' "${program}"
+  cat <<'EOF'
+Launch the AI-team manager for one team folder.
+
+Arguments:
+  TEAM                 Team name or folder path. A name is searched in the
+                       script folder first, then in $TOPSAILAI_HOME/teams.
+                       Omit it when the invoked name carries a team suffix.
+  ARGS...              Forwarded unchanged to the ai_team process.
+
+Options:
+  --team TEAM          Use TEAM explicitly, overriding a suffix inferred from
+                       the invoked name.
+  --list-teams         List the teams visible from both search locations, then
+                       exit.
+  -h, --help           Show this help, then exit.
+
+Team inferred from the invoked name:
+  A symlink whose basename has a dot suffix selects that suffix as the team, so
+  every argument is forwarded instead of being read as the team name:
+
+    ln -s "$(command -v topsailai_agent_team)" topsailai_agent_team.team_dev
+    topsailai_agent_team.team_dev "Coordinate this task"
+
+  The suffix is the last dot-separated segment, so ai-team.group.team_dev selects
+  team_dev. An empty suffix is ignored. A suffix containing whitespace or any
+  character other than letters, digits, "_" and "-" is rejected.
+
+Environment:
+  TOPSAILAI_HOME       Deployment root. Teams are read from $TOPSAILAI_HOME/teams,
+                       which defaults to ~/.topsailai/teams.
+  Team environment     <team>/<name>.env, <team>/.env and <team>/.env.local are
+                       sourced in that order before ai_team starts. Later files
+                       win, and missing files are ignored.
+
+Exit status:
+  0  ai_team exited successfully, or --help or --list-teams was requested.
+  1  A team environment file could not be sourced.
+  2  Invalid usage: unknown option, missing team, or invalid team suffix.
+
+Teams:
+EOF
+  list_teams
+  exit "${exit_code}"
 }
 
 get_args_id() {
@@ -167,29 +226,68 @@ main() {
   local explicit_team=""
   local args_start=1
   local resolve_status=0
+  local positional=()
 
-  if [ "${1:-}" = "--team" ]; then
-    [ -n "${2:-}" ] || help "missing team after --team"
-    explicit_team="$2"
-    args_start=3
-  fi
+  # Parse options up to the first non-option argument or an explicit "--", so an
+  # option is never mistaken for a team name or forwarded to the agent. A bare
+  # "help" is accepted as an alias because it was the documented spelling before
+  # -h and --help existed.
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help|help)
+        help 0
+        ;;
+      --list-teams)
+        list_teams
+        exit 0
+        ;;
+      --team)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || help 2 "missing team after --team"
+        explicit_team="$2"
+        shift 2
+        ;;
+      --team=*)
+        explicit_team="${1#--team=}"
+        [ -n "${explicit_team}" ] || help 2 "missing team after --team"
+        shift
+        ;;
+      --)
+        shift
+        positional+=("$@")
+        break
+        ;;
+      -*)
+        help 2 "unknown option: $1"
+        ;;
+      *)
+        positional+=("$@")
+        break
+        ;;
+    esac
+  done
 
-  if [ "${1:-}" = "help" ] || [[ "${1:-}" == -* && "${1:-}" != "--team" ]]; then
-    help
+  # Restore the positional arguments with their boundaries intact. An unquoted
+  # expansion here would split any argument that contains whitespace, which the
+  # agent receives as several arguments instead of one.
+  if [ "${#positional[@]}" -gt 0 ]; then
+    set -- "${positional[@]}"
+  else
+    set --
   fi
 
   if TOPSAILAI_TEAM_PATH=$(resolve_team_name "$0" "${explicit_team}"); then
-    :
+    # The invoked name carries a team, so every remaining argument is forwarded.
+    args_start=1
   else
     resolve_status=$?
     if [ "${resolve_status}" -eq 2 ]; then
-      help "invalid team suffix in invoked name: $(basename -- "$0")"
+      help 2 "invalid team suffix in invoked name: $(basename -- "$0")"
     fi
     TOPSAILAI_TEAM_PATH="${1:-}"
     args_start=2
   fi
 
-  [ -n "${TOPSAILAI_TEAM_PATH}" ] || help "missing team"
+  [ -n "${TOPSAILAI_TEAM_PATH}" ] || help 2 "missing team"
   TOPSAILAI_TEAM_PATH=$(resolve_team_path "${TOPSAILAI_TEAM_PATH}")
   load_team_environment "${TOPSAILAI_TEAM_PATH}" || exit 1
 
