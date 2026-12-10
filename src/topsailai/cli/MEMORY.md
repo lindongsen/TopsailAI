@@ -116,3 +116,18 @@ What this project must therefore preserve:
    killing a process that never started.
 3. Every acceptance assertion needs a negative control that was observed failing.
    A control that stays green against the defect proves nothing.
+
+## The skill-load banner on stdout in text mode is intentional
+
+Directed by the human on 2026-12-10 while reviewing `topsailai_agent_info`: the
+skill-load banner that the framework prints to stdout in text mode is deliberate
+and must not be suppressed, redirected, or "fixed".
+
+What this project must therefore preserve:
+
+1. A text-mode command may print framework banners on stdout. Do not treat such a
+   banner as noise, a defect, or a reason to add a suppression flag.
+2. `--json` mode is the only mode that must keep stdout a single parseable
+   document, and it already does so by setting `TOPSAILAI_SKILL_LOAD_PRINT_ENABLED=0`
+   before any `topsailai` import. Do not extend that gate to text mode.
+3. Do not propose removing the banner again. It was reviewed and kept on purpose.
