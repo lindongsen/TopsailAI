@@ -136,3 +136,10 @@ topsailai_agent_info --json
   clear message and exit code `1` rather than a traceback.
 - `models_count` reports `0` when `TOPSAILAI_MODEL_SETTINGS` is unset. That is the
   honest value: no failover route is configured.
+- **The skill-load banner on stdout in text mode is intentional.** Importing the
+  tool registry prints one banner line per loaded skill, and in text mode that
+  output is kept on purpose: it reports which skills the agent really loaded,
+  which is information this command exists to surface. Do not treat it as noise,
+  do not add a suppression flag, and do not extend the `--json` gate to text mode.
+  `--json` alone closes the gate, because a JSON document must be the only thing
+  on stdout.

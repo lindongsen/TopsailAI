@@ -117,17 +117,28 @@ What this project must therefore preserve:
 3. Every acceptance assertion needs a negative control that was observed failing.
    A control that stays green against the defect proves nothing.
 
-## The skill-load banner on stdout in text mode is intentional
+## Record a fact at the narrowest scope that owns it
 
-Directed by the human on 2026-12-10 while reviewing `topsailai_agent_info`: the
-skill-load banner that the framework prints to stdout in text mode is deliberate
-and must not be suppressed, redirected, or "fixed".
+Directed by the human on 2026-12-10: project memory holds only important,
+cross-cutting matters. A detail that belongs to one module or component goes into
+that module's own document (its `README.md` or design document); a detail that
+belongs to one function or one command goes into a code comment. Never let
+`MEMORY.md` accumulate trivia.
 
-What this project must therefore preserve:
+Placement rule, applied before writing anything:
 
-1. A text-mode command may print framework banners on stdout. Do not treat such a
-   banner as noise, a defect, or a reason to add a suppression flag.
-2. `--json` mode is the only mode that must keep stdout a single parseable
-   document, and it already does so by setting `TOPSAILAI_SKILL_LOAD_PRINT_ENABLED=0`
-   before any `topsailai` import. Do not extend that gate to text mode.
-3. Do not propose removing the banner again. It was reviewed and kept on purpose.
+1. **One function or one command** -> a code comment at the site that would be
+   changed. This is the only place a reader of that code is guaranteed to look.
+2. **One module or component** -> that module's `README.md` or design document,
+   and for a CLI also its `docs/usage/{cli}.md` contract.
+3. **Cross-cutting, or a decision that would otherwise be re-litigated** ->
+   `MEMORY.md`, kept short.
+
+Keep `MEMORY.md` navigable by indexing rather than restating: state the rule and
+point at the document that holds the detail, as the mock-LLM acceptance entry does
+with `docs/testing/mock-llm-acceptance.md`. A rule that needs more than a few
+lines of justification is a signal that the detail belongs in a document and only
+the pointer belongs here.
+
+Test before adding an entry: if the fact would only ever matter to someone editing
+one file, it is not project memory.
