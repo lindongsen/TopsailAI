@@ -48,6 +48,13 @@ SECTIONS = ("agent", "model", "prompt", "tools", "skills", "hooks")
 _SECRET_MARKERS = ("key", "token", "secret", "password", "credential")
 
 #: Environment variable that gates the skill-load banner printed at import time.
+#:
+#: The banner is closed only for ``--json``. In text mode the banner is
+#: INTENTIONAL and must stay: it tells the operator which skills the agent
+#: actually loaded, which is exactly the kind of fact this command exists to
+#: report. Do not suppress it in text mode, do not add a flag for it, and do not
+#: "unify" the gate across both modes -- doing so removes information the human
+#: reviewed and chose to keep.
 _SKILL_PRINT_ENV = "TOPSAILAI_SKILL_LOAD_PRINT_ENABLED"
 
 #: Invocation directory captured before ``topsailai`` is imported.
@@ -532,6 +539,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # A JSON document must be the only thing on stdout. Importing the tool registry
     # prints the skill-load banner, so the gate is closed before any import runs.
+    #
+    # This branch is deliberately JSON-only. In text mode the banner is intentional
+    # and must NOT be gated: it reports which skills the agent really loaded, which
+    # is information this command exists to surface. Never move this assignment out
+    # of the ``if``, and never add a text-mode suppression flag.
     if args.json:
         os.environ[_SKILL_PRINT_ENV] = "0"
 
