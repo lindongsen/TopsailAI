@@ -23,7 +23,7 @@ def test_explicit_loading(tmp_path, configured, enabled, disabled, present):
     assert result["story_callable"]
     assert result["bigfile_present"] == (configured and enabled == "*")
     if present:
-        assert result["source"] == "plugins.tools.agent_tool"
+        assert result["source"] == "plugins.tools.internal.plugin_internal.agent_tool"
         assert "Unless the user explicitly" in result["prompt"]
     else:
         assert not result["prompt"]
@@ -61,7 +61,22 @@ def test_workspace_has_no_package_initializers():
     """Keep plugin discovery independent of package marker files."""
     from pathlib import Path
 
-    # plugins/tests/<category>/test_*.py -> the plugin workspace root.
-    workspace = Path(__file__).resolve().parents[2]
+    # plugins/<category>/<workspace>/tests/test_*.py -> the workspace, its
+    # category, and the plugins root. None of the three is a package: discovery
+    # is by folder, so a marker file must not be what makes a workspace visible.
+    workspace = Path(__file__).resolve().parents[1]
+    category = workspace.parent
+    plugins_root = category.parent
     assert not (workspace / "__init__.py").exists()
-    assert not (workspace / "tools" / "__init__.py").exists()
+    assert not (category / "__init__.py").exists()
+    assert not (plugins_root / "__init__.py").exists()
+
+
+def test_workspace_plugin_package_is_a_package():
+    """The plugin_* folder is the one package, so its modules import by name."""
+    from pathlib import Path
+
+    workspace = Path(__file__).resolve().parents[1]
+    packages = sorted(workspace.glob("plugin_*"))
+    assert len(packages) == 1, [p.name for p in packages]
+    assert (packages[0] / "__init__.py").is_file()

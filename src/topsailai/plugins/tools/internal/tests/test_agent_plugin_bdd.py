@@ -29,5 +29,5 @@ def assert_availability(registry, availability):
                       ("WritingAssistant", "ProgrammingAssistant", "WritingAssistantMultiTasks"))
     assert registry["names"] == (expected if availability == "present" else [])
     if availability == "present":
-        assert registry["source"] == "plugins.tools.agent_tool"
+        assert registry["source"] == "plugins.tools.internal.plugin_internal.agent_tool"
         assert "Unless the user explicitly" in registry["prompt"]

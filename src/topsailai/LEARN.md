@@ -1575,3 +1575,32 @@ Trigger: `plugins/tests/*` was reorganized into per-category folders (`plugins/t
 Action: after moving any test file, treat every `Path(__file__).resolve().parents[N]` in it and in its shared helpers as a required edit, and re-derive `N` from the new depth rather than adjusting it by guesswork. Grep the build and test entry points for the old literal paths in the same pass. Prefer folder-based discovery over hardcoded file lists so the next category folder needs no entry-point edit.
 
 Why this prevents recurrence: a pure move produces a diff that contains no logic change, so review sees nothing to question, and the failure surfaces only in the tests that spawn a child process or assert about a directory. The two failure shapes are opposite and both silent: a wrong `parents[N]` in a helper breaks loudly in a subprocess, while a wrong `parents[N]` in an assertion passes quietly and removes coverage. The negative control is what distinguishes them — creating `plugins/tools/__init__.py` made the initializer test fail, which proves the corrected index now observes the real workspace instead of an empty sibling directory. Verify a suspected path breakage at pristine `HEAD` with the same environment before calling it a regression: the same 3 collection errors reproduced there, which classified them as pre-existing `PYTHONPATH` requirements rather than damage from the move.
+
+Recurrence on 2026-12-10: `plugins/` was reorganized again, this time into
+`plugins/<category>/<workspace>/{plugin_<name>/,tests/}`. The same class of defect
+returned in a new shape, and one instance was silent rather than loud.
+`plugins/Makefile` still pointed at `plugins/tests`, so `make test` failed with
+`file or directory not found` and ran zero tests. `plugin_harness.py` needed
+`parents[4]` instead of `parents[3]`, and its `TOPSAILAI_PLUGIN_TOOLS` value had to
+name the new `plugin_internal` package folder. The silent instance was that last
+one: pointing the loader at the old `plugins/tools` folder registers **nothing**
+and raises no error, because the loader scans direct child modules and the folder
+now contains only a subdirectory. Measured: the new path registers
+`agent_tool-*` and `bigfile_tool-read_file`, the old path registers `[]`.
+
+Action (extended): when a plugin package moves deeper, the configured plugin path
+must be re-derived to name the package folder itself, and the move must be
+verified by asserting that the registry is non-empty rather than by asserting that
+no error occurred. Derive the package folder from the workspace
+(`sorted(workspace.glob("plugin_*"))`) instead of hardcoding its name, so a rename
+cannot silently point a probe at a folder that no longer exists. Prefer a
+per-workspace Makefile that derives its own paths, with the root Makefile only
+discovering and delegating, so one workspace's depth change cannot break another.
+
+Why the extension matters: the previous entry said to re-derive `parents[N]` and
+grep for old literal paths, and both were done — yet the plugin path was still
+wrong, because it is not a `parents[N]` expression and it is not a test path. It
+is a configuration value whose wrong form fails open: an empty registry looks
+exactly like a correctly configured run with the plugin disabled, so every
+assertion about "the plugin is not loaded" still passes. Only a positive assertion
+that the expected tools are present distinguishes the two.
