@@ -170,19 +170,47 @@ anything irreversible happens. It then builds `0.x.y-<revision>`, tags the image
 `sha-<commit>` and `latest`, creates an annotated `v0.x.y` tag, pushes it, and
 verifies the tag is visible on the remote.
 
+**Current limitation.** The shared deb packager in `dev-tools` implements
+`version_scheme: semver-dev`, which produces the development string, but it has no
+release scheme: it accepts only `semver-dev` and the legacy `timestamp`, and its
+version builder hardcodes the `-0.dev<timestamp>.<commit>` form. A release asks for
+`0.x.y-<revision>` while the packager can only emit the development string, so the
+`deb` target's version guard fails the build. That failure is the intended
+fail-closed behaviour — a development string is never tagged as a release — and it
+will clear once the packager gains a release scheme that accepts the revision.
+
 ### Upgrading from the bare-timestamp scheme
 
 Packages built before this contract carried a version such as
 `20261210224932+18b83fb0`. The new string sorts *below* that one, so `dpkg`
 treats the install as a downgrade and refuses it. This is a one-time migration,
-not a permanent property of the scheme. Install the first package of the new
-scheme with an explicit downgrade:
+not a permanent property of the scheme.
+
+**The chosen path is uninstall, then install.** It settles the ordering problem
+once, and every later package compares normally because both sides then use
+`0.x.y`:
 
 ```bash
-dpkg -i --force-downgrade <package>.deb
+dpkg -r topsailai
+dpkg -i <package>.deb
 ```
 
-Every later package compares normally, because both sides then use `0.x.y`.
+Two alternatives were considered and rejected:
+
+- `dpkg -i --force-downgrade <package>.deb` — works, but it suppresses the
+  ordering check for that one install while leaving the old version's files
+  behind, so the result depends on which files the two packages happen to share.
+  It also teaches an operator to reach for a force flag, which is the habit that
+  hides a real downgrade later.
+- Adding an epoch (`1:0.1.0-...`) — makes the new string sort above the old one
+  permanently, but an epoch is a permanent property of the version string: it
+  must be carried by every future package and every Docker tag, and it can never
+  be removed without another ordering break. Paying a permanent cost to avoid a
+  one-time step is the wrong trade.
+
+Uninstalling first is safe here because the package owns no state that must
+survive the upgrade; configuration under `/etc` is preserved by `dpkg -r`, which
+removes the package but not its conffiles.
 
 ## Documentation
 
