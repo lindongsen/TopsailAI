@@ -8,6 +8,8 @@ The AI Team Management System is a framework for creating and managing AI agent 
 
 ```text
 plugins/tools/ai_team/
+├── bin/
+│   └── topsailai_agent_team      # Symlink to the framework launcher
 ├── plugin_ai_team/
 │   ├── ai_team_tool.py           # Plugin entry point and tool registration
 │   └── ai_team_utils/            # Task pool registry and operators
@@ -39,9 +41,11 @@ plugins/tools/ai_team/
 └── readme.md                     # This file
 ```
 
-This workspace holds the plugin and its tests only; it ships no launcher of its own.
-The launcher is `topsailai_agent_team` in the framework's `bin/` folder, and a team is
-started through it directly or through a per-team symlink (see
+The launcher itself belongs to the framework, at `src/topsailai/bin/topsailai_agent_team`.
+This workspace keeps a relative symlink to it in `bin/`, so the tests reach the launcher
+through a path inside the project instead of walking up to the framework package. The
+symlink target is relative, so it resolves in any checkout. A team is started through the
+launcher directly or through a per-team symlink (see
 [Quick Launch Through a Symlink](#quick-launch-through-a-symlink)).
 
 Deployment teams live outside the repository, in `{TOPSAILAI_HOME}/teams/`. A team
@@ -307,8 +311,37 @@ the last dot-separated segment. The suffix must match `[A-Za-z0-9_-]+`: an empty
 ignored, and a suffix containing whitespace, non-ASCII characters, or any other character
 is rejected with exit status `2`.
 
-Keep the symlink anywhere on `PATH` or invoke it by path. It does not need to live in this
-workspace, and the deleted `ai-team` and `bin/` symlinks are not required for it.
+Keep the symlink anywhere on `PATH` or invoke it by path; it does not need to live in this
+workspace.
+
+#### Where the Launcher Lives
+
+The real script is `src/topsailai/bin/topsailai_agent_team`, in the framework's `bin/`
+folder. This workspace holds a relative symlink to it, so the launcher is reachable from
+inside the plugin workspace:
+
+```bash
+cd src/topsailai/plugins/tools/ai_team/bin
+ln -s ../../../../bin/topsailai_agent_team topsailai_agent_team
+```
+
+The symlink is what the tests use, so the fixture path stays inside the project instead of
+walking up to the framework package. Because the launcher resolves its own real path first,
+invoking it through the symlink behaves exactly like invoking the script directly, and the
+team search still starts in the script's own folder.
+
+The script carries no team suffix, so it takes the team as its first argument:
+
+```bash
+bin/topsailai_agent_team team_dev "Coordinate this task"
+```
+
+Add a suffixed sibling when a team should be selected by the invoked name instead:
+
+```bash
+ln -s topsailai_agent_team bin/ai-team.team_dev
+bin/ai-team.team_dev "Coordinate this task"
+```
 
 #### Where the Team Folder Is Found
 
