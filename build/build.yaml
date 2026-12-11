@@ -1,5 +1,9 @@
 topsailai:
-  version: '1.0'
+  # The product version lives in the project-root VERSION file, which is the
+  # single source of truth. This key selects the version scheme only; it never
+  # carries a version number, because a second copy of that fact is what the
+  # VERSION file exists to remove.
+  version_scheme: 'semver-dev'
   python_version: '3.13'
   src:
     include:

@@ -96,6 +96,29 @@ fi
 run_cli() {
   local target="cli/$1"
   shift
+  # Answer a version request before the subcommand runs. argparse stops at the
+  # first positional argument, so `list -v` would otherwise be dispatched as a
+  # subcommand invocation. No sibling CLI defines -v/--version, and argparse
+  # never accepts an option-looking token as an option value, so this scan
+  # matches argparse everywhere except inputs argparse already rejected: `-s -v`
+  # used to be an error and now reports the version. `--` ends option parsing,
+  # so a positional argument named -v stays a positional argument.
+  for arg in "$@"; do
+    case "${arg}" in
+      --)
+        break
+        ;;
+      -v|--version)
+        if [ -x "cli/topsailai_cli" ]; then
+          exec cli/topsailai_cli --version
+        else
+          local vrunner="uv run"
+          [ "${UV_NO_DEV}" == "1" ] && vrunner="python"
+          exec ${vrunner} cli/topsailai_cli.py --version
+        fi
+        ;;
+    esac
+  done
   local runner="uv run"
   [ "${UV_NO_DEV}" == "1" ] && runner="python"
   if [ -x "${target}" ]; then
