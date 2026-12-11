@@ -1660,3 +1660,35 @@ resolved spelling is environment-dependent: asserting
 `resolved package [no_such_plugin_dir]` failed whenever `tmp_path` sat under a
 `sys.path` entry and the resolved name became dotted, so assert the marker plus the
 basename instead of one exact form.
+
+## A plausible mechanism is not a measured one, and a wrong mechanism points at a fix that cannot work
+
+Trigger: 368 Hook unit-test failures all reported `trust_rejected`. I explained them
+as "the trust guard rejects the `777`-mode ancestry of a symlink", wrote that into an
+issue file, and proposed `chmod` as part of the repair. Instrumenting
+`_validate_directory_status` printed the real raise site and reason:
+`deployment_script_authorization.py:125 _read_source` <- `artifact_validation.py:625
+_open_absolute_file` <- `artifact_validation.py:657 _validated_ancestry`, with
+`directory owned by uid 1000, expected root or 0`. The failing test path contained
+**zero** symlink components; the cause was the owner check on two shared parent
+directories, both `uid=1000 mode=0755` while the process ran as root.
+
+Action: when a guard rejects with an opaque token, instrument the raise site and print
+the deepest frames plus the concrete values before proposing any fix. Do not reason
+from the token name, from a nearby rule that looks related, or from a previous
+investigation's summary. Then verify the proposed fix can actually work: `chmod` on a
+symlink is a no-op and a symlink's mode is fixed at `0777`, so the fix I proposed was
+impossible on its own terms.
+
+Why this prevents recurrence: the wrong mechanism was self-consistent — the host does
+have symlinked ancestry, symlinks do report `0777`, and the guard does reject — so
+reading the code confirmed the story instead of refuting it. The cost was not a wrong
+sentence: it was a repair plan that could never work, and an issue file that would
+have sent the next reader down the same path. Two measurements separated the two
+causes, and both were needed because they are both real: the symlinked path fails with
+`errno=20 (ENOTDIR)` at component 0, while the resolved path opens all 9 components
+and is rejected by the uid rule at components 2 and 3. The failing tests used the
+resolved path, which is why the symlink was never involved. A second detail matters
+for the fix: the exemption must be threaded through admission **and** revalidation,
+because a rewalk that applies a stricter owner policy than admission reports
+`artifact_source_changed` for a source that never changed.

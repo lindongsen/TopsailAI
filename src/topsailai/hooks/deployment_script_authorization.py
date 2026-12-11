@@ -118,12 +118,19 @@ def _canonical(path, budget):
         raise ValueError("noncanonical deployment path")
 
 
-def _read_source(path, budget, *, executable):
-    """Stable-read bounded bytes through pinned safe ancestry and named revalidation."""
+def _read_source(path, budget, *, executable, root):
+    """Stable-read bounded bytes through pinned safe ancestry and named revalidation.
+
+    ``root`` is the unique declared source root that contains ``path``. Its own
+    components and their ancestors are exempt from the owner check, matching the
+    policy ``validate_source_roots`` applied when the root was admitted; every
+    component below the root keeps the full owner check.
+    """
     _canonical(path, budget)
+    exempt = validation._root_chain_exempt_indexes(root)
     with _ledger() as owner:
         ancestry, identities, descriptor = validation._open_absolute_file(
-            path, os.geteuid(), budget.checkpoint, owner)
+            path, os.geteuid(), budget.checkpoint, owner, exempt)
         before = _io(budget, os.fstat, descriptor)
         request = ArtifactCaptureRequest(path, "script" if executable else "python_source", path.name)
         validation._validate_source_status(request, before, os.geteuid())
@@ -142,12 +149,13 @@ def _read_source(path, budget, *, executable):
             chunks.append(chunk)
         after = _io(budget, os.fstat, descriptor)
         rewalk, current_ancestry, _ = validation._open_absolute_file(
-            path, os.geteuid(), budget.checkpoint, owner)
+            path, os.geteuid(), budget.checkpoint, owner, exempt)
         named = _io(budget, os.stat, path.name, dir_fd=rewalk[-1], follow_symlinks=False)
         if (validation.file_identity(before) != validation.file_identity(after)
                 or validation.file_identity(before) != validation.file_identity(named)
                 or identities != current_ancestry or size != before.st_size
-                or validation._validated_ancestry(ancestry, os.geteuid(), budget.checkpoint) != identities):
+                or validation._validated_ancestry(
+                    ancestry, os.geteuid(), budget.checkpoint, exempt) != identities):
             raise ValueError("deployment source changed during generation")
         validation._validate_source_status(request, after, os.geteuid())
         validation._require_fd_metadata_absent(descriptor, directory=False, checkpoint=budget.checkpoint)
@@ -260,10 +268,16 @@ def _inventory(module_folders, scripts, trust, budget):
 
 
 def _within_roots(path, trust, budget):
-    """Require a unique explicit source root, never infer or widen it."""
+    """Require a unique explicit source root, never infer or widen it.
+
+    Returns the single matched root so the caller can apply the same owner policy
+    to the source's ancestry that the root itself was admitted under.
+    """
     _canonical(path, budget)
-    if sum(path.is_relative_to(root) for root in trust.source_roots) != 1:
+    matched = [root for root in trust.source_roots if path.is_relative_to(root)]
+    if len(matched) != 1:
         raise ValueError("deployment source outside unique root")
+    return matched[0]
 
 
 def _encode(trust):
@@ -314,8 +328,9 @@ def generate_mixed_trust_manifest(*, module_folders: tuple[Path, ...], scripts: 
     inventory = _inventory(module_folders, scripts, trust, budget)
     assertions, policies, identities = {}, {}, {}
     for path, kind, name, script_policy in inventory:
-        _within_roots(path, trust, budget)
-        content, status = _read_source(path, budget, executable=kind == "script")
+        root = _within_roots(path, trust, budget)
+        content, status = _read_source(
+            path, budget, executable=kind == "script", root=root)
         key = (path, kind, name)
         identity = (status.st_dev, status.st_ino)
         if identity in identities and identities[identity] != path:

@@ -669,3 +669,114 @@ def test_foreign_uid_setid_and_writable_ancestor_rejection(tmp_path: Path) -> No
         )
         assert owner.capture((request,)).errors == ("trust_rejected",), name
         owner.close()
+
+
+def test_foreign_owned_source_root_ancestry_is_admitted(tmp_path: Path) -> None:
+    """Admit a source root reached through a deployer-owned ancestor.
+
+    The declared root is configuration, so its owner is the deployer's decision.
+    A workspace under a shared parent directory is owned by that deployer rather
+    than by the process uid, and rejecting it made every Hook unusable on such a
+    host while reporting only the opaque ``trust_rejected`` token.
+    """
+    case = tmp_path / "shared-parent" / "workspace"
+    case.mkdir(parents=True)
+    root, artifacts, source, request, assertion = _native(case)
+    # The ancestor above the declared root is owned by another uid, as happens on
+    # a host where the deployer is not the process uid.
+    os.chown(case.parent, 65534, 65534)
+    case.parent.chmod(0o755)
+    owner = ArtifactCaptureOwner(
+        artifact_root=str(artifacts),
+        trust=ArtifactCaptureTrust((root,), (), True, (assertion,)),
+    )
+    try:
+        result = owner.capture((request,))
+        assert result.errors == (), result.errors
+        assert result.artifact is not None
+    finally:
+        owner.close()
+
+
+def test_writable_source_root_ancestry_is_still_rejected(tmp_path: Path) -> None:
+    """Keep the mode check on the exempt ancestry.
+
+    Exempting the owner must not exempt the mode: a group- or world-writable
+    ancestor lets any writer replace the content below it, so the trust boundary
+    would be gone even though the owner check was the only rule relaxed.
+    """
+    case = tmp_path / "shared-parent" / "workspace"
+    case.mkdir(parents=True)
+    root, artifacts, source, request, assertion = _native(case)
+    os.chown(case.parent, 65534, 65534)
+    case.parent.chmod(0o777)
+    owner = ArtifactCaptureOwner(
+        artifact_root=str(artifacts),
+        trust=ArtifactCaptureTrust((root,), (), True, (assertion,)),
+    )
+    try:
+        assert owner.capture((request,)).errors == ("trust_rejected",)
+    finally:
+        owner.close()
+
+
+def test_foreign_owned_directory_below_the_root_is_still_rejected(
+    tmp_path: Path,
+) -> None:
+    """Keep the full owner check below the declared root.
+
+    Only the root and its ancestors are configuration. A directory between the
+    root and the source is content the trust boundary protects, so a foreign
+    owner there must still be rejected.
+    """
+    case = tmp_path / "case"
+    case.mkdir()
+    root, artifacts, source, request, assertion = _native(case)
+    inner = root / "inner"
+    inner.mkdir(mode=0o700)
+    moved = inner / source.name
+    source.rename(moved)
+    os.chown(inner, 65534, 65534)
+    inner.chmod(0o755)
+    request = ArtifactCaptureRequest(moved, "script", "tool", request.script_policy)
+    assertion = ArtifactClosureAssertion(
+        moved, "script", "tool", assertion.content_sha256,
+        assertion.runtime_sha256, assertion.deployment_sha256,
+    )
+    owner = ArtifactCaptureOwner(
+        artifact_root=str(artifacts),
+        trust=ArtifactCaptureTrust((root,), (), True, (assertion,)),
+    )
+    try:
+        assert owner.capture((request,)).errors == ("trust_rejected",)
+    finally:
+        owner.close()
+
+
+def test_rejection_reason_is_logged_with_the_offending_rule(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Log which rule rejected the path, not only the stable token.
+
+    The token is what callers match on, but an operator reading the log needs the
+    rule and the observed value. Without it, a foreign owner, a writable mode and
+    a symlinked component are indistinguishable.
+    """
+    case = tmp_path / "case"
+    case.mkdir()
+    root, artifacts, source, request, assertion = _native(case)
+    root.chmod(0o1777)
+    owner = ArtifactCaptureOwner(
+        artifact_root=str(artifacts),
+        trust=ArtifactCaptureTrust((root,), (), True, (assertion,)),
+    )
+    try:
+        with caplog.at_level("ERROR", logger="topsailai.hooks.artifact_validation"):
+            assert owner.capture((request,)).errors == ("trust_rejected",)
+    finally:
+        owner.close()
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "artifact trust rejected" in message and "writable by group or other" in message
+        for message in messages
+    ), messages
