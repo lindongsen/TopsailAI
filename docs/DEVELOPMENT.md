@@ -181,10 +181,16 @@ version it is about to release while that is still reversible, then builds
 `v0.x.y` tag, pushes it, and verifies on the remote that the tag points at the released
 commit.
 
-The packager selects the version scheme only from `build/build.yaml` and offers no
-command-line or environment override, so the `deb` target rewrites that file for the
-duration of the packager run and restores it from a trap. A development build keeps the
-committed `semver-dev`; the release target passes `VERSION_SCHEME=semver-release`.
+The packager selects the version scheme only from `build/build.yaml` and, as of this
+writing, offers no command-line or environment override. A build must never modify a
+tracked file to select a scheme, so the `deb` target does not attempt to. The
+consequence is deliberate and stated plainly: **`make release` is not functional yet.**
+It cannot make the packager produce `0.x.y-<revision>`, so the version guard in the
+`deb` target fails the target closed instead of tagging a development string as a
+release. Development builds are unaffected and keep the committed `semver-dev`.
+
+The release path starts working when the packager gains `-s/--version_scheme <name>`;
+the `deb` recipe then passes `-s $(VERSION_SCHEME)` and nothing else changes.
 
 ### Upgrading from the bare-timestamp scheme
 

@@ -41,10 +41,13 @@ DOCKER_TAG ?= topsailai:$(PKG_VERSION)
 # changes. It is not a build number, not a release counter, and it is not stored
 # in VERSION or encoded in the tag name. State it only when it differs from 1.
 REVISION ?= 1
-# The version scheme the packager must apply. The packager selects it only from
-# build/build.yaml and offers no command-line or environment override, so the
-# deb target rewrites that file for the duration of the packager run and
-# restores it from a trap. A development build keeps the committed value.
+# The version scheme the packager must apply. It is NOT yet consumed: the
+# packager selects the scheme only from build/build.yaml and has no
+# -s/--version_scheme option yet, and a build must never modify a tracked file.
+# Until that option lands, the release path fails closed at the version guard in
+# the deb target instead of tagging a development string as a release. When the
+# option exists, the deb recipe passes -s $(VERSION_SCHEME) and nothing else
+# changes.
 VERSION_SCHEME ?= semver-dev
 # The version a release produces: 0.x.y-<revision>. A release changes the
 # version string, not only the tag, because latest pointing at a string that
@@ -85,27 +88,19 @@ deb:
 	@# can diverge. It is never empty here because REVISION defaults to 1, which
 	@# matters because the packager rejects an empty revision under
 	@# semver-release. The packager reads it from the environment.
-	@# The scheme is selected only from build/build.yaml, which has no override,
-	@# so it is rewritten for the packager run and restored by the trap. The trap
-	@# runs on every exit path, so an interrupted build cannot leave the tracked
-	@# file claiming a release scheme.
-	@set -e; \
-	conf=$(PROJECT_HOME)/build/build.yaml; \
-	backup=$$(mktemp); \
-	cp $$conf $$backup; \
-	trap 'cp $$backup $$conf; rm -f $$backup' EXIT INT TERM; \
-	sed -i "s/^\(  version_scheme: \).*/\1'$(VERSION_SCHEME)'/" $$conf; \
-	grep -q "version_scheme: '$(VERSION_SCHEME)'" $$conf || { \
-		echo "ERROR: could not select version scheme [$(VERSION_SCHEME)] in $$conf" >&2; \
-		exit 1; \
-	}; \
-	REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR)
-	@# Fail closed on the artifact's version. The scheme is requested through
-	@# build.yaml, but the packager is a shared tool from another repository, so
-	@# an older copy silently falls back to its legacy bare-timestamp scheme and
-	@# still exits 0. Comparing the produced version against the value derived
-	@# here from VERSION and the commit time turns that silent fallback into a
-	@# build failure instead of a wrong artifact.
+	@# The scheme is NOT passed here yet: the packager has no -s/--version_scheme
+	@# option, and a build must never modify a tracked file to select one. When
+	@# that option lands, this line gains -s $(VERSION_SCHEME) and nothing else
+	@# changes. Until then the guard below fails the release path closed.
+	@REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR)
+	@# Fail closed on the artifact's version. The packager is a shared tool from
+	@# another repository, so an older copy silently falls back to its legacy
+	@# bare-timestamp scheme and still exits 0. Comparing the produced version
+	@# against the value derived here from VERSION and the commit time turns that
+	@# silent fallback into a build failure instead of a wrong artifact. This is
+	@# also what keeps the release path honest while the packager has no
+	@# -s/--version_scheme option: it cannot produce 0.x.y-<revision>, so it fails
+	@# here rather than tagging a development string as a release.
 	@actual="$$(dpkg-deb -f "$$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1)" Version)"; \
 	if [ "$$actual" != "$(EXPECTED_VERSION)" ]; then \
 		echo "ERROR: deb version [$$actual] does not match the contract [$(EXPECTED_VERSION)]." >&2; \
@@ -213,12 +208,16 @@ release:
 	@# target compares the produced version against EXPECTED_VERSION, which is
 	@# overridden here, so a packager that cannot produce a release version fails
 	@# the build instead of letting a development string be tagged as a release.
-	@# VERSION_SCHEME selects the release scheme; the deb target applies it to
-	@# build.yaml for the packager run only and restores the committed value.
+	@# VERSION_SCHEME is passed but not yet consumed: the packager has no
+	@# -s/--version_scheme option, so it cannot produce 0.x.y-<revision> and the
+	@# guard in the deb target fails this target closed. That is deliberate: a
+	@# release that cannot select its scheme must fail rather than tag a
+	@# development string. When the option lands, the deb recipe passes it and
+	@# this target starts working unchanged.
 	@$(MAKE) --no-print-directory deb EXPECTED_VERSION=$(RELEASE_VERSION) VERSION_SCHEME=semver-release
 	@# image depends on deb, so it rebuilds the package. It must carry the same
-	@# scheme and expected version, or it replaces the release deb with a
-	@# development one and the image is tagged from the wrong string.
+	@# expected version, or it replaces the release deb with a development one
+	@# and the image is tagged from the wrong string.
 	@$(MAKE) --no-print-directory image EXPECTED_VERSION=$(RELEASE_VERSION) VERSION_SCHEME=semver-release
 	@# A release publishes the immutable sha-<commit> tag and moves latest. The
 	@# tag string is the release version, never a development string.
