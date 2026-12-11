@@ -67,6 +67,75 @@ def _reject(reason: str) -> None:
     raise ArtifactValidationError("trust_rejected")
 
 
+def _diagnose_chain_failure(path: Path, error: OSError) -> str:
+    """Name the component that blocked a no-follow directory walk.
+
+    ``open_directory_chain`` pins every lexical component with ``O_NOFOLLOW``, so a
+    symbolic link anywhere in the path fails with ``ENOTDIR`` and the caller only
+    sees a stable token. The operator needs the offending component and the
+    canonical path, because ``chmod`` cannot repair a symbolic link: its mode is
+    fixed at ``0777`` and ``chmod`` on a link is a no-op.
+    """
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        try:
+            status = current.lstat()
+        except OSError as exc:
+            return "cannot inspect [%s]: %s" % (current, exc.strerror or exc)
+        if stat.S_ISLNK(status.st_mode):
+            try:
+                target = current.resolve(strict=True)
+            except OSError:
+                target = "<unresolvable>"
+            return (
+                "component [%s] is a symbolic link to [%s]; the trust policy "
+                "requires the canonical path" % (current, target)
+            )
+        if not stat.S_ISDIR(status.st_mode):
+            return "component [%s] is not a directory" % current
+    return "cannot pin [%s]: %s" % (path, error.strerror or error)
+
+
+def _open_chain(
+    path: Path, descriptor_owner: DescriptorOwner, checkpoint: Callable[[], None] | None = None,
+) -> tuple[int, ...]:
+    """Pin a directory chain and name the component that blocked it.
+
+    The original ``OSError`` is re-raised unchanged so every caller keeps its
+    existing token mapping; only the log gains the reason. ``_open_directory_chain``
+    is still the seam, so a monkeypatched walk keeps working.
+    """
+    try:
+        return _open_directory_chain(path, descriptor_owner, checkpoint)
+    except OSError as exc:
+        logger.error("artifact trust rejected: %s", _diagnose_chain_failure(path, exc))
+        raise
+
+
+def _diagnose_final_component(path: Path, error: OSError) -> str:
+    """Name why the final path component could not be opened without following.
+
+    The final component is opened with ``O_NOFOLLOW`` relative to its pinned
+    parent, so a symbolic link there fails with ``ELOOP`` rather than ``ENOTDIR``.
+    Both are the same operator problem, and neither is repairable with ``chmod``.
+    """
+    try:
+        status = path.lstat()
+    except OSError as exc:
+        return "cannot inspect [%s]: %s" % (path, exc.strerror or exc)
+    if stat.S_ISLNK(status.st_mode):
+        try:
+            target = path.resolve(strict=True)
+        except OSError:
+            target = "<unresolvable>"
+        return (
+            "component [%s] is a symbolic link to [%s]; the trust policy "
+            "requires the canonical path" % (path, target)
+        )
+    return "cannot open [%s]: %s" % (path, error.strerror or error)
+
+
 class DescriptorOwner(Protocol):
     """Reserve, acquire, and release slot-owned descriptors."""
 
@@ -114,7 +183,7 @@ def validate_artifact_root(
     scope_primary: BaseException | None = None
     try:
         checkpoint()
-        descriptors = _open_directory_chain(artifact_root, descriptor_owner, checkpoint)
+        descriptors = _open_chain(artifact_root, descriptor_owner, checkpoint)
         checkpoint()
         root_status = os.fstat(descriptors[-1])
         checkpoint()
@@ -173,7 +242,7 @@ def validate_source_roots(
         scope_primary: BaseException | None = None
         try:
             checkpoint()
-            descriptors = _open_directory_chain(root, descriptor_owner, checkpoint)
+            descriptors = _open_chain(root, descriptor_owner, checkpoint)
             checkpoint()
             if root == Path(root.anchor):
                 _reject("source root [%s] is a filesystem anchor" % root)
@@ -230,7 +299,7 @@ def open_validated_source(
     descriptors: tuple[int, ...] = ()
     source_descriptor: int | None = None
     try:
-        descriptors = _open_directory_chain(root, descriptor_owner, checkpoint)
+        descriptors = _open_chain(root, descriptor_owner, checkpoint)
         parent_fd = descriptors[-1]
         relative_parts = request.source_path.relative_to(root).parts
         for part in relative_parts[:-1]:
@@ -248,11 +317,18 @@ def open_validated_source(
             _require_fd_metadata_absent(descriptor, directory=True, checkpoint=checkpoint)
             checkpoint()
         checkpoint()
-        source_descriptor = descriptor_owner.open_descriptor(
-            relative_parts[-1],
-            os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
-            dir_fd=parent_fd,
-        )
+        try:
+            source_descriptor = descriptor_owner.open_descriptor(
+                relative_parts[-1],
+                os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=parent_fd,
+            )
+        except OSError as exc:
+            logger.error(
+                "artifact trust rejected: %s",
+                _diagnose_final_component(request.source_path, exc),
+            )
+            raise
         checkpoint()
         status = os.fstat(source_descriptor)
         checkpoint()
@@ -404,7 +480,7 @@ def revalidate_source(source: ValidatedSource, checkpoint: Callable[[], None] = 
             if _directory_identity(status) != expected:
                 raise ArtifactValidationError("artifact_source_changed")
             _require_fd_metadata_absent(descriptor, directory=True, checkpoint=checkpoint)
-        rewalk = _open_directory_chain(
+        rewalk = _open_chain(
             source.request.source_path.parent, source.descriptor_owner, checkpoint
         )
         rewalk_identities = _validated_ancestry(
@@ -630,7 +706,7 @@ def _open_absolute_file(
     of the artifact trust boundary. The mode check still applies to every
     component, so a writable ancestor is still rejected.
     """
-    descriptors = _open_directory_chain(path.parent, descriptor_owner, checkpoint)
+    descriptors = _open_chain(path.parent, descriptor_owner, checkpoint)
     try:
         ancestry_identities = _validated_ancestry(
             descriptors, expected_uid, checkpoint, exempt_owner_indexes
@@ -713,7 +789,7 @@ def _revalidate_interpreter(
             or current_digest != initial_digest
         ):
             raise ArtifactValidationError("artifact_source_changed")
-        rewalk = _open_directory_chain(path.parent, descriptor_owner, checkpoint)
+        rewalk = _open_chain(path.parent, descriptor_owner, checkpoint)
         try:
             named_ancestry = _validated_ancestry(
                 rewalk, expected_uid, checkpoint, exempt_owner_indexes
