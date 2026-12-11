@@ -1628,3 +1628,35 @@ a wrong path constant. Both trees existing during verification is exactly the st
 that hides it, which is why the deletion must be part of the verification sequence
 instead of a cleanup step afterwards. The same trap applies to any tool that
 derives a path from `__file__` inside cached bytecode, not only to pytest-bdd.
+
+## A diagnostic must be added around an existing seam, never by replacing it
+
+Trigger: `utils/module_tool.py::get_function_map` iterated `list_sub_mods_name(path)`
+directly, and that function returns `None` when the package cannot be imported, so a
+wrong `TOPSAILAI_PLUGIN_TOOLS` path killed every agent startup with
+`TypeError: 'NoneType' object is not iterable` raised from inside the scanner. The
+first implementation replaced the `list_sub_mods_name(path)` call with a private
+`_resolve_package` + `_iter_sub_mods` pair so the reason was available without a
+second import. That broke
+`plugins/tools/internal/tests/test_agent_plugin.py::test_registration_source_prompt_observation_reload`
+with `ModuleDiscoveryError: cannot import package [example.tools]`, because that test
+monkeypatches `list_sub_mods_name` as its seam and the private helper bypassed it.
+
+Action: keep the public call in place and add the diagnostic around it. Here
+`get_function_map` still calls `list_sub_mods_name(path)`, and only on the fatal
+`None` path does it re-resolve the package to build the exception text. When a
+function is a known patch target, treat its call site as a contract: a helper that
+reimplements it silently removes the test's ability to substitute behaviour.
+
+Why this prevents recurrence: the seam is invisible in the product code — nothing
+marks `list_sub_mods_name` as a substitution point — so replacing it looks like a
+clean refactor and the new tests pass because they exercise the real import path.
+The failure appears only in a different workspace's test file, which reads as an
+unrelated regression. Two further details matter. First, the reason must be logged
+where it is known: `list_sub_mods_name` logs it and still returns `None`, because
+its documented contract and an existing test pin that return value, so the fix
+belongs at the consumer that must not iterate `None`. Second, a test that pins a
+resolved spelling is environment-dependent: asserting
+`resolved package [no_such_plugin_dir]` failed whenever `tmp_path` sat under a
+`sys.path` entry and the resolved name became dotted, so assert the marker plus the
+basename instead of one exact form.
