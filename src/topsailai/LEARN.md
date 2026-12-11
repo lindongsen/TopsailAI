@@ -1724,3 +1724,27 @@ a red manual invocation means the manual invocation is the one with the bad
 environment; and this is the second time in this task that a basetemp property decided
 the result, the first being the foreign-owned ancestry, so the basetemp is a variable
 to state explicitly in every recorded result rather than an incidental detail.
+
+## The packager selects its version scheme from one static file, so one build cannot be two schemes
+
+`build/build.yaml` is the only source of `version_scheme`: the packager reads it with
+`pkg_info.get('version_scheme')` through a single static `conf_file`, and it exposes no
+`-s/--version_scheme` option and no `VERSION_SCHEME` environment read. Its only
+environment inputs are `PYTHONPATH`, `HOME`, `REVISION`, and `COMPRESS_TYPE`. A release
+path that must produce `0.x.y-<revision>` while the development path keeps
+`0.x.y-0.dev<timestamp>.<commit>` therefore cannot be expressed by editing that file
+once, because both paths read the same file.
+
+The Makefile resolves this by rewriting `build.yaml` for the packager run and restoring
+it from a trap on `EXIT`, `INT`, and `TERM`. Two details make the difference between a
+workaround and a silent corruption. The restore must be a trap rather than a trailing
+command, because a failed build exits before the trailing command runs and leaves the
+tracked file holding the release scheme, so the next development build silently produces
+a release version. And the scheme must be passed to the image sub-make as well as the
+deb sub-make, because `image` depends on `deb` and would otherwise rebuild the package
+with the default scheme, overwriting the release deb and tagging the image from the
+wrong string.
+
+The durable fix is a scheme override in the packager itself. Until it exists, verify the
+workaround by building both paths and by forcing a failure to prove the trap restores
+the file, then confirm `git status` is clean and no temporary backup survives.
