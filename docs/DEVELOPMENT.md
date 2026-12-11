@@ -109,19 +109,80 @@ The `Makefile` at the repository root is the single entry point for packaging.
 
 ```bash
 make help
-make build-deb
-make build-docker
+make deb
+make image
 make clean
 ```
 
 | Target | Result |
 | --- | --- |
-| `build-deb` | Debian packages for the core agent and the data tool |
-| `build-docker` | Container image built from those packages |
+| `deb` | Debian package for the core agent, as a development build |
+| `image` | Container image built from that package |
+| `release` | Build, tag and push a release; requires `REVISION=<n>` |
 | `clean` | Removes build output |
+| `build-deb` | Compatibility alias for `deb` |
+| `build-docker` | Compatibility alias for `image` |
 
 `OUTPUT_DIR` sets where packages are written and defaults to `build/output`.
-`DOCKER_TAG` sets the image tag and defaults to a date-based auto-increment.
+`DOCKER_TAG` sets the image tag and defaults to the version of the package that
+was just built, so one build produces one string.
+
+## Version
+
+The project-root `VERSION` file is the single source of truth for the product
+version, written as `0.x.y`. `pyproject.toml` keeps its own copy because the
+Python packaging toolchain reads that field directly; a test asserts the two are
+equal, so the copy cannot drift. `build/build.yaml` selects the version scheme
+and carries no version number.
+
+A development build does not consume a version number. It produces
+
+```
+0.x.y-0.dev<commit-time>.<short-commit>
+```
+
+where the timestamp comes from the commit, not from the build. That one string is
+both the Debian package version and the Docker image tag, so a running container
+can be matched to an installed package without a lookup table. Neither `~` nor
+`+` appears in it, because Docker rejects both as an invalid reference format.
+
+The packaged binary reports the base `0.x.y`; the package carries the build stamp.
+That is deliberate, not a mismatch: the binary answers "which product version is
+this", and the package answers "which build of it".
+
+`--version` and `-v` print the same document, and `--version --json` prints the
+same fields as one JSON object: `component`, `version`, `commit`, `treeState`,
+`buildDate`, `toolchain`, `compiler`, `os`, `arch`. The commit is the full
+40-character hash, and a modified working tree is reported in `treeState` rather
+than appended to the version string.
+
+### Releasing
+
+```bash
+make release REVISION=1
+```
+
+The revision is chosen at release time and has no default, because a default lets
+two people release one version with different revisions and neither notices. The
+target refuses on a missing, non-numeric or zero revision, a dirty working tree, a
+`VERSION` that differs from the value in `HEAD`, and an existing tag — all before
+anything irreversible happens. It then builds `0.x.y-<revision>`, tags the image
+`sha-<commit>` and `latest`, creates an annotated `v0.x.y` tag, pushes it, and
+verifies the tag is visible on the remote.
+
+### Upgrading from the bare-timestamp scheme
+
+Packages built before this contract carried a version such as
+`20261210224932+18b83fb0`. The new string sorts *below* that one, so `dpkg`
+treats the install as a downgrade and refuses it. This is a one-time migration,
+not a permanent property of the scheme. Install the first package of the new
+scheme with an explicit downgrade:
+
+```bash
+dpkg -i --force-downgrade <package>.deb
+```
+
+Every later package compares normally, because both sides then use `0.x.y`.
 
 ## Documentation
 
