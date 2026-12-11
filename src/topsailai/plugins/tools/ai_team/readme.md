@@ -8,8 +8,6 @@ The AI Team Management System is a framework for creating and managing AI agent 
 
 ```text
 plugins/tools/ai_team/
-├── ai-team                       # Symlink to ../../../bin/topsailai_agent_team
-├── bin/                          # Team launcher entry points
 ├── plugin_ai_team/
 │   ├── ai_team_tool.py           # Plugin entry point and tool registration
 │   └── ai_team_utils/            # Task pool registry and operators
@@ -40,6 +38,11 @@ plugins/tools/ai_team/
 ├── LEARN.md                      # Agent-discovered pitfalls
 └── readme.md                     # This file
 ```
+
+This workspace holds the plugin and its tests only; it ships no launcher of its own.
+The launcher is `topsailai_agent_team` in the framework's `bin/` folder, and a team is
+started through it directly or through a per-team symlink (see
+[Quick Launch Through a Symlink](#quick-launch-through-a-symlink)).
 
 Deployment teams live outside the repository, in `{TOPSAILAI_HOME}/teams/`. A team
 name is resolved from the launcher's own folder first and then from that folder, so
@@ -281,20 +284,72 @@ See [docs/Environment_Variables.md](./docs/Environment_Variables.md) for the com
 
 ## Usage Examples
 
-### Selecting a Team from the Invoked Name
+### Quick Launch Through a Symlink
 
-The `ai-team` entry point can infer a team from the suffix after the last dot in its invoked basename. For example, a symbolic link named `ai-team.team_dev` selects `team_dev`, so its first command-line argument is forwarded to the team process instead of being consumed as the team name.
+The launcher is `topsailai_agent_team`. It infers the team from the suffix after the
+last dot in the name it was invoked as, so a symlink named `<anything>.<team>` selects
+`<team>` and needs no team argument at all. Every argument is then forwarded to the
+team process, which is what makes the symlink a complete launcher.
+
+Create one symlink per team, once, and afterwards start that team by name:
 
 ```bash
-ln -s "$(command -v topsailai_agent_team)" ./topsailai_agent_team.team_dev
-./topsailai_agent_team.team_dev "Coordinate this task"
+ln -s "$(command -v topsailai_agent_team)" ~/bin/ai-team.team_dev
+ln -s "$(command -v topsailai_agent_team)" ~/bin/ai-team.team_wxbot
+
+ai-team.team_dev "Coordinate this task"
+ai-team.team_wxbot "Handle the incoming message"
 ```
 
-Direct invocation remains compatible: `ai-team team_dev "Coordinate this task"` uses the first argument as the team when the invoked name has no suffix. To override a suffix explicitly, use `--team TEAM`; for example, `ai-team.team_dev --team team_prod "Coordinate this task"`. The suffix is the last dot-separated segment, so `ai-team.group.team_dev` selects `team_dev`. Empty suffixes are ignored, while suffixes containing whitespace, non-ASCII characters, or characters other than letters, digits, `_`, and `-` are rejected.
+The symlink name is free-form; only the part after the last dot matters. `ai-team.team_dev`,
+`run.team_dev`, and `ai-team.group.team_dev` all select `team_dev`, because the suffix is
+the last dot-separated segment. The suffix must match `[A-Za-z0-9_-]+`: an empty suffix is
+ignored, and a suffix containing whitespace, non-ASCII characters, or any other character
+is rejected with exit status `2`.
+
+Keep the symlink anywhere on `PATH` or invoke it by path. It does not need to live in this
+workspace, and the deleted `ai-team` and `bin/` symlinks are not required for it.
+
+#### Where the Team Folder Is Found
+
+The launcher resolves its own real path before searching, so a symlink does not change the
+search locations. A team name is looked up in the launcher's own folder first, then in
+`$TOPSAILAI_HOME/teams` (default `~/.topsailai/teams`). A team folder placed next to the
+symlink is therefore **not** found; put deployment teams under `$TOPSAILAI_HOME/teams`, or
+pass an explicit path. An absolute path, a path starting with `.`, and an explicit `--team`
+value are used as given and never searched.
+
+#### Direct Invocation Still Works
+
+Without a suffix the first argument is read as the team name, so the same launcher serves
+both styles:
+
+```bash
+ai-team team_dev "Coordinate this task"
+```
+
+Because the first argument is always consumed as the team name in this form, a launcher
+without a suffix cannot take a bare task string: `ai-team "Coordinate this task"` reads
+`Coordinate this task` as a team name and fails. Use a suffixed symlink when the task text
+should be the first argument.
+
+To override a suffix explicitly, use `--team TEAM`; for example,
+`ai-team.team_dev --team team_prod "Coordinate this task"` runs `team_prod` even though the
+invoked name says `team_dev`.
+
+#### Listing the Available Teams
+
+`--list-teams` prints the teams visible from both search locations, grouped under the
+location that supplies each one, and exits without launching. A name already supplied by an
+earlier location is marked as shadowed, because the search stops at the first match:
+
+```bash
+ai-team.team_dev --list-teams
+```
 
 ### Options and Exit Status
 
-`ai-team` parses options up to the first non-option argument or an explicit `--`, so an option is never mistaken for a team name or forwarded to the agent.
+`topsailai_agent_team` parses options up to the first non-option argument or an explicit `--`, so an option is never mistaken for a team name or forwarded to the agent.
 
 | Option | Effect |
 | --- | --- |
@@ -307,7 +362,7 @@ Exit status is `0` when `ai_team` exits successfully or `--help` or `--list-team
 
 ### Loading Team Environment Files
 
-After resolving the final team path, `ai-team` first loads `<team_path>/<team_name>.env`, where `team_name` is the team folder name, then `<team_path>/.env`, and finally `<team_path>/.env.local` when each file is present. Assignments are exported to the dispatched `ai_team` process, and files loaded later take precedence when multiple files assign the same variable. Missing files are ignored. These files use Bash syntax because the entry script sources them; if an existing file cannot be sourced successfully, startup stops with an error before `ai_team` is invoked.
+After resolving the final team path, `topsailai_agent_team` first loads `<team_path>/<team_name>.env`, where `team_name` is the team folder name, then `<team_path>/.env`, and finally `<team_path>/.env.local` when each file is present. Assignments are exported to the dispatched `ai_team` process, and files loaded later take precedence when multiple files assign the same variable. Missing files are ignored. These files use Bash syntax because the entry script sources them; if an existing file cannot be sourced successfully, startup stops with an error before `ai_team` is invoked.
 
 ### Starting a Chat Session
 ```bash
