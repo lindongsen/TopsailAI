@@ -14,7 +14,11 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).parents[1]
 MODULE_PATH = PROJECT_ROOT / "plugin_ai_team" / "ai_team_tool.py"
-ENTRY_POINT_PATH = PROJECT_ROOT / "ai-team"
+# The launcher belongs to the framework, not to this workspace: the workspace ships
+# no entry point of its own, so the tests copy the real script. It sits three levels
+# up, in the framework's bin/ folder, which is the same hop the Makefile's CORE_ROOT
+# takes. Resolving it here keeps the fixture free of a machine-specific path.
+ENTRY_POINT_PATH = PROJECT_ROOT.parents[2] / "bin" / "topsailai_agent_team"
 
 
 def _wait_for_pid_file(pid_file: Path, timeout: float = 10.0) -> int:

@@ -16,4 +16,7 @@ export PURE_SYSTEM_PROMPT=1 TOPSAILAI_CONTEXT_LOAD_USER_MD_ENABLED=0
 export SYSTEM_PROMPT="$run_dir/minimal.prompt" SYSTEM_PROMPT_EXTRA_FILES=""
 export TOPSAILAI_HOME="$run_dir/home/.topsailai"
 export TOPSAILAI_DISABLED_TOOLS='human_tool;story_memory_tool;skill_tool' DISABLED_TOOLS='human_tool;story_memory_tool;skill_tool'
-exec "$root/ai-team" --team "$root/tests/fixtures/team_test"
+# The launcher belongs to the framework, not to this workspace, so resolve it from
+# the plugin root: three levels up is the framework package, whose bin/ holds it.
+launcher=$(cd "$root/../../../bin" && pwd)/topsailai_agent_team
+exec "$launcher" --team "$root/tests/fixtures/team_test"
