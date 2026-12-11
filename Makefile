@@ -41,13 +41,11 @@ DOCKER_TAG ?= topsailai:$(PKG_VERSION)
 # changes. It is not a build number, not a release counter, and it is not stored
 # in VERSION or encoded in the tag name. State it only when it differs from 1.
 REVISION ?= 1
-# The version scheme the packager must apply. It is NOT yet consumed: the
-# packager selects the scheme only from build/build.yaml and has no
-# -s/--version_scheme option yet, and a build must never modify a tracked file.
-# Until that option lands, the release path fails closed at the version guard in
-# the deb target instead of tagging a development string as a release. When the
-# option exists, the deb recipe passes -s $(VERSION_SCHEME) and nothing else
-# changes.
+# The version scheme the packager must apply, forwarded as -s. The packager
+# prefers this over build/build.yaml, so a build never modifies a tracked file
+# to select its own behaviour. Development builds use semver-dev; the release
+# target overrides it with semver-release. An unknown name is rejected by the
+# packager, which prints the accepted list.
 VERSION_SCHEME ?= semver-dev
 # The version a release produces: 0.x.y-<revision>. A release changes the
 # version string, not only the tag, because latest pointing at a string that
@@ -88,11 +86,10 @@ deb:
 	@# can diverge. It is never empty here because REVISION defaults to 1, which
 	@# matters because the packager rejects an empty revision under
 	@# semver-release. The packager reads it from the environment.
-	@# The scheme is NOT passed here yet: the packager has no -s/--version_scheme
-	@# option, and a build must never modify a tracked file to select one. When
-	@# that option lands, this line gains -s $(VERSION_SCHEME) and nothing else
-	@# changes. Until then the guard below fails the release path closed.
-	@REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR)
+	@# The scheme is passed as -s, which the packager prefers over build.yaml, so
+	@# no build has to modify a tracked file to select its own behaviour. An
+	@# unknown scheme name is rejected by the packager itself.
+	@REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR) -s $(VERSION_SCHEME)
 	@# Fail closed on the artifact's version. The packager is a shared tool from
 	@# another repository, so an older copy silently falls back to its legacy
 	@# bare-timestamp scheme and still exits 0. Comparing the produced version
@@ -208,12 +205,11 @@ release:
 	@# target compares the produced version against EXPECTED_VERSION, which is
 	@# overridden here, so a packager that cannot produce a release version fails
 	@# the build instead of letting a development string be tagged as a release.
-	@# VERSION_SCHEME is passed but not yet consumed: the packager has no
-	@# -s/--version_scheme option, so it cannot produce 0.x.y-<revision> and the
-	@# guard in the deb target fails this target closed. That is deliberate: a
-	@# release that cannot select its scheme must fail rather than tag a
-	@# development string. When the option lands, the deb recipe passes it and
-	@# this target starts working unchanged.
+	@# VERSION_SCHEME=semver-release is passed to both sub-makes, and the deb
+	@# recipe forwards it to the packager as -s, which overrides build.yaml. The
+	@# guard in the deb target then compares the produced version against
+	@# EXPECTED_VERSION, so a packager too old to accept -s fails the build
+	@# instead of letting a development string be tagged as a release.
 	@$(MAKE) --no-print-directory deb EXPECTED_VERSION=$(RELEASE_VERSION) VERSION_SCHEME=semver-release
 	@# image depends on deb, so it rebuilds the package. It must carry the same
 	@# expected version, or it replaces the release deb with a development one

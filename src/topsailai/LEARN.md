@@ -1727,33 +1727,26 @@ to state explicitly in every recorded result rather than an incidental detail.
 
 ## A build must never modify a tracked file to select its own behaviour
 
-`build/build.yaml` is the only source of `version_scheme`: the packager reads it with
-`pkg_info.get('version_scheme')` through a single static `conf_file`, and it exposes no
-`-s/--version_scheme` option and no `VERSION_SCHEME` environment read. Its only
-environment inputs are `PYTHONPATH`, `HOME`, `REVISION`, and `COMPRESS_TYPE`. A release
-path that must produce `0.x.y-<revision>` while the development path keeps
-`0.x.y-0.dev<timestamp>.<commit>` therefore cannot be expressed by editing that file
-once, because both paths read the same file.
-
-The first attempt rewrote `build.yaml` for the packager run and restored it from a trap
-on `EXIT`, `INT`, and `TERM`. It was rejected outright, and the rejection is the lesson:
-a build that edits a tracked file to choose its own behaviour is wrong even when the
-restore is correct, because the file is momentarily wrong for every concurrent reader,
-the correctness of the build now depends on a signal handler, and the next person to
-read the Makefile has to reason about file mutation to understand what a build does. A
-trap makes the corruption unlikely, not impossible, and "unlikely" is the wrong standard
-for a file that decides what version an artifact claims.
+The first attempt at selecting a version scheme rewrote `build/build.yaml` for the
+packager run and restored it from a trap on `EXIT`, `INT`, and `TERM`. It was rejected
+outright, and the rejection is the lesson: a build that edits a tracked file to choose
+its own behaviour is wrong even when the restore is correct, because the file is
+momentarily wrong for every concurrent reader, the correctness of the build now depends
+on a signal handler, and the next person to read the Makefile has to reason about file
+mutation to understand what a build does. A trap makes the corruption unlikely, not
+impossible, and "unlikely" is the wrong standard for a file that decides what version an
+artifact claims.
 
 The correct response to a tool that cannot express a required input is to change the
-tool, not to work around it. Until the packager gains `-s/--version_scheme`, the release
-path fails closed at the version guard: it cannot produce `0.x.y-<revision>`, so it
-refuses rather than tagging a development string as a release. A temporarily
-non-functional release path is preferable to a working one built on file mutation,
-because the failure is visible and the workaround is not.
+tool, not to work around it. That is what happened: the packager gained
+`-s/--version_scheme`, whose value takes precedence over `build.yaml`, and the `deb`
+recipe now passes `-s $(VERSION_SCHEME)` on one line. The workaround was deleted rather
+than kept as a fallback, so there is exactly one way a build selects its scheme.
 
 Two details remain true and worth keeping. The scheme must reach the image sub-make as
 well as the deb sub-make, because `image` depends on `deb` and would otherwise rebuild
 the package with the default scheme, overwriting the release deb and tagging the image
 from the wrong string. And the version guard must compare the produced artifact against
 the derived value, because the packager is a shared tool from another repository and an
-older copy silently falls back to its legacy bare-timestamp scheme while still exiting 0.
+older copy that ignores `-s` silently falls back to its legacy bare-timestamp scheme
+while still exiting 0.

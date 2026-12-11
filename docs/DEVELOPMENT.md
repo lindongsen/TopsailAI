@@ -132,8 +132,8 @@ was just built, so one build produces one string.
 The project-root `VERSION` file is the single source of truth for the product
 version, written as `0.x.y`. `pyproject.toml` keeps its own copy because the
 Python packaging toolchain reads that field directly; a test asserts the two are
-equal, so the copy cannot drift. `build/build.yaml` selects the version scheme
-and carries no version number.
+equal, so the copy cannot drift. `build/build.yaml` carries no version number and no
+longer decides the scheme, because the build passes `-s` explicitly.
 
 A development build does not consume a version number. It produces
 
@@ -181,16 +181,11 @@ version it is about to release while that is still reversible, then builds
 `v0.x.y` tag, pushes it, and verifies on the remote that the tag points at the released
 commit.
 
-The packager selects the version scheme only from `build/build.yaml` and, as of this
-writing, offers no command-line or environment override. A build must never modify a
-tracked file to select a scheme, so the `deb` target does not attempt to. The
-consequence is deliberate and stated plainly: **`make release` is not functional yet.**
-It cannot make the packager produce `0.x.y-<revision>`, so the version guard in the
-`deb` target fails the target closed instead of tagging a development string as a
-release. Development builds are unaffected and keep the committed `semver-dev`.
-
-The release path starts working when the packager gains `-s/--version_scheme <name>`;
-the `deb` recipe then passes `-s $(VERSION_SCHEME)` and nothing else changes.
+The version scheme is passed to the packager as `-s <name>`, which takes precedence
+over `build/build.yaml`. Development builds use `semver-dev` and the release target
+overrides it with `semver-release`, so no build modifies a tracked file to select its
+own behaviour. An unknown scheme name is rejected by the packager, which prints the
+accepted list.
 
 ### Upgrading from the bare-timestamp scheme
 
