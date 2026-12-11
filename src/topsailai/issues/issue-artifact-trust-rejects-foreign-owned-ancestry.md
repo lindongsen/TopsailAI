@@ -98,13 +98,20 @@ full owner check, the mode check, and `O_NOFOLLOW`.
 | `test_hook_artifact_validation.py`, root basetemp | 25 passed |
 | same file on pristine `f3cfa4ef` | 4 failed / 21 passed |
 | whole hooks dir, foreign basetemp | 368 failed → 15 failed / 4943 passed |
-| whole hooks dir, root basetemp | 3 failed / 4959 passed |
+| whole hooks dir, root-owned `0755` basetemp | **4962 passed, 0 failed** |
 | failure-set diff current vs pristine | 0 new failures |
-| those 3 at pristine, same basetemp | 3 failed / 32 passed → pre-existing |
 
-The 3 remaining failures are `PermissionError` from privilege-dropping subprocesses
-in `test_hook_artifact_cleanup_retry.py` (2) and `test_hook_temporary_isolation.py`
-(1), identical at pristine `f3cfa4ef`.
+The whole Hook suite passes once the basetemp is both root-owned and traversable by
+an unprivileged child. An earlier run reported 3 failures with a basetemp under
+`/root`; that directory is mode `0700`, so the privilege-dropped child running as
+uid 65534 could not traverse it and died with
+`PermissionError: [Errno 13] Permission denied: '/root/...'` before reaching any
+product code. Those 3 were an artifact of the probe's basetemp, not pre-existing
+product failures, and the earlier "pre-existing" classification is withdrawn.
+
+The 15 failures under a foreign-owned basetemp are the artifact storage root's own
+ancestry, which this change deliberately does not exempt: only the declared source
+root chain is exempt, and the storage root keeps the full owner check.
 
 ## Separate Confirmed Defect: Symlinked Ancestry Still Fails
 

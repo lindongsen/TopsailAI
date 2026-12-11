@@ -1692,3 +1692,35 @@ resolved path, which is why the symlink was never involved. A second detail matt
 for the fix: the exemption must be threaded through admission **and** revalidation,
 because a rewalk that applies a stricter owner policy than admission reports
 `artifact_source_changed` for a source that never changed.
+
+## A basetemp under `/root` breaks every privilege-dropping test, and the failure looks like a product defect
+
+Trigger: the Hook suite reported 3 failures in `test_hook_artifact_cleanup_retry.py` (2)
+and `test_hook_temporary_isolation.py` (1), all `PermissionError: [Errno 13]
+Permission denied: '/root/<basetemp>'`. I classified them as pre-existing product
+failures and wrote that into an issue file. They were caused by my own probe: those
+tests re-execute themselves through `setpriv --reuid=65534`, and `/root` is mode
+`0700`, so the unprivileged child could not traverse the basetemp and died inside
+`os.makedirs` before reaching any product code. With a root-owned `0755` basetemp the
+whole directory reports **4962 passed, 0 failed**.
+
+Action: when choosing a probe basetemp, satisfy both properties the tests need — owned
+by the invoking uid, and traversable by an unprivileged child. A root-owned `0755`
+directory outside `/root` satisfies both; `/root` satisfies only the first, and `/tmp`
+satisfies only the second. Before classifying any failure as pre-existing, check
+whether the failure message names the basetemp path, because that means the child died
+in setup rather than in the code under test.
+
+Why this prevents recurrence: the failure is indistinguishable from a product defect
+in the summary line — it is a `PermissionError` inside a test that is genuinely about
+permissions, so the message reads as the feature working as designed. It also survives
+a pristine-tree comparison, because the pristine run uses the same bad basetemp and
+fails identically, which is exactly the evidence that normally proves "pre-existing".
+The pristine control is only valid when the environment is valid; a shared environment
+defect makes both trees fail for the same wrong reason and manufactures false
+confidence. Two further details matter: the mandated runner already avoids this by
+creating its basetemp under a minimally traversable `0755` root, so a green runner plus
+a red manual invocation means the manual invocation is the one with the bad
+environment; and this is the second time in this task that a basetemp property decided
+the result, the first being the foreign-owned ancestry, so the basetemp is a variable
+to state explicitly in every recorded result rather than an incidental detail.
