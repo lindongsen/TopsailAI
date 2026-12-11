@@ -1,1 +1,323 @@
-../../../../bin/topsailai_agent_team
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-01-21
+# Purpose: Launch the AI-team manager for one team folder.
+#
+# A team is resolved from two locations, in this order:
+#   1. the folder holding this script, so a checkout-local team still wins;
+#   2. {TOPSAILAI_HOME}/teams, so a deployment keeps its teams outside the code.
+# An absolute path, a path starting with ".", and an explicit --team value are
+# used as given and never searched.
+
+CWD=$(dirname "$(readlink -f "$0")")
+
+# Resolve the plugin package. A copy of this script inside the plugin workspace
+# finds it beside itself, which is the spelling the plugin tests pin. The real
+# copy lives in the workspace's bin/ folder, so it also looks one level up. The
+# installed copy lives in the framework bin/, so it falls back to the repository
+# layout. The parent is normalized before use because the tool loader matches the
+# plugin path against sys.path entries by string prefix, and an unnormalized path
+# yields an unimportable dotted name. When no location exists the original
+# spelling is kept, so the value still names the folder the caller would expect.
+resolve_plugin_dir() {
+  local local_dir="${CWD}/plugin_ai_team"
+  local parent_dir
+  local repo_dir
+
+  if [ -d "${local_dir}" ]; then
+    printf '%s\n' "${local_dir}"
+    return 0
+  fi
+
+  parent_dir="$(cd "${CWD}/.." 2>/dev/null && pwd)/plugin_ai_team"
+  if [ -d "${parent_dir}" ]; then
+    printf '%s\n' "${parent_dir}"
+    return 0
+  fi
+
+  repo_dir="$(cd "${CWD}/.." 2>/dev/null && pwd)/plugins/tools/ai_team/plugin_ai_team"
+  if [ -d "${repo_dir}" ]; then
+    printf '%s\n' "${repo_dir}"
+    return 0
+  fi
+
+  printf '%s\n' "${local_dir}"
+}
+
+PLUGIN_DIR=$(resolve_plugin_dir)
+
+# Resolve an explicit team override or a valid suffix from the invoked name.
+resolve_team_name() {
+  local invoked_name="$1"
+  local explicit_team="${2:-}"
+  local suffix
+
+  if [ -n "${explicit_team}" ]; then
+    printf '%s\n' "${explicit_team}"
+    return 0
+  fi
+
+  invoked_name=$(basename -- "${invoked_name}")
+  case "${invoked_name}" in
+    *.) return 1 ;;
+    *.*) suffix=${invoked_name##*.} ;;
+    *) return 1 ;;
+  esac
+
+  if [[ ! "${suffix}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    return 2
+  fi
+  printf '%s\n' "${suffix}"
+}
+
+# Return the deployment team root, defaulting to the same location the Python
+# folder constants use when TOPSAILAI_HOME is unset.
+get_teams_root() {
+  local home="${TOPSAILAI_HOME:-}"
+  if [ -z "${home}" ]; then
+    home="${HOME}/.topsailai"
+  fi
+  printf '%s\n' "${home}/teams"
+}
+
+# Resolve a team name to a folder, searching the script folder before the
+# deployment root. A path that is already explicit is returned unchanged, and a
+# name found in neither location keeps the script-folder spelling so the existing
+# "not a directory" failure still names the path the caller asked for.
+resolve_team_path() {
+  local team="$1"
+  local candidate
+
+  case "${team}" in
+    /*|.*) printf '%s\n' "${team}"; return 0 ;;
+  esac
+
+  for candidate in "${CWD}/${team}" "$(get_teams_root)/${team}"; do
+    if [ -d "${candidate}" ]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+
+  printf '%s\n' "${CWD}/${team}"
+}
+
+# Load team environment files and export their assignments to child processes.
+load_team_environment() {
+  local team_path="$1"
+  local team_name
+  local env_file
+  local restore_allexport=1
+
+  team_name=$(basename -- "${team_path}")
+  case "$-" in
+    *a*) restore_allexport=0 ;;
+  esac
+  set -a
+  for env_file in "${team_path}/${team_name}.env" "${team_path}/.env" "${team_path}/.env.local"; do
+    [ -f "${env_file}" ] || continue
+    if ! source "${env_file}"; then
+      [ "${restore_allexport}" -eq 0 ] || set +a
+      echo "failed to load team environment file: ${env_file}" >&2
+      return 1
+    fi
+  done
+  [ "${restore_allexport}" -eq 0 ] || set +a
+}
+
+# List the teams visible from both search locations, indented under the location
+# that supplies each one. A name already listed by an earlier location is marked
+# as shadowed, because the search stops at the first match and the later copy can
+# never be selected. Only folders are listed, because the same folder also holds
+# launcher symlinks whose names begin with "team" and are not teams.
+list_teams() {
+  local teams_root
+  local candidate
+  local entry
+  local name
+  local seen=" "
+  local found
+
+  teams_root=$(get_teams_root)
+  for candidate in "${CWD}" "${teams_root}"; do
+    [ -d "${candidate}" ] || continue
+    found=0
+    for entry in "${candidate}"/team*; do
+      [ -d "${entry}" ] || continue
+      name=$(basename -- "${entry}")
+      if [ "${found}" -eq 0 ]; then
+        printf '  [%s]\n' "${candidate}"
+        found=1
+      fi
+      case "${seen}" in
+        *" ${name} "*)
+          printf '    %s (shadowed by an earlier location)\n' "${name}"
+          ;;
+        *)
+          printf '    %s\n' "${name}"
+          seen="${seen}${name} "
+          ;;
+      esac
+    done
+  done
+}
+
+# Print usage. The first argument is the exit status, so an explicit --help exits
+# 0 while a usage error exits 2. An optional second argument is the reason, which
+# is written to stderr before the usage text so the cause is the first thing the
+# caller reads.
+help() {
+  local exit_code="${1:-0}"
+  local message="${2:-}"
+  local program
+
+  program=$(basename -- "$0")
+
+  if [ -n "${message}" ]; then
+    printf '%s: %s\n\n' "${program}" "${message}" >&2
+  fi
+
+  printf 'Usage: %s [OPTIONS] [TEAM] [ARGS...]\n\n' "${program}"
+  cat <<'EOF'
+Launch the AI-team manager for one team folder.
+
+Arguments:
+  TEAM                 Team name or folder path. A name is searched in the
+                       script folder first, then in $TOPSAILAI_HOME/teams.
+                       Omit it when the invoked name carries a team suffix.
+  ARGS...              Forwarded unchanged to the ai_team process.
+
+Options:
+  --team TEAM          Use TEAM explicitly, overriding a suffix inferred from
+                       the invoked name.
+  --list-teams         List the teams visible from both search locations, then
+                       exit.
+  -h, --help           Show this help, then exit.
+
+Team inferred from the invoked name:
+  A symlink whose basename has a dot suffix selects that suffix as the team, so
+  every argument is forwarded instead of being read as the team name:
+
+    ln -s "$(command -v topsailai_agent_team)" topsailai_agent_team.team_dev
+    topsailai_agent_team.team_dev "Coordinate this task"
+
+  The suffix is the last dot-separated segment, so ai-team.group.team_dev selects
+  team_dev. An empty suffix is ignored. A suffix containing whitespace or any
+  character other than letters, digits, "_" and "-" is rejected.
+
+Environment:
+  TOPSAILAI_HOME       Deployment root. Teams are read from $TOPSAILAI_HOME/teams,
+                       which defaults to ~/.topsailai/teams.
+  Team environment     <team>/<name>.env, <team>/.env and <team>/.env.local are
+                       sourced in that order before ai_team starts. Later files
+                       win, and missing files are ignored.
+
+Exit status:
+  0  ai_team exited successfully, or --help or --list-teams was requested.
+  1  A team environment file could not be sourced.
+  2  Invalid usage: unknown option, missing team, or invalid team suffix.
+
+Teams:
+EOF
+  list_teams
+  exit "${exit_code}"
+}
+
+get_args_id() {
+  for i in $(seq "$1" "$2"); do
+    echo -n " \"\${${i}}\""
+  done
+}
+
+main() {
+  local explicit_team=""
+  local args_start=1
+  local resolve_status=0
+  local positional=()
+
+  # Parse options up to the first non-option argument or an explicit "--", so an
+  # option is never mistaken for a team name or forwarded to the agent. A bare
+  # "help" is accepted as an alias because it was the documented spelling before
+  # -h and --help existed.
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help|help)
+        help 0
+        ;;
+      --list-teams)
+        list_teams
+        exit 0
+        ;;
+      --team)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || help 2 "missing team after --team"
+        explicit_team="$2"
+        shift 2
+        ;;
+      --team=*)
+        explicit_team="${1#--team=}"
+        [ -n "${explicit_team}" ] || help 2 "missing team after --team"
+        shift
+        ;;
+      --)
+        shift
+        positional+=("$@")
+        break
+        ;;
+      -*)
+        help 2 "unknown option: $1"
+        ;;
+      *)
+        positional+=("$@")
+        break
+        ;;
+    esac
+  done
+
+  # Restore the positional arguments with their boundaries intact. An unquoted
+  # expansion here would split any argument that contains whitespace, which the
+  # agent receives as several arguments instead of one.
+  if [ "${#positional[@]}" -gt 0 ]; then
+    set -- "${positional[@]}"
+  else
+    set --
+  fi
+
+  if TOPSAILAI_TEAM_PATH=$(resolve_team_name "$0" "${explicit_team}"); then
+    # The invoked name carries a team, so every remaining argument is forwarded.
+    args_start=1
+  else
+    resolve_status=$?
+    if [ "${resolve_status}" -eq 2 ]; then
+      help 2 "invalid team suffix in invoked name: $(basename -- "$0")"
+    fi
+    TOPSAILAI_TEAM_PATH="${1:-}"
+    args_start=2
+  fi
+
+  [ -n "${TOPSAILAI_TEAM_PATH}" ] || help 2 "missing team"
+  TOPSAILAI_TEAM_PATH=$(resolve_team_path "${TOPSAILAI_TEAM_PATH}")
+  load_team_environment "${TOPSAILAI_TEAM_PATH}" || exit 1
+
+  # Build the plugin list before the eval so an absent plugin folder cannot leave
+  # a leading separator, which the loader would read as an empty plugin root.
+  local plugin_tools="${TOPSAILAI_PLUGIN_TOOLS:-}"
+  if [ -n "${PLUGIN_DIR}" ]; then
+    plugin_tools="${PLUGIN_DIR}${plugin_tools:+;${plugin_tools}}"
+  fi
+
+  # [ -n "${OPENAI_MODEL}" ] || export OPENAI_MODEL="DeepSeek-V3.2"
+  eval "
+    TOPSAILAI_CHAT_MULTI_LINE=1 \
+    TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS=1 \
+    TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE=1 \
+    TOPSAILAI_FLAG_INTERACTIVE_MODE=1 \
+    TOPSAILAI_TEAM_PATH=\"${TOPSAILAI_TEAM_PATH}\" \
+    TOPSAILAI_PLUGIN_TOOLS=\"${plugin_tools}\" \
+    TOPSAILAI_ENABLED_TOOLS='story_memory_tool;ai_team;skill_tool;self_tool;${TOPSAILAI_ENABLED_TOOLS:-};${ENABLED_TOOLS:-}' ai_team $(get_args_id "${args_start}" "$#")
+  "
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  main "$@"
+fi

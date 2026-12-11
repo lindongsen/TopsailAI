@@ -35,7 +35,7 @@ Human authorize the use of git add/commit
 export TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS=1
 export TOPSAILAI_PRINT_COLOR_ENABLED=0 NO_COLOR=1
 export TOPSAILAI_DISABLED_TOOLS='human_tool;story_memory_tool;skill_tool' DISABLED_TOOLS='human_tool;story_memory_tool;skill_tool'
-# The launcher is reached through the workspace's own bin/ symlink, so the fixture
-# stays inside the project instead of walking up to the framework package.
+# The launcher is a real file this workspace owns, so the fixture runs the same
+# script a user runs instead of the framework's entry point.
 launcher="$root/bin/topsailai_agent_team"
 exec "$launcher" --team "$root/tests/fixtures/team_test"

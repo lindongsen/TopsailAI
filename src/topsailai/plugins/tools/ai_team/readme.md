@@ -9,7 +9,7 @@ The AI Team Management System is a framework for creating and managing AI agent 
 ```text
 plugins/tools/ai_team/
 ├── bin/
-│   └── topsailai_agent_team      # Symlink to the framework launcher
+│   └── topsailai_agent_team      # The launcher this project owns
 ├── plugin_ai_team/
 │   ├── ai_team_tool.py           # Plugin entry point and tool registration
 │   └── ai_team_utils/            # Task pool registry and operators
@@ -41,9 +41,16 @@ plugins/tools/ai_team/
 └── readme.md                     # This file
 ```
 
-The launcher itself belongs to the framework, at `src/topsailai/bin/topsailai_agent_team`.
-This workspace keeps a relative symlink to it in `bin/`, so the tests reach the launcher
-through a path inside the project instead of walking up to the framework package. The
+This workspace is an independent project. It owns the launcher: the real script is
+`bin/topsailai_agent_team` here, and the framework's `src/topsailai/bin/topsailai_agent_team`
+is a relative symlink pointing back into this workspace. The framework keeps only the
+entry name on `PATH`; the behaviour, the plugin package it loads, and the teams it
+resolves all belong to this project, so the plugin can be developed, tested, and
+released on its own without the framework owning any of its logic.
+
+The direction of the link matters. Because the real file lives here, the launcher's own
+folder is this workspace's `bin/`, so a team placed beside it is found without any
+configuration, and the tests exercise the same file a user runs instead of a copy. The
 symlink target is relative, so it resolves in any checkout. A team is started through the
 launcher directly or through a per-team symlink (see
 [Quick Launch Through a Symlink](#quick-launch-through-a-symlink)).
@@ -316,19 +323,20 @@ workspace.
 
 #### Where the Launcher Lives
 
-The real script is `src/topsailai/bin/topsailai_agent_team`, in the framework's `bin/`
-folder. This workspace holds a relative symlink to it, so the launcher is reachable from
-inside the plugin workspace:
+The real script is `bin/topsailai_agent_team` in this workspace. The framework's
+`src/topsailai/bin/topsailai_agent_team` is a relative symlink back to it, so the
+framework exposes the command name while this project keeps the implementation:
 
 ```bash
-cd src/topsailai/plugins/tools/ai_team/bin
-ln -s ../../../../bin/topsailai_agent_team topsailai_agent_team
+cd src/topsailai/bin
+ln -s ../plugins/tools/ai_team/bin/topsailai_agent_team topsailai_agent_team
 ```
 
-The symlink is what the tests use, so the fixture path stays inside the project instead of
-walking up to the framework package. Because the launcher resolves its own real path first,
-invoking it through the symlink behaves exactly like invoking the script directly, and the
-team search still starts in the script's own folder.
+That direction is deliberate. The launcher resolves its own real path before doing
+anything, so invoking the framework symlink runs this workspace's file and searches for
+teams in this workspace's `bin/` folder. The plugin therefore behaves the same whether it
+is started from the framework entry name or from its own folder, and the tests exercise
+the file a user actually runs.
 
 The script carries no team suffix, so it takes the team as its first argument:
 
@@ -346,11 +354,11 @@ bin/ai-team.team_dev "Coordinate this task"
 #### Where the Team Folder Is Found
 
 The launcher resolves its own real path before searching, so a symlink does not change the
-search locations. A team name is looked up in the launcher's own folder first, then in
-`$TOPSAILAI_HOME/teams` (default `~/.topsailai/teams`). A team folder placed next to the
-symlink is therefore **not** found; put deployment teams under `$TOPSAILAI_HOME/teams`, or
-pass an explicit path. An absolute path, a path starting with `.`, and an explicit `--team`
-value are used as given and never searched.
+search locations. A team name is looked up in the launcher's own folder first, which is this
+workspace's `bin/`, then in `$TOPSAILAI_HOME/teams` (default `~/.topsailai/teams`). A team
+folder placed in `bin/` beside the launcher is therefore found with no configuration, and a
+deployment team belongs under `$TOPSAILAI_HOME/teams`. An absolute path, a path starting
+with `.`, and an explicit `--team` value are used as given and never searched.
 
 #### Direct Invocation Still Works
 

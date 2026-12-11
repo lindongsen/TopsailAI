@@ -14,9 +14,8 @@ import pytest
 
 PROJECT_ROOT = Path(__file__).parents[1]
 MODULE_PATH = PROJECT_ROOT / "plugin_ai_team" / "ai_team_tool.py"
-# The launcher is reached through the workspace's own bin/ symlink, so the fixture
-# stays inside the project instead of walking up to the framework package. The
-# symlink target is relative, so this resolves in any checkout.
+# The launcher is a real file this workspace owns, so the fixture exercises the
+# same script a user runs instead of a copy of the framework's entry point.
 ENTRY_POINT_PATH = PROJECT_ROOT / "bin" / "topsailai_agent_team"
 
 

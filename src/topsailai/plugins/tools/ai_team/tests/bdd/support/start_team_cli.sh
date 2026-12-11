@@ -16,7 +16,7 @@ export PURE_SYSTEM_PROMPT=1 TOPSAILAI_CONTEXT_LOAD_USER_MD_ENABLED=0
 export SYSTEM_PROMPT="$run_dir/minimal.prompt" SYSTEM_PROMPT_EXTRA_FILES=""
 export TOPSAILAI_HOME="$run_dir/home/.topsailai"
 export TOPSAILAI_DISABLED_TOOLS='human_tool;story_memory_tool;skill_tool' DISABLED_TOOLS='human_tool;story_memory_tool;skill_tool'
-# The launcher is reached through the workspace's own bin/ symlink, so the fixture
-# stays inside the project instead of walking up to the framework package.
+# The launcher is a real file this workspace owns, so the fixture runs the same
+# script a user runs instead of the framework's entry point.
 launcher="$root/bin/topsailai_agent_team"
 exec "$launcher" --team "$root/tests/fixtures/team_test"
