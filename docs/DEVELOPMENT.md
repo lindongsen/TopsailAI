@@ -118,7 +118,7 @@ make clean
 | --- | --- |
 | `deb` | Debian package for the core agent, as a development build |
 | `image` | Container image built from that package |
-| `release` | Build, tag and push a release; requires `REVISION=<n>` |
+| `release` | Build, tag and push a release; `REVISION` defaults to 1 |
 | `clean` | Removes build output |
 | `build-deb` | Compatibility alias for `deb` |
 | `build-docker` | Compatibility alias for `image` |
@@ -159,25 +159,32 @@ than appended to the version string.
 ### Releasing
 
 ```bash
-make release REVISION=1
+make release
 ```
 
-The revision is chosen at release time and has no default, because a default lets
-two people release one version with different revisions and neither notices. The
-target refuses on a missing, non-numeric or zero revision, a dirty working tree, a
-`VERSION` that differs from the value in `HEAD`, and an existing tag — all before
-anything irreversible happens. It then builds `0.x.y-<revision>`, tags the image
-`sha-<commit>` and `latest`, creates an annotated `v0.x.y` tag, pushes it, and
-verifies the tag is visible on the remote.
+The revision defaults to 1: `0.x.y-1` is the first packaging of upstream `0.x.y`,
+and `-2` means the same upstream version repackaged because the packaging itself was
+wrong. It resets to 1 whenever the upstream version changes. It is not a build number
+and not a release counter. State it only when it differs:
 
-**Current limitation.** The shared deb packager in `dev-tools` implements
-`version_scheme: semver-dev`, which produces the development string, but it has no
-release scheme: it accepts only `semver-dev` and the legacy `timestamp`, and its
-version builder hardcodes the `-0.dev<timestamp>.<commit>` form. A release asks for
-`0.x.y-<revision>` while the packager can only emit the development string, so the
-`deb` target's version guard fails the build. That failure is the intended
-fail-closed behaviour — a development string is never tagged as a release — and it
-will clear once the packager gains a release scheme that accepts the revision.
+```bash
+make release REVISION=2
+```
+
+A default can only be wrong in a way the tag guard already refuses, because the tag is
+`v0.x.y` and carries no revision: a second releaser is stopped by the existing-tag
+refusal, which names `REVISION=2` as the remedy. The target refuses on a non-numeric or
+zero revision, a dirty working tree, a `VERSION` that differs from the value in `HEAD`,
+and an existing tag — all before anything irreversible happens. It prints the full
+version it is about to release while that is still reversible, then builds
+`0.x.y-<revision>`, tags the image `sha-<commit>` and `latest`, creates an annotated
+`v0.x.y` tag, pushes it, and verifies on the remote that the tag points at the released
+commit.
+
+The packager selects the version scheme only from `build/build.yaml` and offers no
+command-line or environment override, so the `deb` target rewrites that file for the
+duration of the packager run and restores it from a trap. A development build keeps the
+committed `semver-dev`; the release target passes `VERSION_SCHEME=semver-release`.
 
 ### Upgrading from the bare-timestamp scheme
 
