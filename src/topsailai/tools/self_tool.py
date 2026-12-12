@@ -39,7 +39,7 @@ def _resolve_related_files(meta_file: str, files) -> dict:
     return resolved
 
 
-def get_self_info() -> dict:
+def get_self_info(*_args, **_) -> dict:
     """Return this agent's own runtime identity and work details.
 
     The information comes from the session metadata file of the current process,
