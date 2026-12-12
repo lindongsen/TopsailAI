@@ -36,6 +36,12 @@ from topsailai.context.ctx_manager import get_session_manager
 from topsailai.utils import json_tool
 from topsailai.workspace.print_tool import print_context_messages
 
+#: Exit status used when the requested session does not exist. An absent
+#: session and a session with no stored messages both retrieve zero messages,
+#: so absence needs its own status to stay distinguishable from an empty
+#: history.
+_SESSION_NOT_FOUND = 3
+
 
 def truncate_message_content(messages, max_chars):
     """
@@ -193,21 +199,37 @@ def main(argv=None):
     This function:
     1. Validates command-line arguments (requires session_id)
     2. Creates a session manager with optional database connection
-    3. Retrieves all messages for the specified session
-    4. Displays the messages using print_context_messages, or as one JSON
+    3. Confirms the session exists before reading its messages
+    4. Retrieves all messages for the specified session
+    5. Displays the messages using print_context_messages, or as one JSON
        array when ``--json`` is given
+
+    A session that does not exist and a session that exists with no stored
+    messages both retrieve zero messages, so existence is checked explicitly.
+    Without that check a caller cannot tell "this session is empty" from "this
+    session was never created", and the two need different handling.
 
     Returns:
         None
 
     Raises:
-        SystemExit: Exits with code 1 if session_id is missing or error occurs
+        SystemExit: Exits with code 1 on a read error, or with
+            ``_SESSION_NOT_FOUND`` when the session does not exist
     """
     args = parse_args(argv)
 
     try:
         # Create manager
         manager = get_session_manager(args.db_conn)
+
+        # Confirm existence through the same manager and connection string the
+        # read uses, so a session in a custom database is not misreported.
+        if manager.get_session(args.session_id) is None:
+            message = f"Session not found: {args.session_id}"
+            # A machine consumer must never receive a partial document on
+            # stdout, so the diagnostic goes to stderr in JSON mode.
+            print(message, file=sys.stderr if args.json else sys.stdout)
+            sys.exit(_SESSION_NOT_FOUND)
 
         # Retrieve messages
         messages = manager.retrieve_messages(args.session_id)

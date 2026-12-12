@@ -38,6 +38,11 @@ _SESSION_ADD_MESSAGE = "topsailai_session_add_message"
 # Exit status used when a required child command is not installed.
 _COMMAND_MISSING = 127
 
+# Exit status the retrieval script uses when the session does not exist. It is
+# distinct from a read failure so an absent session is reported as its own
+# outcome instead of being folded into "history unavailable".
+_SESSION_NOT_FOUND = 3
+
 # One shared explanation for ``--json``. Every subcommand that accepts the flag
 # reuses this sentence so the help text states the contract once instead of
 # repeating a slightly different wording per subcommand.
@@ -227,6 +232,13 @@ def _handle_history_json(args) -> int:
         document = _history_document(
             args, code, None, "command_missing",
             stderr.strip() or f"Command not found: {_RETRIEVE_MESSAGES}",
+        )
+        print(json.dumps(document, ensure_ascii=True))
+        return code
+    if code == _SESSION_NOT_FOUND:
+        document = _history_document(
+            args, code, None, "session_not_found",
+            stderr.strip() or f"Session not found: {args.session_id}",
         )
         print(json.dumps(document, ensure_ascii=True))
         return code

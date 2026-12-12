@@ -54,11 +54,17 @@ from cli_topsailai.projects import (
     print_project_table,
 )
 from cli_topsailai.version import (
-    get_version_string,
+    emit_version,
+    handle_version_request,
+    parse_version_request,
 )
 
 # The build identity comes from the packaging-generated ``version`` record, so
 # this module never hardcodes a version. See ``cli_topsailai.version``.
+
+# Option spellings that consume a following value are derived from the parser
+# by ``value_consuming_options`` and ``positional_skip_options`` below, so a
+# newly declared option is covered by the raw-argv scans without a second edit.
 
 # Tracks whether the project scope is showing session-based projects
 # ("sessions") or the managed project list ("managed").
@@ -1753,6 +1759,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     if argv is None:
         argv = []
 
+    # Answer a version request before any dispatch or configuration work, so a
+    # binary with no configuration still reports its version and a version
+    # request never becomes a configuration error. The scan reads the raw
+    # arguments because argparse stops at the first positional argument, so
+    # ``workspace -v`` never reaches the top-level flag set.
+    handle_version_request("topsailai.py", argv, value_consuming_options())
+
     if argv and argv[0] == "runtime":
         from cli_topsailai.runtime_cli import run_runtime_cli
 
@@ -1816,12 +1829,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     # session instead of reporting the error.
     first_positional: Optional[str] = None
     skip_next = False
+    positional_skip = positional_skip_options()
     for i, arg in enumerate(argv):
         if skip_next:
             skip_next = False
             continue
         if arg.startswith("-"):
-            if arg in ("--read-doc", "-n", "--tail-lines", "-m", "--agent-mode"):
+            if arg in positional_skip:
                 skip_next = True
             continue
         first_positional = arg
@@ -1961,289 +1975,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         help_parser.print_help()
         sys.exit(1)
 
-    parser = argparse.ArgumentParser(
-        prog="topsailai.py",
-        description="TopsailAI interactive CLI",
-        add_help=False,
-    )
-    parser.add_argument(
-        "-h", "--help",
-        action="store_true",
-        dest="help",
-        help="show this help message and exit",
-    )
-    parser.add_argument(
-        "-v", "--version",
-        action="store_true",
-        dest="version",
-        help="show program's version number and exit",
-    )
-    # Interactive-only options. They are shown in the top-level help but only
-    # affect the default interactive mode (no subcommand).
-    interactive_group = parser.add_argument_group(
-        title="interactive mode options",
-        description="these options only apply when no subcommand is given",
-    )
-    interactive_group.add_argument(
-        "-t", "--tui", "--runtime-tui",
-        action="store_true",
-        dest="runtime_tui",
-        help="use the two-pane curses UI when watching a log",
-    )
-    interactive_group.add_argument(
-        "-n", "--tail-lines",
-        type=int,
-        default=300,
-        dest="tail_lines",
-        metavar="N",
-        help="number of recent log lines to echo on startup in runtime mode (default: 300)",
-    )
-    interactive_group.add_argument(
-        "-m", "--agent-mode",
-        type=str,
-        choices=["raw", "dtach", "tmux", "auto"],
-        default="auto",
-        const="auto",
-        nargs="?",
-        dest="agent_mode",
-        metavar="MODE",
-        help="agent launch mode: raw, dtach, tmux, or auto (default: auto; auto prefers tmux, then dtach, then raw)",
-    )
-
-    subparsers = parser.add_subparsers(dest="subcommand", help="non-interactive commands")
-
-    subparsers.add_parser("runtime", help="send, inject, control or read recent session logs", add_help=False)
-    subparsers.add_parser("session", help="inspect or update one session without entering session scope", add_help=False)
-
-    # Deprecated non-interactive options. They are kept for backward
-    # compatibility and route to the new subcommand behavior with a warning.
-    parser.add_argument(
-        "-w", "--workspace",
-        action="store_true",
-        dest="workspace",
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
-        "--list-docs",
-        action="store_true",
-        dest="list_docs",
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
-        "--read-doc",
-        type=str,
-        default=None,
-        dest="read_doc",
-        metavar="NAME",
-        help=argparse.SUPPRESS,
-    )
-
-    workspace_parser = subparsers.add_parser(
-        "workspace",
-        help="display the workspace task list and exit",
-    )
-    workspace_parser.add_argument(
-        "-f", "--format",
-        choices=["json"],
-        default=None,
-        dest="format",
-        help="output format (supported: json)",
-    )
-    workspace_parser.add_argument(
-        "-a", "--all",
-        action="store_true",
-        dest="all",
-        help="include rows whose session metadata records status=completed",
-    )
-    workspace_parser.set_defaults(func=_handle_workspace_subcommand)
-    workspace_subparsers = workspace_parser.add_subparsers(dest="workspace_command")
-    workspace_list_parser = workspace_subparsers.add_parser(
-        "list", help="display the workspace task list and exit",
-    )
-    workspace_list_parser.add_argument(
-        "--json", action="store_true", help="output the list as JSON, overriding the workspace format",
-    )
-    workspace_list_parser.add_argument(
-        "-s", "--session",
-        default=None,
-        dest="session",
-        metavar="ID1,ID2",
-        help="only show the listed comma-separated session IDs",
-    )
-    workspace_list_parser.add_argument(
-        "--local",
-        action="store_true",
-        dest="local",
-        help="only show rows produced on this host",
-    )
-    workspace_list_parser.add_argument(
-        "--include-runtime",
-        action="store_true",
-        dest="include_runtime",
-        help=(
-            "collect each row's runtime data through its control channel and "
-            "add it to the JSON document; implies JSON output"
-        ),
-    )
-    workspace_list_parser.add_argument(
-        "--include-session-status",
-        action="store_true",
-        dest="include_session_status",
-        help=(
-            "collect each row's lock-based session state and add it as "
-            "session_status; 'processing' means a task currently holds the "
-            "session lock and 'idle' means the session is free. This is not the "
-            "row's status field, which reports the agent process as input, "
-            "running or idle. One session is queried once however many rows it "
-            "has; implies JSON output"
-        ),
-    )
-    workspace_list_parser.set_defaults(func=_handle_workspace_subcommand)
-    workspace_subparsers.add_parser(
-        "agent", help="launch an agent in a folder (default: current directory)",
-        add_help=False,
-    ).add_argument("agent_args", nargs=argparse.REMAINDER)
-    workspace_kill_parser = workspace_subparsers.add_parser(
-        "kill", help="send SIGTERM to one exact session", add_help=False,
-    )
-    workspace_kill_parser.add_argument(
-        "-h", "--help", action="store_true", dest="kill_help",
-    )
-    workspace_kill_parser.add_argument("kill_args", nargs=argparse.REMAINDER)
-    workspace_kill_parser.set_defaults(func=_handle_workspace_subcommand)
-    workspace_clean_parser = workspace_subparsers.add_parser(
-        "clean", help="list or delete expired session files", add_help=False,
-    )
-    workspace_clean_parser.add_argument(
-        "-h", "--help", action="store_true", dest="clean_help",
-    )
-    workspace_clean_parser.add_argument("clean_args", nargs=argparse.REMAINDER)
-    workspace_clean_parser.set_defaults(func=_handle_workspace_subcommand)
-    workspace_reclaim_parser = workspace_subparsers.add_parser(
-        "reclaim",
-        help="report which session owner records are reclaimable and why others are blocked",
-        add_help=False,
-    )
-    workspace_reclaim_parser.add_argument(
-        "-h", "--help", action="store_true", dest="reclaim_help",
-    )
-    workspace_reclaim_parser.add_argument(
-        "reclaim_args", nargs=argparse.REMAINDER,
-    )
-    workspace_reclaim_parser.set_defaults(func=_handle_workspace_subcommand)
-    workspace_delete_task_records_parser = workspace_subparsers.add_parser(
-        "delete-task-records",
-        help="delete expired task records and driver pidfiles",
-        add_help=False,
-    )
-    workspace_delete_task_records_parser.add_argument(
-        "-h", "--help", action="store_true", dest="delete_task_records_help",
-    )
-    workspace_delete_task_records_parser.add_argument(
-        "delete_task_records_args", nargs=argparse.REMAINDER,
-    )
-    workspace_delete_task_records_parser.set_defaults(func=_handle_workspace_subcommand)
-    workspace_resume_parser = workspace_subparsers.add_parser(
-        "resume", help="resume an exact persisted session", allow_abbrev=False,
-    )
-    workspace_resume_parser.add_argument("-s", "--session", dest="session_id", required=True)
-    workspace_resume_parser.add_argument(
-        "-m", "--agent-mode", choices=("raw", "dtach", "tmux"), default=None,
-    )
-    workspace_resume_parser.add_argument("-b", "--background", action="store_true")
-    workspace_resume_parser.add_argument(
-        "-d", "--driver",
-        choices=("topsailai_agent_chats", "topsailai_agent_plan_tasks", "ai-team-flow-dev"),
-        default=None, action=_UniqueResumeDriver,
-    )
-
-    docs_parser = subparsers.add_parser(
-        "docs",
-        help="documentation commands",
-    )
-    docs_subparsers = docs_parser.add_subparsers(dest="docs_command")
-    docs_list_parser = docs_subparsers.add_parser(
-        "list",
-        help="list documentation files and exit",
-    )
-    docs_list_parser.add_argument("--json", dest="json_output", action="store_true",
-                                  help="emit one structured JSON result")
-    docs_list_parser.set_defaults(func=_handle_docs_list_subcommand)
-    docs_read_parser = docs_subparsers.add_parser(
-        "read",
-        help="read a documentation file by folder/name.md or name and exit",
-    )
-    docs_read_parser.add_argument("name", help="documentation file name")
-    docs_read_parser.add_argument("--json", dest="json_output", action="store_true",
-                                  help="emit one structured JSON result")
-    docs_read_parser.set_defaults(func=_handle_docs_read_subcommand)
-
-    project_parser = subparsers.add_parser(
-        "project",
-        help="manage the project list",
-    )
-    project_subparsers = project_parser.add_subparsers(dest="project_subcommand")
-    project_list_parser = project_subparsers.add_parser(
-        "list",
-        help="list managed projects",
-    )
-    project_list_parser.add_argument(
-        "--json", action="store_true", dest="json_output",
-        help="output the managed project list as JSON",
-    )
-    project_list_parser.set_defaults(func=_handle_project_subcommand)
-    project_sessions_parser = project_subparsers.add_parser(
-        "list_sessions",
-        aliases=list(PROJECT_LIST_SESSIONS_ALIASES),
-        help="list recent project sessions",
-    )
-    project_sessions_parser.add_argument(
-        "--json", action="store_true", dest="json_output",
-        help="output the session list as JSON",
-    )
-    project_sessions_parser.set_defaults(func=_handle_project_subcommand)
-    project_add_parser = project_subparsers.add_parser(
-        "add",
-        help="add a project to the managed list",
-    )
-    project_add_parser.add_argument("project_path", help="project path")
-    project_add_parser.add_argument(
-        "project_name",
-        nargs="?",
-        default=None,
-        help="optional project name",
-    )
-    project_add_parser.set_defaults(func=_handle_project_subcommand)
-    project_del_parser = project_subparsers.add_parser(
-        "del",
-        help="remove a project from the managed list",
-    )
-    project_del_parser.add_argument("project_path", help="project path")
-    project_del_parser.set_defaults(func=_handle_project_subcommand)
-    project_launch_parser = project_subparsers.add_parser(
-        "launch",
-        help="launch an agent in a project folder",
-    )
-    project_launch_parser.add_argument("project_path", help="project folder")
-    project_launch_parser.set_defaults(func=_handle_project_subcommand)
-    project_resume_parser = project_subparsers.add_parser(
-        "resume",
-        help="resume an idle project session",
-        allow_abbrev=False,
-    )
-    project_resume_parser.add_argument("session_id", help="session ID")
-    from cli_topsailai.legacy_resume_cli import add_driver_argument
-    add_driver_argument(project_resume_parser)
-    project_resume_parser.set_defaults(func=_handle_project_subcommand)
-    models_parser = subparsers.add_parser(
-        "models",
-        help="manage the model registry",
-    )
-    models_subparsers = models_parser.add_subparsers(dest="models_command")
-    _register_models_subcommands(models_subparsers, models_parser)
-    global _MODELS_PARSER
-    _MODELS_PARSER = models_parser
-    models_parser.set_defaults(func=_handle_models_subcommand)
+    parser = _get_parser()
 
     # Be tolerant of unknown arguments so tests that invoke main() with
     # arbitrary fake argv do not crash. Only help/version trigger an exit.
@@ -2269,8 +2001,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.print_help()
         sys.exit(0)
     if args.version:
-        print(f"{parser.prog} {get_version_string()}")
-        sys.exit(0)
+        # The raw-argv scan above already answered every version request, so
+        # this branch is unreachable in practice. It stays as a fallback for a
+        # caller that builds a namespace directly, and it emits the same
+        # document so the two paths cannot diverge.
+        emit_version("topsailai.py", as_json=parse_version_request(argv)[1])
 
     # Backward-compatible deprecated options.
     if args.workspace:
@@ -2292,11 +2027,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         # Subcommand provided but no handler selected (e.g. ``docs`` or
         # ``project`` without a nested subcommand): print the relevant help.
         if args.subcommand == "docs":
-            docs_parser.print_help()
+            _subparser(parser, "docs").print_help()
         elif args.subcommand == "project":
-            project_parser.print_help()
+            _subparser(parser, "project").print_help()
         elif args.subcommand == "workspace":
-            workspace_parser.print_help()
+            _subparser(parser, "workspace").print_help()
         else:
             parser.print_help()
         sys.exit(1)
@@ -2821,6 +2556,402 @@ def main(argv: Optional[List[str]] = None) -> None:
         cleanup_children()
 
     print(f"\n{Colors.CYAN}Goodbye!{Colors.RESET}\n")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser.
+
+    The parser is the single declaration of every option spelling. The raw-argv
+    scans derive their option sets from it instead of restating the spellings in
+    a second list, so an option added here is covered by the scans without a
+    second edit. Building it is side-effect free apart from caching the models
+    subparser, so it is safe to call before any configuration work.
+    """
+    parser = argparse.ArgumentParser(
+        prog="topsailai.py",
+        description="TopsailAI interactive CLI",
+        add_help=False,
+    )
+    parser.add_argument(
+        "-h", "--help",
+        action="store_true",
+        dest="help",
+        help="show this help message and exit",
+    )
+    parser.add_argument(
+        "-v", "--version",
+        action="store_true",
+        dest="version",
+        help="show program's version number and exit",
+    )
+    # Interactive-only options. They are shown in the top-level help but only
+    # affect the default interactive mode (no subcommand).
+    interactive_group = parser.add_argument_group(
+        title="interactive mode options",
+        description="these options only apply when no subcommand is given",
+    )
+    interactive_group.add_argument(
+        "-t", "--tui", "--runtime-tui",
+        action="store_true",
+        dest="runtime_tui",
+        help="use the two-pane curses UI when watching a log",
+    )
+    interactive_group.add_argument(
+        "-n", "--tail-lines",
+        type=int,
+        default=300,
+        dest="tail_lines",
+        metavar="N",
+        help="number of recent log lines to echo on startup in runtime mode (default: 300)",
+    )
+    interactive_group.add_argument(
+        "-m", "--agent-mode",
+        type=str,
+        choices=["raw", "dtach", "tmux", "auto"],
+        default="auto",
+        const="auto",
+        nargs="?",
+        dest="agent_mode",
+        metavar="MODE",
+        help="agent launch mode: raw, dtach, tmux, or auto (default: auto; auto prefers tmux, then dtach, then raw)",
+    )
+
+    subparsers = parser.add_subparsers(dest="subcommand", help="non-interactive commands")
+
+    subparsers.add_parser("runtime", help="send, inject, control or read recent session logs", add_help=False)
+    subparsers.add_parser("session", help="inspect or update one session without entering session scope", add_help=False)
+
+    # Deprecated non-interactive options. They are kept for backward
+    # compatibility and route to the new subcommand behavior with a warning.
+    parser.add_argument(
+        "-w", "--workspace",
+        action="store_true",
+        dest="workspace",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--list-docs",
+        action="store_true",
+        dest="list_docs",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--read-doc",
+        type=str,
+        default=None,
+        dest="read_doc",
+        metavar="NAME",
+        help=argparse.SUPPRESS,
+    )
+
+    workspace_parser = subparsers.add_parser(
+        "workspace",
+        help="display the workspace task list and exit",
+    )
+    workspace_parser.add_argument(
+        "-f", "--format",
+        choices=["json"],
+        default=None,
+        dest="format",
+        help="output format (supported: json)",
+    )
+    workspace_parser.add_argument(
+        "-a", "--all",
+        action="store_true",
+        dest="all",
+        help="include rows whose session metadata records status=completed",
+    )
+    workspace_parser.set_defaults(func=_handle_workspace_subcommand)
+    workspace_subparsers = workspace_parser.add_subparsers(dest="workspace_command")
+    workspace_list_parser = workspace_subparsers.add_parser(
+        "list", help="display the workspace task list and exit",
+    )
+    workspace_list_parser.add_argument(
+        "--json", action="store_true", help="output the list as JSON, overriding the workspace format",
+    )
+    workspace_list_parser.add_argument(
+        "-s", "--session",
+        default=None,
+        dest="session",
+        metavar="ID1,ID2",
+        help="only show the listed comma-separated session IDs",
+    )
+    workspace_list_parser.add_argument(
+        "--local",
+        action="store_true",
+        dest="local",
+        help="only show rows produced on this host",
+    )
+    workspace_list_parser.add_argument(
+        "--include-runtime",
+        action="store_true",
+        dest="include_runtime",
+        help=(
+            "collect each row's runtime data through its control channel and "
+            "add it to the JSON document; implies JSON output"
+        ),
+    )
+    workspace_list_parser.add_argument(
+        "--include-session-status",
+        action="store_true",
+        dest="include_session_status",
+        help=(
+            "collect each row's lock-based session state and add it as "
+            "session_status; 'processing' means a task currently holds the "
+            "session lock and 'idle' means the session is free. This is not the "
+            "row's status field, which reports the agent process as input, "
+            "running or idle. One session is queried once however many rows it "
+            "has; implies JSON output"
+        ),
+    )
+    workspace_list_parser.set_defaults(func=_handle_workspace_subcommand)
+    workspace_subparsers.add_parser(
+        "agent", help="launch an agent in a folder (default: current directory)",
+        add_help=False,
+    ).add_argument("agent_args", nargs=argparse.REMAINDER)
+    workspace_kill_parser = workspace_subparsers.add_parser(
+        "kill", help="send SIGTERM to one exact session", add_help=False,
+    )
+    workspace_kill_parser.add_argument(
+        "-h", "--help", action="store_true", dest="kill_help",
+    )
+    workspace_kill_parser.add_argument("kill_args", nargs=argparse.REMAINDER)
+    workspace_kill_parser.set_defaults(func=_handle_workspace_subcommand)
+    workspace_clean_parser = workspace_subparsers.add_parser(
+        "clean", help="list or delete expired session files", add_help=False,
+    )
+    workspace_clean_parser.add_argument(
+        "-h", "--help", action="store_true", dest="clean_help",
+    )
+    workspace_clean_parser.add_argument("clean_args", nargs=argparse.REMAINDER)
+    workspace_clean_parser.set_defaults(func=_handle_workspace_subcommand)
+    workspace_reclaim_parser = workspace_subparsers.add_parser(
+        "reclaim",
+        help="report which session owner records are reclaimable and why others are blocked",
+        add_help=False,
+    )
+    workspace_reclaim_parser.add_argument(
+        "-h", "--help", action="store_true", dest="reclaim_help",
+    )
+    workspace_reclaim_parser.add_argument(
+        "reclaim_args", nargs=argparse.REMAINDER,
+    )
+    workspace_reclaim_parser.set_defaults(func=_handle_workspace_subcommand)
+    workspace_delete_task_records_parser = workspace_subparsers.add_parser(
+        "delete-task-records",
+        help="delete expired task records and driver pidfiles",
+        add_help=False,
+    )
+    workspace_delete_task_records_parser.add_argument(
+        "-h", "--help", action="store_true", dest="delete_task_records_help",
+    )
+    workspace_delete_task_records_parser.add_argument(
+        "delete_task_records_args", nargs=argparse.REMAINDER,
+    )
+    workspace_delete_task_records_parser.set_defaults(func=_handle_workspace_subcommand)
+    workspace_resume_parser = workspace_subparsers.add_parser(
+        "resume", help="resume an exact persisted session", allow_abbrev=False,
+    )
+    workspace_resume_parser.add_argument("-s", "--session", dest="session_id", required=True)
+    workspace_resume_parser.add_argument(
+        "-m", "--agent-mode", choices=("raw", "dtach", "tmux"), default=None,
+    )
+    workspace_resume_parser.add_argument("-b", "--background", action="store_true")
+    workspace_resume_parser.add_argument(
+        "-d", "--driver",
+        choices=("topsailai_agent_chats", "topsailai_agent_plan_tasks", "ai-team-flow-dev"),
+        default=None, action=_UniqueResumeDriver,
+    )
+
+    docs_parser = subparsers.add_parser(
+        "docs",
+        help="documentation commands",
+    )
+    docs_subparsers = docs_parser.add_subparsers(dest="docs_command")
+    docs_list_parser = docs_subparsers.add_parser(
+        "list",
+        help="list documentation files and exit",
+    )
+    docs_list_parser.add_argument("--json", dest="json_output", action="store_true",
+                                  help="emit one structured JSON result")
+    docs_list_parser.set_defaults(func=_handle_docs_list_subcommand)
+    docs_read_parser = docs_subparsers.add_parser(
+        "read",
+        help="read a documentation file by folder/name.md or name and exit",
+    )
+    docs_read_parser.add_argument("name", help="documentation file name")
+    docs_read_parser.add_argument("--json", dest="json_output", action="store_true",
+                                  help="emit one structured JSON result")
+    docs_read_parser.set_defaults(func=_handle_docs_read_subcommand)
+
+    project_parser = subparsers.add_parser(
+        "project",
+        help="manage the project list",
+    )
+    project_subparsers = project_parser.add_subparsers(dest="project_subcommand")
+    project_list_parser = project_subparsers.add_parser(
+        "list",
+        help="list managed projects",
+    )
+    project_list_parser.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="output the managed project list as JSON",
+    )
+    project_list_parser.set_defaults(func=_handle_project_subcommand)
+    project_sessions_parser = project_subparsers.add_parser(
+        "list_sessions",
+        aliases=list(PROJECT_LIST_SESSIONS_ALIASES),
+        help="list recent project sessions",
+    )
+    project_sessions_parser.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="output the session list as JSON",
+    )
+    project_sessions_parser.set_defaults(func=_handle_project_subcommand)
+    project_add_parser = project_subparsers.add_parser(
+        "add",
+        help="add a project to the managed list",
+    )
+    project_add_parser.add_argument("project_path", help="project path")
+    project_add_parser.add_argument(
+        "project_name",
+        nargs="?",
+        default=None,
+        help="optional project name",
+    )
+    project_add_parser.set_defaults(func=_handle_project_subcommand)
+    project_del_parser = project_subparsers.add_parser(
+        "del",
+        help="remove a project from the managed list",
+    )
+    project_del_parser.add_argument("project_path", help="project path")
+    project_del_parser.set_defaults(func=_handle_project_subcommand)
+    project_launch_parser = project_subparsers.add_parser(
+        "launch",
+        help="launch an agent in a project folder",
+    )
+    project_launch_parser.add_argument("project_path", help="project folder")
+    project_launch_parser.set_defaults(func=_handle_project_subcommand)
+    project_resume_parser = project_subparsers.add_parser(
+        "resume",
+        help="resume an idle project session",
+        allow_abbrev=False,
+    )
+    project_resume_parser.add_argument("session_id", help="session ID")
+    from cli_topsailai.legacy_resume_cli import add_driver_argument
+    add_driver_argument(project_resume_parser)
+    project_resume_parser.set_defaults(func=_handle_project_subcommand)
+    models_parser = subparsers.add_parser(
+        "models",
+        help="manage the model registry",
+    )
+    models_subparsers = models_parser.add_subparsers(dest="models_command")
+    _register_models_subcommands(models_subparsers, models_parser)
+    global _MODELS_PARSER
+    _MODELS_PARSER = models_parser
+    models_parser.set_defaults(func=_handle_models_subcommand)
+    return parser
+
+
+def _get_parser() -> argparse.ArgumentParser:
+    """Build and return a fresh CLI parser.
+
+    The parser is deliberately not cached. ``_build_parser`` binds handlers
+    with ``set_defaults(func=...)``, so a cached parser would keep the handler
+    that existed when it was built and ignore a later rebinding of the module
+    attribute. Building per call keeps the parser consistent with the current
+    module state, which is what tests and plugin reloads rely on.
+    """
+    return _build_parser()
+
+
+def _subparser(
+    parser: argparse.ArgumentParser, name: str
+) -> argparse.ArgumentParser:
+    """Return the named subparser, so a caller never holds a stale local.
+
+    The subparsers are created inside ``_build_parser``; a caller that kept its
+    own reference would break the moment the parser is rebuilt or cached.
+    """
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return action.choices[name]
+    raise KeyError(f"no subparser named {name!r}")
+
+def _iter_parser_actions(
+    parser: argparse.ArgumentParser,
+) -> Iterator[argparse.Action]:
+    """Yield every action declared on the parser and on its subparsers."""
+    seen = set()
+    stack = [parser]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        for action in current._actions:
+            yield action
+            if isinstance(action, argparse._SubParsersAction):
+                stack.extend(action.choices.values())
+
+
+def _consumes_one_value(action: argparse.Action) -> bool:
+    """Return True when the action takes exactly one following token as a value.
+
+    ``nargs=None`` and ``nargs=1`` both mean exactly one value. ``nargs="?"`` is
+    excluded on purpose: argparse never consumes an option-looking token as an
+    optional value, so ``-m -v`` is a version request, not a value.
+    """
+    if not action.option_strings:
+        return False
+    if action.nargs is None:
+        return True
+    return action.nargs == 1
+
+
+def value_consuming_options(
+    parser: Optional[argparse.ArgumentParser] = None,
+) -> Tuple[str, ...]:
+    """Return every option spelling that always takes one following token.
+
+    A ``-v`` in that position is another option's value, not a version request,
+    so the version scan must skip it. The set is derived from the parser so a
+    newly declared option is covered without a second edit.
+
+    A spelling is included only when every declaration of it consumes exactly
+    one value. ``-m/--agent-mode`` is declared ``nargs="?"`` at the top level
+    and as a required value on ``workspace resume``; the raw-argv scan cannot
+    tell which level applies, so an optional-value declaration anywhere makes
+    the spelling ambiguous and it is excluded. That keeps ``-m -v`` a version
+    request, which is what argparse does for the optional form.
+    """
+    if parser is None:
+        parser = _get_parser()
+    consumes: dict = {}
+    for action in _iter_parser_actions(parser):
+        if not action.option_strings:
+            continue
+        for name in action.option_strings:
+            consumes[name] = consumes.get(name, True) and _consumes_one_value(action)
+    return tuple(name for name, always in consumes.items() if always)
+
+
+def positional_skip_options(
+    parser: Optional[argparse.ArgumentParser] = None,
+) -> Tuple[str, ...]:
+    """Return the option spellings the positional scan must skip.
+
+    This is the value-consuming set plus every ``nargs="?"`` option, because
+    ``-m raw`` does consume a non-option token and ``raw`` must not be mistaken
+    for a subcommand.
+    """
+    if parser is None:
+        parser = _get_parser()
+    names: List[str] = list(value_consuming_options(parser))
+    for action in _iter_parser_actions(parser):
+        if action.option_strings and action.nargs == "?":
+            names.extend(action.option_strings)
+    return tuple(dict.fromkeys(names))
 
 
 if __name__ == "__main__":

@@ -206,8 +206,8 @@ class FileAgent2LLMMessageSource(Agent2LLMMessageSource):
         self._last_digest = digest
         return messages
 
-    def has_pending_messages(self) -> bool:
-        """Report whether an injectable payload is waiting, without consuming it.
+    def pending_digest(self) -> str | None:
+        """Return the digest of the waiting payload, or ``None``.
 
         This mirrors the acceptance rules of :meth:`consume_messages` so the
         answer matches what the next turn would actually inject:
@@ -222,26 +222,27 @@ class FileAgent2LLMMessageSource(Agent2LLMMessageSource):
         must treat this method as a pure query.
 
         Returns:
-            bool: ``True`` when the next turn would inject at least one message.
+            str | None: The payload digest when at least one message would be
+            injected, otherwise ``None``.
         """
         if not self.file_path or not os.path.exists(self.file_path):
-            return False
+            return None
 
         try:
             with open(self.file_path, "r", encoding="utf-8") as fd:
                 raw = fd.read()
         except Exception as e:
             logger.warning("failed to peek inject message file [%s]: %s", self.file_path, e)
-            return False
+            return None
 
         if not raw.strip():
-            return False
+            return None
 
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         if digest == self._last_digest:
             # consume_messages() would skip this payload as a duplicate, so
             # reporting it as pending would start a turn that injects nothing.
-            return False
+            return None
 
         for line in raw.splitlines():
             line = line.strip()
@@ -249,10 +250,18 @@ class FileAgent2LLMMessageSource(Agent2LLMMessageSource):
                 continue
             try:
                 if isinstance(json.loads(line), dict):
-                    return True
+                    return digest
             except json.JSONDecodeError:
                 continue
-        return False
+        return None
+
+    def has_pending_messages(self) -> bool:
+        """Report whether an injectable payload is waiting, without consuming it.
+
+        Returns:
+            bool: ``True`` when the next turn would inject at least one message.
+        """
+        return self.pending_digest() is not None
 
     def _clear_file(self) -> bool:
         """Truncate the file to empty. Return True on success."""

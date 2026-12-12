@@ -26,6 +26,7 @@ from topsailai.workspace.control_channel.protocol import (
     ControlContext,
     ControlRequest,
     ControlResponse,
+    describe_caller,
 )
 from topsailai.workspace.control_handlers.interrupt import _validate_target
 from topsailai.workspace.folder_utils import get_pause_flag_path
@@ -134,9 +135,10 @@ class PauseHandler(ControlHandler):
             )
 
         logger.warning(
-            "pause marker written for session=%s pid=%s: %s",
+            "pause marker written for session=%s pid=%s caller=%s: %s",
             session_id,
             pid,
+            describe_caller(context),
             marker_path,
         )
         return ControlResponse(
@@ -190,9 +192,10 @@ class ClearPauseHandler(ControlHandler):
         try:
             os.remove(marker_path)
             logger.warning(
-                "pause marker cleared for session=%s pid=%s: %s",
+                "pause marker cleared for session=%s pid=%s caller=%s: %s",
                 session_id,
                 pid,
+                describe_caller(context),
                 marker_path,
             )
             return ControlResponse(

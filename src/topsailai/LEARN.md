@@ -1160,3 +1160,593 @@ limits all work here and were verified, and none of them would have been tried. 
 same trap applies to the reverse direction: a note that says a facility works is
 equally untrustworthy on a different host, so the probe must be a real attempt rather
 than a version check.
+
+## A cleanup wait needs a bound that survives the normal path
+
+Trigger: `utils/cmd_tool.py::exec_cmd` documents an unbounded hang. When a command
+spawns a descendant that escapes the process group (`ssh -f`, `setsid`, any
+double-forking daemon), `communicate(timeout=...)` raises `TimeoutExpired` as
+designed, `_kill_process_tree` kills only the process group so the escapee
+survives, and the escapee still holds the stdout/stderr pipe write end. The
+cleanup `communicate()` is then called **without** a timeout, so
+`selector.select(None)` blocks forever. Production measured 61277 seconds (about
+17 hours) of a blocked agent main loop until the escaped `ssh -f` tunnel was
+killed by PID from outside.
+
+Action: bound the drain, not just the command. When the direct child exits but a
+collected pipe is still open, arm a grace timer and settle on whichever comes
+first — pipe close or timer expiry — then force-close the collectors. Keep the
+timer armed through normal cleanup rather than clearing it, because its whole job
+is to reach survivors after the spawned command has already settled. Bound only
+harness-collected pipes; a stream handed to a caller belongs to that caller and
+must close with the child.
+
+Why this prevents recurrence: the timeout that fires correctly is not the timeout
+that hangs. The command deadline worked exactly as designed, and the defect lived
+one step later, in a cleanup call that had no deadline of its own. Reading the
+timeout parameter therefore proves nothing about boundedness: the parameter
+bounds the command, while the hang happens in the code that runs after the
+command is already dead. The general rule is that every wait in a cleanup path
+needs its own bound, because cleanup runs precisely in the states where the
+normal completion signal is missing. A second detail matters too: the survivor
+holding the pipe is not a bug in the kill logic, it is a process the process
+group cannot reach, so bounding the wait is the only fix available without an
+OS-owned range such as a cgroup.
+
+Reference implementation: `deepseek-harness`
+`packages/subprocess/subprocess-local/src/spawn.ts` arms
+`setTimeout(() => settle(outcome), spec.graceMs)` when the direct child exits
+with a pipe still open, and deliberately does not clear that timer in
+`cleanup()`.
+
+## A command-string filter is the wrong layer when the shell itself is implicit
+
+Trigger: the request was to add a new command-line tool that would restrict what
+`exec_cmd` may run. The plan was to filter the command text. Reading
+`deepseek-harness` showed it does the opposite: a grep for `forbidden`,
+`blocked command`, `dangerous command`, and `rm -rf` across its `shell` and
+`subprocess` packages returns nothing, while its spawn spec documents `argv` as
+"Never shell-interpreted here."
+
+Action: make the shell layer explicit instead of filtering its output. Require an
+argv list, or construct `['bash', '-c', command]` visibly at the one call site
+that wants shell semantics. Then confinement becomes a separate, fail-closed
+capability rather than a keyword list.
+
+Why this prevents recurrence: a blacklist over command text is unbounded work
+against an attacker who controls the text, and it is unnecessary once no implicit
+shell exists. Our `exec_cmd` sets `shell=isinstance(cmd, str)`, so a string
+command silently gains pipes, redirects, command substitution, and `;` chaining —
+every one of which a filter would have to enumerate. The argv form removes the
+entire class instead of sampling it. The same reasoning explains why the
+confinement seam reports `enforcement: full|partial` as a fact rather than
+promising isolation: a caller that needs an absolute boundary can then refuse a
+partial backend, which no amount of command filtering can offer.
+
+## A process-group kill misses an escapee because the group id changed, not because PID 1 adopted it
+
+Trigger: the 17-hour hang in `utils/cmd_tool.py::exec_cmd` was explained as "the
+process was adopted by PID 1, so the process group cannot kill it". Measured on
+this host, adoption is not the discriminator: an ordinary background child and a
+`setsid` escapee both end up with `ppid=1` after the parent exits.
+
+```
+ordinary background child:  PID 1437963  PPID 1  PGID 1437961  SID 1437961
+setsid escapee:             PID 1439185  PPID 1  PGID 1439185  SID 1439185
+```
+
+Both were adopted. Only the escapee left the group: its `PGID` became its own
+pid, while the ordinary child kept the parent's `PGID 1437961`.
+
+Action: attribute a surviving descendant to a changed `PGID`/`SID`, not to
+`PPID`. `killpg` reaches only processes whose `PGID` still matches, so the fix
+must either re-discover the escapee by another identity or move containment to a
+cgroup, which is the only structure a `setsid` child cannot leave.
+
+Why this prevents recurrence: adoption by PID 1 is universal and therefore
+carries no information — every orphan gets it, including the ones a process-group
+kill handles correctly. Treating adoption as the cause points the fix at
+re-parenting, which cannot be prevented and does not need to be. The measurable
+difference is the group and session id, and that is also the difference the kill
+primitive actually depends on. A second consequence matters for the fix: because
+the escapee keeps the inherited stdout/stderr write end, bounding the cleanup
+wait is required even when the kill is correct, since the pipe stays open
+regardless of who owns the process.
+
+## A capability refusal must be attributed to the layer that refused it, not to the feature
+
+Trigger: I concluded that bwrap cannot run in an unprivileged container, and wrote that
+conclusion into a design document. The evidence was one command returning
+`Creating new namespace failed: Operation not permitted`. Both bwrap and pnut actually
+work in an unprivileged container. Two container runtime options were the whole
+difference, and neither grants a capability.
+
+Action: when a sandbox, namespace, mount, or syscall operation is refused, identify which
+layer produced the refusal before concluding the feature is unavailable. The layers here
+were, in order: the container's seccomp profile, the container's AppArmor profile, the
+absence of a user namespace, and finally the kernel. Each has a distinct error and a
+distinct fix. Probe them one at a time, changing exactly one variable per run.
+
+Why this prevents recurrence: `Operation not permitted` is emitted by seccomp, AppArmor,
+a missing capability, and a kernel without the feature, so the message alone cannot
+distinguish "this host cannot do it" from "this host's default policy blocks it". The
+cost of the mistake was not a wrong sentence in a document — it was that the strongest
+available mechanism was excluded from consideration, and a weaker design was pursued
+instead. Two measurements would have prevented it: `clone3` under the default seccomp
+profile returned `ENOSYS` while under `seccomp=unconfined` it returned `EINVAL`, which
+proves the syscall was reachable and the kernel was rejecting arguments rather than the
+feature being absent; and `CapEff`/`CapBnd` were byte-identical in both configurations,
+which proves the option is not a privilege. A negative result is evidence about the
+configuration that produced it, never about the capability of the platform, until the
+refusing layer has been named.
+
+## A defect list must be verified against a correct baseline and against the alternative tool
+
+Trigger: I reported five pnut defects. The user challenged the list: "那这些bug，bwrap就没有吗？我看有的也不是bug啊，只是用法问题而已". Both halves were correct. The `/proc` mount failure is a container limitation that bwrap shares, and `dst = "/"` is the only genuine defect; the other three were a usage constraint, my own invalid TOML section name, and a design difference.
+
+Action: before publishing a defect list for one tool, verify each item twice — once with a configuration known to be correct, and once against the alternative tool in the same environment. A failure produced by a malformed config is not a defect, and a failure produced by the environment is not that tool's defect.
+
+Why this prevents recurrence: a defect list is a claim about the tool, but every item is observed through a configuration and an environment, and both can produce the failure instead. The `die_with_parent` item was a TOML parse error from using `[settings]` instead of `[sandbox]`, which I misread as a runtime error; three runs with the correct section name succeeded. The `/proc` item reproduced identically in bwrap with a different message, which proves the cause is the container rather than either tool. The cost of not checking is asymmetric: a false defect inflates the apparent risk of the newer tool and pushes the decision toward the older one for no reason, while a missed defect ships a broken sandbox. The check is cheap — one correct config, one run of the alternative — and it converts "I saw an error" into "this tool cannot do X here".
+
+## A read-only filesystem view is not a policy boundary if the sandboxed process can create a nested user namespace
+
+Trigger: comparing bwrap 0.4.0 with pnut 0.2.1 for agent confinement, I assumed
+both provide the same read-only guarantee because both mount the root read-only.
+A probe inside bwrap showed the agent can undo that guarantee itself:
+
+```
+bwrap --ro-bind / / --unshare-user --unshare-pid --tmpfs /tmp -- /bin/sh -c '
+  mkdir -p /tmp/fakeetc; echo pwned > /tmp/fakeetc/passwd
+  unshare -U -r -m sh -c "mount --bind /tmp/fakeetc /etc; head -1 /etc/passwd"'
+-> bind_rc=0
+-> pwned
+```
+
+The nested process reported `CapEff: 000001ffffffffff` — a fresh user namespace
+grants the full capability set within itself, so it can bind-mount over any
+read-only path. pnut blocks the same attempt with its default seccomp filter
+(`unshare -U/-m/-p/-n` all return `rc=1`).
+
+Action: when evaluating a confinement mechanism, probe whether the confined
+process can create a *new* namespace of the same kind. A read-only mount is a
+statement about the mount table the process inherited, not about the mount table
+it can build. Verify by attempting `unshare -U -r -m` followed by a bind mount
+over a protected path, and check the resulting `CapEff` inside the nested
+namespace.
+
+Why this prevents recurrence: the escape is invisible in every ordinary test.
+Writing to `/etc` directly is refused, `setsid` is refused, `python3 -c open()`
+is refused — the sandbox looks complete. Only a nested namespace reveals that
+the read-only view is advisory. The blast radius is not the host filesystem
+(verified: `/proc/1/root/etc/pwn` returned `Permission denied` and the host file
+does not exist) but the agent's own trust anchors: it can fabricate
+`/etc/passwd`, `/etc/hosts`, `/etc/resolv.conf`, and
+`/etc/ssl/certs/ca-certificates.crt`, which for a prompt-injectable agent is a
+real capability rather than a cosmetic one. Two further traps matter. First, the
+gap closed by accident in the container (`unshare: cannot open
+/proc/self/uid_map: Read-only file system`) because the container run binds the
+host `/proc` read-only, so a container-only test would have reported the sandbox
+as sound. Second, the gap is closable in bwrap by supplying a seccomp BPF
+program that rejects `unshare` (verified: 32-byte program, `unshare -U` then
+returns `Operation not permitted`), which means the correct comparison is not
+"bwrap cannot" but "bwrap requires the operator to write and maintain that
+program".
+
+## An insertion must never be expressed as a range replacement
+
+Trigger: adding a guard to `bin/_sandbox_exec.sh` and then adding a libpython
+resolution block, I called `overwrite_lines_in_file` with `start_num=1` and
+`end_num=-1` intending to insert. `-1` means "through the end of the file", so
+the first call truncated a 399-line file to 17 lines and the second truncated the
+restored 435-line file to 38 lines. Both times the tool reported success and
+printed a diff whose header named a backup path under `/tmp`; that backup was
+already gone when I looked for it.
+
+Action: use `insert_content_to_file` for insertion and `overwrite_lines_in_file`
+only for a range whose exact current content has just been read. Never pass
+`end_num=-1` unless the intent really is "replace everything from `start_num` to
+the end". After any range edit, re-read the file and check its line count against
+the expected delta before running anything else.
+
+Why this prevents recurrence: the tool's own docstring warns that `end_num`
+differs between read and write, and the project already records
+`line-range-overwrite-drops-unlisted-lines`, yet I repeated the mistake twice in
+one session because the call "looked like" an insertion and the success message
+was indistinguishable from a correct edit. The only reliable signal is the line
+count, and the only safe habit is to choose the insertion tool by intent rather
+than by convenience. Recovery was possible only because the full original content
+happened to be visible in the diff output; a larger file would have been lost.
+
+## A configuration template that parses and renders can still be unusable
+
+Trigger: the shipped pnut template was committed, rendered, and started a confined
+agent successfully, yet two of its values made the confinement unusable in
+production. `net = true` created a fresh network namespace whose only interface is
+a down loopback, so every provider was unreachable, including a mock on
+`127.0.0.1`. The `[env] keep` allowlist contained no `OPENAI_*` entry, so
+`clear = true` dropped the endpoint, the key and the model, and the agent started
+with no provider configuration at all. Both defects survived a full unit suite, a
+BDD suite, and several manual probes, because every one of those checks asserted
+that the sandbox *started*, not that the agent inside it could *work*.
+
+Action: when a configuration file is the product of a feature, assert the values
+that make it usable, not only that it loads. For a confinement template that means
+asserting the network mode keeps a reachable provider, that the environment
+allowlist still carries every variable the confined program reads at startup, and
+that the allowlist has not silently become a pass-through. Drive at least one real
+end-to-end run through the real entry point before declaring the template done.
+
+Why this prevents recurrence: a template defect is invisible from the inside. The
+file parses, the renderer substitutes every token, pnut accepts the result, and the
+process starts — so every layer reports success while the assembled program cannot
+reach its model. The failure then surfaces as a provider error, which points the
+investigation at the model service instead of at the confinement. The two defects
+here were found only by running a real agent against a mock provider and reading
+the provider's request counter, which is the one check that observes the whole
+path. A test that asserts "the sandbox started" passes for both the broken and the
+fixed template, so it cannot guard this class at all.
+
+## A Gherkin step name that does not exist fails at run time, and a substring step is not an equality step
+
+Trigger: the three new `insert_content_to_file` BDD scenarios all failed on the first run,
+for two unrelated reasons that both looked like product defects. First, I wrote
+`with raw content esc:\n` for the active fixture, but only the *numbered* fixture has a
+`raw content` step; the active-file step is `with content {content}`, so pytest-bdd raised
+`StepDefinitionNotFoundError`. Second, I asserted `the test file still contains LINE01`,
+but that step compares the whole file with `==`, so it failed with the entire 20-line
+content on the right-hand side.
+
+Action: before writing a scenario, list the actual step texts with
+`grep -n "^@given\|^@when\|^@then"` and copy the wording verbatim, including which fixture
+the step names. Read each `Then` step's body before relying on its name: `still contains`
+here means byte equality, not substring containment, and the substring step is
+`the tool output contains`. When a fixture must be byte-exact, use the `raw content` given
+step plus the `raw content is` assertion, because `read_text` translates line endings.
+
+Why this prevents recurrence: both failures arrive as assertion errors inside the step
+body, so they read as "the tool did the wrong thing" rather than "the scenario asked the
+wrong question". The first one is at least explicit (`StepDefinitionNotFoundError` names
+the missing step), but the second is silent in the worst way: the assertion message shows
+a file that looks correct and a comparison that looks wrong, and the natural reaction is
+to investigate the tool. The decisive evidence was a direct probe of the tool, which
+returned `invalid_request` and left the file byte-identical — proving the product was
+right and the scenario was wrong. Two further details matter: the negative control still
+worked as designed (3 failed on pristine), so a green control does not prove the
+scenarios are well written, only that they observe something; and the newline scenario
+passed on both trees, which is correct for an over-rejection guard but must be labelled
+as such rather than counted as coverage of the fix.
+
+## A BDD layer that cannot run is an environment gap, not a reason to skip verification
+
+Trigger: `pytest tests/bdd/...` failed with `ImportError: No module named 'pytest_bdd'`.
+The package is absent from `/TopsailAI/.venv`, absent from the system interpreter, and not
+declared in `pyproject.toml`, so the whole BDD layer is unrunnable as shipped even though
+`Makefile` defines `core-bdd-test` and `test-bdd` targets that invoke it.
+
+Action: install the missing plugin into the workspace temporary folder
+(`pip install --target .tmp/bdd_deps pytest-bdd`) and inject it with `PYTHONPATH` instead
+of mutating the shared virtualenv, then remove it after the run. Record the gap in the
+plan ledger so the next operator does not re-diagnose it.
+
+Why this prevents recurrence: the shared venv is used by other agents and by the
+mandated runner, so installing into it changes an environment this task does not own and
+can silently alter another agent's results. The `--target` form keeps the change inside
+`.tmp`, which is already ignored, and `PYTHONPATH` makes the injection explicit and
+per-run. The trap is that the failure looks like a broken test file rather than a missing
+dependency, because the traceback points at a `conftest` plugin import; checking
+`pip list` and `pyproject.toml` before touching any test code is what separates the two.
+
+## A hint written for the model must be verified after the framework stringifies it
+
+Trigger: the empty-content rejection told the model `pass '\n' to insert a blank line`.
+The source literal held `'\\n'`, so `result["reason"]` carried one backslash, but
+`ai_base/agent_types/tool.py:136` does `result_str = str(result)`, and `str(dict)`
+re-escapes the backslash. Measured on the real return value:
+`reason.count("\\") == 1` while `str(result).count("\\") == 2`, so the model read
+`pass '\\n'` — a literal backslash-n, not a newline. A probe proved the two are not
+interchangeable: a real newline inserts a blank line (`'L1\n\nL2\n'`), while the
+two-character `"\\n"` inserts the text `\n` (`'L1\\n\nL2\n'`).
+
+Action: phrase a model-facing hint without a backslash when the meaning is "a newline"
+(`pass a newline to insert a blank line`), because that wording is correct regardless of
+how the framework renders the value. When a backslash is unavoidable, assert on
+`str(result)` rather than on `result["reason"]`, since only the stringified form is what
+the model receives.
+
+Why this prevents recurrence: the assertion `assert "\\n" in result["reason"]` passed for
+both the correct and the doubled form, so the test could not distinguish them and the
+defect shipped green. The raw dict value and the rendered text are two different
+artifacts, and a tool result crosses a stringification boundary before the model sees it.
+Any test that pins user-visible or model-visible text must assert at the boundary where
+that text is produced, and the negative control is what proves it: restoring the old hint
+made exactly one test fail with the doubled-backslash string, while the previous
+assertion had passed on both versions.
+
+## An exact event-type list is a stale assertion the moment a new event joins the same branch
+
+Trigger: `tests/unit/test_topsailai_event_source_wiring.py::test_denied_decision_still_records_before_raising`
+failed with `['tool_approval.request', 'tool_approval.decision', 'tool_call.denied'] !=
+['tool_approval.request', 'tool_approval.decision']`. Commit `182854ed` ("record refused tool call
+arguments on denial") added `_record_denied_call()` to both denial branches of
+`ai_base/tool_approval/decorator.py`, and that commit updated the dedicated
+`tests/unit/test_topsailai_ai_base_tool_approval_denied_record.py`, the BDD feature, and
+`events/README.md` — but not this file, which pinned the whole list with `==`.
+
+Action: when a code path gains an event, grep the test tree for `==` comparisons against the
+event-type list of that path, not only for the event name. Here the stale assertion was invisible
+to a grep for `tool_call.denied`, because the failing test never mentions the new event at all.
+Repair the assertion by extending the expected list and adding the correlation assertion the new
+event exists for (`instance_id` joining `tool_call.denied` to `tool_approval.request`), rather than
+loosening it to a subset check.
+
+Why this prevents recurrence: a subset or membership assertion would have passed both before and
+after the change, so it cannot distinguish "the denial still records its approval pair" from "the
+denial also records the refused arguments". Keeping the exact list preserves the ordering and
+cardinality guarantee, and the added join assertion is what makes the extra element meaningful
+instead of merely tolerated. The general shape is the same one already recorded for Hook handler
+lists: a test that asserts an exhaustive collection of one branch fails as soon as a legitimate
+member is added, and the failure names the collection rather than the change that grew it.
+
+## A per-connection fact must not be stored on a process-lifetime shared object
+
+Trigger: adding caller identity to the control channel, the obvious implementation was to
+write `caller_pid` onto `ControlContext`. That object is built once at startup
+(`agent_shell_base.py:717`) and passed to every dispatch (`server.py:262`), so a peer written
+into it would be read by every later connection. The result would look correct in a
+single-connection test and report the wrong process in production, which is worse than
+reporting nothing because it sends an investigation after an innocent process.
+
+Action: read the peer once per connection and attach it to a per-connection copy
+(`dataclasses.replace(self.context, caller_pid=..., caller_uid=...)`). This keeps the shared
+object unmutated, keeps every handler signature unchanged, and needs no new parameter on
+`ControlHandler.handle`. Verify with a test that opens two sequential connections and asserts
+`server.context.caller_pid is None` afterwards, plus a test that the two handler contexts are
+distinct objects.
+
+Why this prevents recurrence: the shared object is the convenient place to put the value, and
+nothing in the type system or the call graph objects to it. The defect is invisible in the
+happy path because the first connection's identity is correct; only a second connection, or a
+later request on the same server, exposes that the value was overwritten. The negative control
+is what proves the guard: mutating the shared context instead of copying made exactly the two
+intended tests fail, while the caller-pid test still passed — which is precisely the
+misleading green result that would have shipped.
+
+## An attribution value must come from the kernel, and an absent one must be visible
+
+Trigger: the `stop` handler logged only the victim (`session=... pid=...`), so the 2026-12-07
+mis-kill could only be attributed by digging through the caller's own event log. The tempting
+fix is to have the client send its session id or pid in the request payload, which is
+worthless: a caller that can send a stop can also send any identity it likes.
+
+Action: read the peer from the kernel with `SO_PEERCRED` (`getsockopt(SOL_SOCKET,
+SO_PEERCRED, struct.calcsize("3i"))` → `(pid, uid, gid)`), and render a missing identity as an
+explicit `unknown` marker rather than omitting the field. Guard the read with
+`hasattr(socket, "SO_PEERCRED")` and catch `OSError`/`struct.error`, because the option is
+Linux-only and the project requires a working degraded form on other platforms.
+
+Why this prevents recurrence: a client-supplied identity makes the log line look complete while
+being forgeable, so the audit trail silently loses its only value. Omitting the field when the
+platform cannot report it is the second half of the same mistake: a reader cannot distinguish
+"no caller recorded" from "caller was unknown", and the log line looks normal in both cases.
+The explicit marker keeps the gap visible, and the fallback keeps the feature from crashing on
+a platform that lacks the option. Verified end-to-end with two real processes: victim pid
+48801 logged `caller=pid=48835 uid=0`, a genuinely different process.
+
+## A compiled entry's `__file__` is relative, so anchoring on it makes package roots depend on the working directory
+
+Trigger: the packaged `session_agent_driver` entry died with
+`ModuleNotFoundError: No module named 'topsailai.context'` on every installed node,
+while the same source entry worked. Cython embeds a **relative** filename
+(`strings <entry>` shows `topsailai/scripts/session_agent_driver/session_agent_driver.py`),
+so `Path(__file__).resolve()` resolves against the **current working directory**. The
+launcher starts the driver with `cwd={TOPSAILAI_HOME}`, so the `../..` chain that
+derives `SRC_DIR`/`PROJECT_DIR`/`CLI_DIR` always pointed outside the package tree.
+Measured on one binary with only `cwd` varied: driver directory `EXIT=0`,
+`/TopsailAI/src` `TypeError` at `module_tool.py:132`, `/tmp/zz` and
+`/root/.topsailai` `ModuleNotFoundError`.
+
+Action: anchor on `sys.argv[0]` (the absolute path the launcher execs, verified in
+`execve`) and fall back to `/proc/self/exe`, never on `__file__` alone. Apply the same
+anchor to every module that derives paths from its own location — here both
+`session_agent_driver.py` and `driver_reaper.py:107,366`. A compiled runtime also has
+no interpreter and no standalone reaper file, so the reaper child must re-enter the
+same binary with a `--reaper` flag that the entry dispatches before `argparse`; passing
+a script path makes argparse reject the child with `EXIT=2`.
+
+Why this prevents recurrence: the defect is invisible in a source checkout, because
+`__file__` is absolute there and the anchor is correct by accident. It also cannot be
+found by reading the code, because `Path(__file__).resolve()` is the ordinary spelling
+and the path arithmetic it feeds is itself correct — the deb installs to
+`./TopsailAI/src/`, so the installed absolute path computes exactly the right roots.
+Only the anchor is wrong, and only a run from a foreign `cwd` exposes it. Two further
+traps matter. First, the precedence must be `__file__` when absolute and `argv[0]` only
+when relative: preferring `argv[0]` unconditionally makes every imported module resolve
+to its host program, so under pytest the driver believes it lives in the venv — the
+negative control showed exactly `PosixPath('/usr/local/bin/pytest')`. Second, the
+`PYTHONPATH` variant of this failure (`TypeError` inside `list_sub_mods_name()`) is the
+same root cause, not an independent defect: adding the driver directory to `PYTHONPATH`
+makes the same binary exit 0, because `_configure_plugin_tools()` appends
+`plugins.tools`, which lives in the driver directory.
+
+## Moving a test file one directory deeper silently breaks every `__file__`-derived path and every hardcoded test path
+
+Trigger: `plugins/tests/*` was reorganized into per-category folders (`plugins/tests/tools/`). The move itself was a pure `git mv`, yet 9 tests failed with `ModuleNotFoundError: No module named 'topsailai'`. `plugin_harness.py` derived the package root as `Path(__file__).resolve().parents[2]`, which pointed at `plugins/` before the move and at `plugins/` still — but the correct root had moved one level up, so the child process it spawns got a `PYTHONPATH` that could not import the package. `plugins/Makefile` also hardcoded `tests/test_agent_plugin_bdd.py` twice, and `test_workspace_has_no_package_initializers` used `parents[1]`, which became `plugins/tests/` and made the assertion pass while checking the wrong directory.
+
+Action: after moving any test file, treat every `Path(__file__).resolve().parents[N]` in it and in its shared helpers as a required edit, and re-derive `N` from the new depth rather than adjusting it by guesswork. Grep the build and test entry points for the old literal paths in the same pass. Prefer folder-based discovery over hardcoded file lists so the next category folder needs no entry-point edit.
+
+Why this prevents recurrence: a pure move produces a diff that contains no logic change, so review sees nothing to question, and the failure surfaces only in the tests that spawn a child process or assert about a directory. The two failure shapes are opposite and both silent: a wrong `parents[N]` in a helper breaks loudly in a subprocess, while a wrong `parents[N]` in an assertion passes quietly and removes coverage. The negative control is what distinguishes them — creating `plugins/tools/__init__.py` made the initializer test fail, which proves the corrected index now observes the real workspace instead of an empty sibling directory. Verify a suspected path breakage at pristine `HEAD` with the same environment before calling it a regression: the same 3 collection errors reproduced there, which classified them as pre-existing `PYTHONPATH` requirements rather than damage from the move.
+
+Recurrence on 2026-12-10: `plugins/` was reorganized again, this time into
+`plugins/<category>/<workspace>/{plugin_<name>/,tests/}`. The same class of defect
+returned in a new shape, and one instance was silent rather than loud.
+`plugins/Makefile` still pointed at `plugins/tests`, so `make test` failed with
+`file or directory not found` and ran zero tests. `plugin_harness.py` needed
+`parents[4]` instead of `parents[3]`, and its `TOPSAILAI_PLUGIN_TOOLS` value had to
+name the new `plugin_internal` package folder. The silent instance was that last
+one: pointing the loader at the old `plugins/tools` folder registers **nothing**
+and raises no error, because the loader scans direct child modules and the folder
+now contains only a subdirectory. Measured: the new path registers
+`agent_tool-*` and `bigfile_tool-read_file`, the old path registers `[]`.
+
+Action (extended): when a plugin package moves deeper, the configured plugin path
+must be re-derived to name the package folder itself, and the move must be
+verified by asserting that the registry is non-empty rather than by asserting that
+no error occurred. Derive the package folder from the workspace
+(`sorted(workspace.glob("plugin_*"))`) instead of hardcoding its name, so a rename
+cannot silently point a probe at a folder that no longer exists. Prefer a
+per-workspace Makefile that derives its own paths, with the root Makefile only
+discovering and delegating, so one workspace's depth change cannot break another.
+
+Why the extension matters: the previous entry said to re-derive `parents[N]` and
+grep for old literal paths, and both were done — yet the plugin path was still
+wrong, because it is not a `parents[N]` expression and it is not a test path. It
+is a configuration value whose wrong form fails open: an empty registry looks
+exactly like a correctly configured run with the plugin disabled, so every
+assertion about "the plugin is not loaded" still passes. Only a positive assertion
+that the expected tools are present distinguishes the two.
+
+## A copied `__pycache__` embeds the source path, so deleting the original breaks the moved tree
+
+Trigger: after moving the `ai_team` plugin workspace into
+`plugins/tools/ai_team` and deleting the original `/work/topsailai-plugins/ai_team`,
+the plugin BDD suite failed during collection with `FileNotFoundError` naming a
+feature file under the **deleted** path. The feature files themselves were present
+and correct. The cause was the copied `__pycache__` directories: a `.pyc` records
+the absolute `co_filename` of the source it was compiled from, and pytest-bdd
+resolves a feature file relative to the step module's `__file__` as recorded in
+that cache, so the interpreter read the old location out of the bytecode.
+
+Action: delete every `__pycache__` directory as part of any tree move, before
+running the suite, and re-run the suite **after** the original tree is gone rather
+than only before. A move that is verified while both trees still exist cannot
+expose this, because the stale path still resolves.
+
+Why this prevents recurrence: the failure appears only in the window between
+"original deleted" and "cache regenerated", and it points at a missing feature file
+rather than at a stale cache, so the natural reaction is to look for a lost file or
+a wrong path constant. Both trees existing during verification is exactly the state
+that hides it, which is why the deletion must be part of the verification sequence
+instead of a cleanup step afterwards. The same trap applies to any tool that
+derives a path from `__file__` inside cached bytecode, not only to pytest-bdd.
+
+## A diagnostic must be added around an existing seam, never by replacing it
+
+Trigger: `utils/module_tool.py::get_function_map` iterated `list_sub_mods_name(path)`
+directly, and that function returns `None` when the package cannot be imported, so a
+wrong `TOPSAILAI_PLUGIN_TOOLS` path killed every agent startup with
+`TypeError: 'NoneType' object is not iterable` raised from inside the scanner. The
+first implementation replaced the `list_sub_mods_name(path)` call with a private
+`_resolve_package` + `_iter_sub_mods` pair so the reason was available without a
+second import. That broke
+`plugins/tools/internal/tests/test_agent_plugin.py::test_registration_source_prompt_observation_reload`
+with `ModuleDiscoveryError: cannot import package [example.tools]`, because that test
+monkeypatches `list_sub_mods_name` as its seam and the private helper bypassed it.
+
+Action: keep the public call in place and add the diagnostic around it. Here
+`get_function_map` still calls `list_sub_mods_name(path)`, and only on the fatal
+`None` path does it re-resolve the package to build the exception text. When a
+function is a known patch target, treat its call site as a contract: a helper that
+reimplements it silently removes the test's ability to substitute behaviour.
+
+Why this prevents recurrence: the seam is invisible in the product code — nothing
+marks `list_sub_mods_name` as a substitution point — so replacing it looks like a
+clean refactor and the new tests pass because they exercise the real import path.
+The failure appears only in a different workspace's test file, which reads as an
+unrelated regression. Two further details matter. First, the reason must be logged
+where it is known: `list_sub_mods_name` logs it and still returns `None`, because
+its documented contract and an existing test pin that return value, so the fix
+belongs at the consumer that must not iterate `None`. Second, a test that pins a
+resolved spelling is environment-dependent: asserting
+`resolved package [no_such_plugin_dir]` failed whenever `tmp_path` sat under a
+`sys.path` entry and the resolved name became dotted, so assert the marker plus the
+basename instead of one exact form.
+
+## A plausible mechanism is not a measured one, and a wrong mechanism points at a fix that cannot work
+
+Trigger: 368 Hook unit-test failures all reported `trust_rejected`. I explained them
+as "the trust guard rejects the `777`-mode ancestry of a symlink", wrote that into an
+issue file, and proposed `chmod` as part of the repair. Instrumenting
+`_validate_directory_status` printed the real raise site and reason:
+`deployment_script_authorization.py:125 _read_source` <- `artifact_validation.py:625
+_open_absolute_file` <- `artifact_validation.py:657 _validated_ancestry`, with
+`directory owned by uid 1000, expected root or 0`. The failing test path contained
+**zero** symlink components; the cause was the owner check on two shared parent
+directories, both `uid=1000 mode=0755` while the process ran as root.
+
+Action: when a guard rejects with an opaque token, instrument the raise site and print
+the deepest frames plus the concrete values before proposing any fix. Do not reason
+from the token name, from a nearby rule that looks related, or from a previous
+investigation's summary. Then verify the proposed fix can actually work: `chmod` on a
+symlink is a no-op and a symlink's mode is fixed at `0777`, so the fix I proposed was
+impossible on its own terms.
+
+Why this prevents recurrence: the wrong mechanism was self-consistent — the host does
+have symlinked ancestry, symlinks do report `0777`, and the guard does reject — so
+reading the code confirmed the story instead of refuting it. The cost was not a wrong
+sentence: it was a repair plan that could never work, and an issue file that would
+have sent the next reader down the same path. Two measurements separated the two
+causes, and both were needed because they are both real: the symlinked path fails with
+`errno=20 (ENOTDIR)` at component 0, while the resolved path opens all 9 components
+and is rejected by the uid rule at components 2 and 3. The failing tests used the
+resolved path, which is why the symlink was never involved. A second detail matters
+for the fix: the exemption must be threaded through admission **and** revalidation,
+because a rewalk that applies a stricter owner policy than admission reports
+`artifact_source_changed` for a source that never changed.
+
+## A basetemp under `/root` breaks every privilege-dropping test, and the failure looks like a product defect
+
+Trigger: the Hook suite reported 3 failures in `test_hook_artifact_cleanup_retry.py` (2)
+and `test_hook_temporary_isolation.py` (1), all `PermissionError: [Errno 13]
+Permission denied: '/root/<basetemp>'`. I classified them as pre-existing product
+failures and wrote that into an issue file. They were caused by my own probe: those
+tests re-execute themselves through `setpriv --reuid=65534`, and `/root` is mode
+`0700`, so the unprivileged child could not traverse the basetemp and died inside
+`os.makedirs` before reaching any product code. With a root-owned `0755` basetemp the
+whole directory reports **4962 passed, 0 failed**.
+
+Action: when choosing a probe basetemp, satisfy both properties the tests need — owned
+by the invoking uid, and traversable by an unprivileged child. A root-owned `0755`
+directory outside `/root` satisfies both; `/root` satisfies only the first, and `/tmp`
+satisfies only the second. Before classifying any failure as pre-existing, check
+whether the failure message names the basetemp path, because that means the child died
+in setup rather than in the code under test.
+
+Why this prevents recurrence: the failure is indistinguishable from a product defect
+in the summary line — it is a `PermissionError` inside a test that is genuinely about
+permissions, so the message reads as the feature working as designed. It also survives
+a pristine-tree comparison, because the pristine run uses the same bad basetemp and
+fails identically, which is exactly the evidence that normally proves "pre-existing".
+The pristine control is only valid when the environment is valid; a shared environment
+defect makes both trees fail for the same wrong reason and manufactures false
+confidence. Two further details matter: the mandated runner already avoids this by
+creating its basetemp under a minimally traversable `0755` root, so a green runner plus
+a red manual invocation means the manual invocation is the one with the bad
+environment; and this is the second time in this task that a basetemp property decided
+the result, the first being the foreign-owned ancestry, so the basetemp is a variable
+to state explicitly in every recorded result rather than an incidental detail.
+
+## A build must never modify a tracked file to select its own behaviour
+
+The first attempt at selecting a version scheme rewrote `build/build.yaml` for the
+packager run and restored it from a trap on `EXIT`, `INT`, and `TERM`. It was rejected
+outright, and the rejection is the lesson: a build that edits a tracked file to choose
+its own behaviour is wrong even when the restore is correct, because the file is
+momentarily wrong for every concurrent reader, the correctness of the build now depends
+on a signal handler, and the next person to read the Makefile has to reason about file
+mutation to understand what a build does. A trap makes the corruption unlikely, not
+impossible, and "unlikely" is the wrong standard for a file that decides what version an
+artifact claims.
+
+The correct response to a tool that cannot express a required input is to change the
+tool, not to work around it. That is what happened: the packager gained
+`-s/--version_scheme`, whose value takes precedence over `build.yaml`, and the `deb`
+recipe now passes `-s $(VERSION_SCHEME)` on one line. The workaround was deleted rather
+than kept as a fallback, so there is exactly one way a build selects its scheme.
+
+Two details remain true and worth keeping. The scheme must reach the image sub-make as
+well as the deb sub-make, because `image` depends on `deb` and would otherwise rebuild
+the package with the default scheme, overwriting the release deb and tagging the image
+from the wrong string. And the version guard must compare the produced artifact against
+the derived value, because the packager is a shared tool from another repository and an
+older copy that ignores `-s` silently falls back to its legacy bare-timestamp scheme
+while still exiting 0.

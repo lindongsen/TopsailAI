@@ -125,7 +125,10 @@ In `--json` mode the limit is applied to the message objects before they are
 serialized, so a machine consumer sees exactly the truncation a human sees.
 
 A session with no stored messages is an empty array with `message_count` `0`,
-not an error.
+not an error. A session that does not exist is a different outcome: it exits
+with status `3` and reports `session_not_found`, because an absent session and
+an empty one both retrieve zero messages and would otherwise be
+indistinguishable.
 
 ### `search`
 
@@ -208,7 +211,7 @@ the on-disk prefix `topsailai`.
 | 0 | Success. |
 | 1 | `history` only: the stored messages could not be read, or the retrieval command returned an unusable document. |
 | 2 | Usage error: unknown action, missing or invalid argument, conflicting repeated option, empty message. |
-| 3 | `delete` only: the target is not a deletable invalid stdout (`target_not_found`, `target_alive`, `target_identity_unavailable`, `file_in_use`). |
+| 3 | `history` only: the session does not exist (`session_not_found`). `delete` only: the target is not a deletable invalid stdout (`target_not_found`, `target_alive`, `target_identity_unavailable`, `file_in_use`). |
 | 4 | `delete` only: the file exists and is invalid, but removal failed. |
 | 127 | A required child command is not installed. |
 
@@ -256,6 +259,13 @@ A failed read keeps stdout a single parseable object: `ok` is `false`,
 `messages` and `message_count` are `null`, and `error_code` is
 `history_unavailable` or `command_missing`. A child diagnostic is never mixed
 into stdout.
+
+A session that does not exist is reported as its own outcome, not as an empty
+history: `ok` is `false`, `error_code` is `session_not_found`, and the exit
+status is `3`. An existing session with no stored messages stays a successful
+read with `ok` true, an empty `messages` array, and `message_count` `0`, so a
+caller can always tell "this session is empty" from "this session was never
+created".
 
 ## Relationship to session scope
 

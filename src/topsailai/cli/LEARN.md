@@ -1582,3 +1582,300 @@ means absence proves the process is not in the waiting state, which is exactly
 the fact a status probe needs. The same reasoning applies to any on-demand
 artifact — a lock file, a socket, a marker — where existence tracks a state
 rather than ownership.
+
+## A confinement layout derived only from the workspace cannot see the install root
+
+### Trigger
+
+`topsailai_launch_agent` run from a project other than the one the CLI is
+installed in died with `ModuleNotFoundError: No module named 'dotenv'`. The
+package was installed and importable outside the sandbox, so the error read as a
+missing dependency rather than as a confinement mistake.
+
+### Root cause
+
+`_sandbox_layout()` in `bin/_sandbox_exec.sh` derived every path from the
+**workspace** git directory: `@REPO_ROOT@`, `@VENV_DIR@` and `@UV_PYTHON_DIR@`
+all named the workspace's own project root and virtualenv. The install root was
+mounted, but the virtualenv and the project root that hold the program's
+dependencies were not. Inside the sandbox `uv run` therefore reported "No project
+found" and fell back to a bare interpreter, and the confined process could not
+import its own dependencies.
+
+The two roots differ exactly when the program is installed in one project and
+the agent runs in another. The common case — CLI and agent in the same checkout —
+makes all the paths equal, which is why the defect stayed invisible.
+
+### Action taken
+
+Added three tokens that follow the **install root** instead of the workspace:
+`@INSTALL_PROJECT_ROOT@`, `@INSTALL_VENV_DIR@` and `@INSTALL_UV_PYTHON_DIR@`. The
+project root is found by walking up from the install root to the nearest directory
+holding `pyproject.toml`, so nothing is hardcoded and the rule survives a move, a
+linked worktree and a different checkout layout. Each value is dropped when the
+workspace already provides the same path, because a second read-only bind on top
+of the writable workspace bind would silently make the project unwritable. The
+layout contract widened from six positional values to nine, and the empty-repo
+early return prints nine empty lines so the positional reads stay aligned.
+
+Verified with 10 contract tests, two negative controls (a single-probe walk-up and
+a removed dedup line each turned exactly one test red), and a real pnut run: the
+positive control imports the dependency, and the same configuration with the three
+mounts removed fails at Exec.
+
+### Why this prevents recurrence
+
+A confinement boundary is drawn from a layout, and a layout that resolves every
+path from one root silently assumes the program and the workspace are the same
+project. When a program can be installed independently of the project it serves,
+the mount set must be derived from **both** roots, and the dedup rule must be
+explicit, because a duplicate bind is not a no-op — it changes permissions. Also
+note that a `ModuleNotFoundError` inside a confinement boundary is evidence about
+the boundary first and about the package second: check what the confined process
+can actually see before concluding anything is uninstalled.
+## A token-based fix cannot reach a project that owns its own template
+
+### Trigger
+
+The sandbox failed to mount the install root's own virtualenv, so a confined
+`topsailai_agent_chats` died with `ModuleNotFoundError: No module named 'dotenv'`.
+The first fix added three template tokens (`@INSTALL_PROJECT_ROOT@`,
+`@INSTALL_VENV_DIR@`, `@INSTALL_UV_PYTHON_DIR@`) and declared the matching mount
+blocks in this project's `.topsailai/pnut.toml`. The user reported the same crash
+after the fix landed.
+
+### Root cause
+
+Template resolution picks the **workspace's** `.topsailai/pnut.toml` first, and
+the failing project carries its own independent file (verified: distinct inodes,
+a regular file rather than a symlink). A token only substitutes into a template
+that already names it, so a token declared in one project's template is invisible
+to every other project. The fix required a per-project migration, which turned a
+program-side defect into something an operator had to repair by editing a file
+outside the program.
+
+### Action taken
+
+Moved the three mounts out of the template and into the wrapper: a new
+`_sandbox_append_install_mounts()` appends them after every template mount, the
+same position the operator-declared mounts use. Any pre-existing project template
+now works with zero edits. Added four contract tests, including one that renders a
+template naming no install token at all, and proved them sensitive with a negative
+control that removed the call site and turned exactly those three tests red.
+
+### Why this prevents recurrence
+
+A configuration mechanism that requires the consumer to opt in cannot fix a defect
+in the producer, because every consumer that has not opted in keeps failing. When
+the thing being guaranteed belongs to the program rather than to the deployment,
+the program must emit it unconditionally. Before shipping a token- or
+flag-based fix, ask which projects would still be broken without editing their own
+files, and check whether those files are even reachable from this repository.
+
+## A whole-file append onto a file with no trailing newline glues lines together
+
+### Trigger
+
+Adding a function to `bin/_sandbox_exec.sh` with a whole-file append produced
+`def _sandbox_append_install_mounts() { ... assert all(value == "" ...)` on one
+line, because the file's last line had no terminating newline and the appended
+content was concatenated onto it. The damage was a syntax error, not a silent
+corruption, but it was invisible in the append tool's own success report.
+
+### Action taken
+
+Re-read the tail bytes with `cat -A` to confirm the missing `$` terminator, split
+the glued line with a single-line range replacement, and verified with
+`bash -n` plus `git diff --numstat` that the result was the intended three-line
+replacement.
+
+### Why this prevents recurrence
+
+An append is only safe when the destination's last line is terminated. Read the
+raw tail bytes before appending, and after any append run the language's own
+syntax check rather than trusting the tool's success, because a glued line is a
+structural defect that a summary cannot show.
+
+## A confinement limit that reports as corruption is still a confinement limit
+
+### Trigger
+
+`topsailai session` operations inside the sandbox failed with
+`sqlite3.OperationalError: disk I/O error`, which reads as a corrupt database.
+
+### Root cause
+
+The confinement profile capped single-file size at 512 MB while the shared
+memory database had grown past 750 MB. A write crossing the cap raises EFBIG,
+and SQLite surfaces EFBIG as a generic I/O error rather than as a limit, so the
+failure points at the data instead of at the profile.
+
+### Action taken
+
+Measured the file before choosing a remedy: 192961 pages of which 61486 were
+free, and 443 MB of live message rows. A full compaction would have left the
+file about 2 MB over the cap, so reclaiming space could never have fixed it.
+Raised the cap instead and recorded in the profile why compaction is not a
+remedy, so the next reader does not repeat the measurement.
+
+### Why this prevents recurrence
+
+When a storage error names the data, check whether a confinement limit is the
+real cause before touching the data. Measure live bytes against free pages
+before choosing "reclaim space" over "raise the limit": a file that is mostly
+live data cannot be fixed by compaction, and an unmeasured choice here would
+have destroyed nothing while leaving the failure in place.
+
+## A confinement rewrite of HOME silently relocates every default derived from it
+
+### Trigger
+
+An agent launched through pnut never appeared in `workspace list`, even though
+`TOPSAILAI_HOME` was mounted read-write and the agent was running normally. Its
+session files were all present, but under `/sandbox-home/.topsailai/`, a tmpfs
+that does not exist on the host.
+
+### Root cause
+
+Three independent facts combined into one wrong path. The agent home's `.env`
+carries `TOPSAILAI_HOME=""`, an empty string rather than an absent variable.
+`cli_topsailai/paths.py` tests `if env_home:`, so empty is falsy and the resolver
+falls through to `HOME`. The pnut configuration then sets `HOME=/sandbox-home`,
+deliberately, so git reads a scratch `safe.directory` override. The default was
+therefore computed from a value the confinement layer had already rewritten.
+
+The mount was never the problem: the template already declares
+`@TOPSAILAI_HOME@` with `read_only = false`, and a real sandbox reported
+`rw,relatime` with a successful write to both the home and `workspace/task`.
+
+### Detection gap
+
+The failure looks like a listing defect, so the first investigation went to
+`workspace list` and to the mount table, both of which were correct. Nothing
+compares "the home the confined process resolved" against "the home the host CLI
+reads", so the two could diverge silently. The empty `.env` value also hid the
+problem: it is indistinguishable from unset at the resolver, and it is invisible
+in `/proc/<pid>/environ` because dotenv injects it after exec.
+
+### Prevention rule
+
+When a confinement layer rewrites an environment variable, every default derived
+from that variable must be resolved before confinement and passed explicitly.
+Export the resolved value at the entry point rather than relying on the confined
+process to recompute it, and keep the rewrite itself intact so the reason it
+exists still holds. Prove the fix by reading the value from inside the sandbox
+and by writing a file there that the host can then see; a mount table and a
+writable bind are not evidence that the program used them.
+
+## A confinement allowlist drops the variables the program needs unless the program adds them
+
+### Trigger
+
+An agent launched through pnut started and ran, but it had no task. The launcher
+had set `TOPSAILAI_TASK` and three sibling variables, and the confined agent never
+saw any of them.
+
+### Root cause
+
+The pnut configuration sets `clear = true` and keeps only the names listed in the
+`[env]` keep array. The four launcher-provided variables were not in any project's
+template, so `clear = true` dropped them before the agent started. The allowlist
+lives in the per-project template, so a project that never named them kept losing
+them.
+
+### Detection gap
+
+The agent process started and behaved normally, so this did not look like a launch
+failure; the task was simply absent. Nothing compared "the variables the launcher
+set" against "the variables the confined process received", and a dropped variable
+produces no error — the agent just runs without it.
+
+### Prevention rule
+
+A guarantee that belongs to the program must be emitted by the program, not left to
+a per-project template that each project has to opt into. When a confinement layer
+filters the environment with an allowlist, the program appends its own required
+names after rendering, so a project that never named them still works. Three pnut
+facts shape the append: `keep` matches names exactly (a wildcard forwards nothing),
+a duplicate `keep` key is rejected (so insert into the existing array), and the
+configuration also carries a `[capabilities]` keep array (so match the `[env]`
+section, not the word `keep`).
+A hand-written list of the required names is itself a second copy of a contract the
+launcher owns, so it reintroduces the same silent failure one level up: a variable
+the launcher adds but the list omits is dropped without error. The list was
+therefore replaced by discovery — scan the environment for `TOPSAILAI_*` names at
+render time, when the launcher's variables are already present, and append them.
+The one exception is the `TOPSAILAI_SANDBOX_*` control plane, which must stay
+excluded because `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` carries the whole
+confinement configuration. The general rule: when a program must guarantee a set of
+values crosses a filtering boundary, derive the set from the source that owns it
+(the environment the launcher populated) rather than maintaining a parallel list
+that can drift.
+
+## A dangling link is indistinguishable from an absent directory
+
+### Trigger
+
+The sandbox mounted `TOPSAILAI_HOME` writable, so the first-level `memory` entry
+was visible inside it, but `memory` is a symlink to a tree outside every mount.
+The link therefore dangled, `os.path.isdir()` returned `False`, and the memory
+tool saw no memory directory at all — with no error, no warning, and no way to
+tell the difference from a host that genuinely has no memory.
+
+### Action taken
+
+Added `_sandbox_append_home_link_mounts()`, which scans only the first level of
+the home, skips non-symlinks and links whose target is not a directory, resolves
+a relative target against the link's own directory, and binds each directory
+target at the target's own path. The mounts are writable, unlike the skill
+mounts, because the memory tool writes there. Added
+`_sandbox_lexical_path()` to collapse `.` and `..` without resolving symlinks,
+because a joined relative target can carry `..` and `readlink -f` would hide the
+intermediate links that still need materializing. Verified inside a real pnut
+sandbox: memory present, 15 story entries readable, write probe succeeding, and
+skills at exact parity with the host (8 == 8).
+
+### Why this prevents recurrence
+
+A mounted directory makes its entries visible but says nothing about whether
+their targets are reachable, so any entry that is a symlink is a candidate for a
+silent empty result. When a consumer reports "nothing found", check whether the
+path is a link whose target lies outside the mount set before concluding the data
+is absent. Also decide the write mode per link rather than copying the mode of a
+neighbouring appender: the skill mounts are read-only because they are shared
+between projects, while a first-level home link is private to one operator and is
+written by the tool that owns it, so reusing the read-only mode would have turned
+a visibility bug into a write failure.
+
+## A test that patches a symbol the module never imports proves nothing
+
+### Trigger
+
+The first version of `test_build_report_never_initializes_a_session` patched
+`topsailai.workspace.session_identity.initialize_session_id` with a
+`side_effect=AssertionError` and asserted nothing else. It passed, and it would
+have passed even if the command had created a full session, because
+`cli_topsailai/agent_info.py` never imports or calls that symbol — `grep` for
+`initialize_session_id` in the module returned no hit at all.
+
+### Action taken
+
+Replaced it with `test_build_report_passes_no_session_identity_to_the_agent`,
+which asserts the call the module actually makes: `get_ai_agent` is called once,
+its kwargs are exactly `{agent_type, agent_role, agent_name}`, and no kwarg name
+contains `session`. Proved sensitivity with a negative control that injected
+`session_id="injected"` into the real call site: exactly that one test went red
+while the other 12 stayed green, then restored the file and confirmed
+`grep -c` returned 0 and `ast.parse` reported OK.
+
+### Why this prevents recurrence
+
+A `patch(..., side_effect=AssertionError)` only fires if the patched name is
+resolved through that module path at call time. When the module under test never
+touches the symbol, the patch installs a trap nobody can step in, so the test
+reports success for a guarantee it never checked — the most dangerous kind of
+green, because it also discourages anyone from adding the real check. Before
+trusting such a test, grep the module for the patched name; if it is absent, the
+test is decoration. Then pin the contract at the seam the module really uses
+(the call arguments) and prove the assertion is sensitive by making the defect
+real and watching exactly that test fail.

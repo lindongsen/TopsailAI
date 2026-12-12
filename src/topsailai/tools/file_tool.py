@@ -16,6 +16,7 @@ from topsailai.tools.tool_utils.parameter import (
     resolve_finite_int,
     resolve_int_flag,
     resolve_str_list,
+    resolve_str_param,
 )
 from topsailai.utils import (
     text_tool,
@@ -469,13 +470,29 @@ def insert_content_to_file(file_path: str, content: str, line_num: int, before_o
 
     Args:
         file_path (str): Path to the file to modify
-        content (str):
+        content (str): Text to insert. MUST be a non-empty string; pass a
+                       newline to insert a blank line.
         line_num (int): Line number to insert before/after (1-based)
         before_or_after (str, optional): Whether to insert "before" or "after" the line. Defaults to "after".
 
     Returns:
-        str: diff content on success, error message on failure
+        str: diff content on success, or an ``invalid_request`` dict when a
+        parameter is rejected.
     """
+    file_path, error = resolve_str_param(file_path, "file_path")
+    if error:
+        return error
+    # ``content`` is required and must be a non-empty string. A falsy non-string
+    # such as ``None``, ``0`` or ``[]`` would otherwise reach ``"".join()`` and
+    # raise ``TypeError``, which the model receives as a Python internal message.
+    if not isinstance(content, str):
+        return invalid_request("content", content, "must be a string")
+    if not content:
+        return invalid_request(
+            "content",
+            content,
+            "must not be empty; pass a newline to insert a blank line",
+        )
     line_num, error = resolve_finite_int(line_num, "line_num")
     if error:
         return error

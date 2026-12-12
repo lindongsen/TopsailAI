@@ -223,7 +223,15 @@ def test_pidfd_identity_mismatch_fails_closed(monkeypatch) -> None:
             assert encoding == "utf-8"
             return " ".join(["field"] * 21 + ["new-start"])
 
-    monkeypatch.setattr(lifecycle_harness.os, "pidfd_open", lambda pid, flags: read_fd)
+    # The harness guard requires both pidfd attributes, so a build without
+    # pidfd support must have both injected; ``raising=False`` is required
+    # because this interpreter build does not define them at all.
+    monkeypatch.setattr(
+        lifecycle_harness.os, "pidfd_open", lambda pid, flags: read_fd, raising=False
+    )
+    monkeypatch.setattr(
+        lifecycle_harness.signal, "pidfd_send_signal", lambda *args: None, raising=False
+    )
     monkeypatch.setattr(lifecycle_harness, "Path", lambda path: MismatchedStat())
     try:
         with pytest.raises(AssertionError, match="identity changed"):
@@ -250,6 +258,7 @@ def test_pidfd_signal_tolerates_exit_after_verification(monkeypatch) -> None:
         lambda descriptor, number, siginfo, flags: (_ for _ in ()).throw(
             ProcessLookupError()
         ),
+        raising=False,
     )
     try:
         scenario._signal_observed_workers(signal.SIGTERM)

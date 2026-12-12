@@ -86,7 +86,7 @@ def subprocess_agent_memory_as_story(
             PURE_SYSTEM_PROMPT="1",
             TOPSAILAI_STORY_PROMPT=EnvReaderInstance.get("TOPSAILAI_STORY_PROMPT", ""),
             ENABLED_TOOLS="story_tool",
-            EXTRA_TOOLS="",
+            TOPSAILAI_PROMPT_EXTRA_TOOLS="",
             PLUGIN_TOOLS="",
             DEBUG="0",
         )

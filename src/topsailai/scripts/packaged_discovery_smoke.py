@@ -29,6 +29,7 @@ EXPECTED_ACTIONS = {
     "llm_control",
     "pause",
     "soft_interrupt",
+    "stop",
 }
 EXPECTED_HOOKS = ["p010_dsml_singular_wrapper", "p020_dsml_mismatched_wrapper"]
 

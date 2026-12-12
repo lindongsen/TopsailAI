@@ -28,7 +28,7 @@ def _stdin_input(prompt):
 
 def main():
     print('=== human_tool ask_decision manual test ===')
-    print("Type an option index, free text, or 'cancel'/'abort'. Ctrl+C aborts.")
+    print("Type an option number (1-based), free text, or 'cancel'/'abort'. Ctrl+C aborts.")
     print()
 
     # Install a plain thread-local runtime input source.

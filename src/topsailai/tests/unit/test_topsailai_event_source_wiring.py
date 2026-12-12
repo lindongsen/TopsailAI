@@ -188,8 +188,15 @@ class TestApprovalEventWiring:
             wrapped(_tool, {}, tool_name="demo_tool")
 
         types = [event_type for event_type, _ in recorded_events]
-        assert types == ["tool_approval.request", "tool_approval.decision"]
+        assert types == [
+            "tool_approval.request",
+            "tool_approval.decision",
+            "tool_call.denied",
+        ]
         assert recorded_events[1][1]["status"] == "denied"
+        assert recorded_events[2][1]["instance_id"] == (
+            recorded_events[0][1]["instance_id"]
+        )
 
     def test_no_approval_path_records_nothing(self, monkeypatch, recorded_events):
         decision = ApprovalDecision(action=ApprovalDecision.NO_APPROVAL)

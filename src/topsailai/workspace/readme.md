@@ -240,6 +240,15 @@ Database and current-PID metadata name saves are independent best-effort operati
 
 A shared process-local lock serializes complete metadata transactions so late naming retains completion status and `end_ts`, and completion retains the name. Atomic replacement prevents partial JSON publication; it does not provide cross-process cleanup coordination. Background naming remains asynchronous and is not guaranteed to finish before process exit. No new configuration is required.
 
+### Session Metadata Feature Flags
+
+`feature_flags` is a snapshot taken when the record is created, so a later configuration change does not rewrite an existing file and no backfill is performed. It mixes two value kinds, and a reader must not assume every entry is a boolean:
+
+- Boolean switches: `TOPSAILAI_ENABLE_SESSION_TEE_OUT`, `TOPSAILAI_INPUT_PIPE_ENABLED`, `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS`, `TOPSAILAI_ENABLE_SESSION_LOCK`.
+- Raw configured strings: `TOPSAILAI_ENABLED_TOOLS`, `TOPSAILAI_DISABLED_TOOLS`, `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS`, `TOPSAILAI_PLUGIN_TOOLS`, `TOPSAILAI_PLUGIN_SKILLS`, `TOPSAILAI_PLUGIN_INSTRUCTIONS`.
+
+A selection entry is stored exactly as configured, so an unset variable is recorded as `""` rather than an inferred default; the tool loader owns those defaults and duplicating them here would let the two drift. `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` is recorded because it narrows one agent instance rather than the process-wide registry, so a session whose tools were narrowed would otherwise look identical to one that was never narrowed.
+
 ## Direct Summary Hook Points
 
 Summary generation/application in `context/base.py`, `context/ctx_runtime.py` and `context/agent2llm.py` uses the eight named phase-one entries through `hooks.invoke_hook_point()`. Package initialization caches `TOPSAILAI_HOOK_POINTS`; `{}` still discovers bundled observers. Two after-generation candidates remain inactive. A scoped Summary operation validates detached metadata and consumes each checkpoint at most once without adding Hook parameters to business factories.

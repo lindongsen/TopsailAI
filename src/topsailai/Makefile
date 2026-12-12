@@ -16,6 +16,10 @@ CLI_ROOT := $(PROJECT_ROOT)/cli
 REPOSITORY_ROOT := $(abspath $(SRC_ROOT)/..)
 DEB_OUTPUT_DIR := $(REPOSITORY_ROOT)/build/output
 PACKAGED_TEST_TMP := $(PROJECT_ROOT)/.tmp/packaged-bdd
+# Core BDD runs get their own pytest base and cache directory. Without an
+# explicit base, pytest falls back to a system temporary directory whose mode
+# the trust guard rejects, and the run then depends on the caller's umask.
+BDD_TEST_TMP := $(PROJECT_ROOT)/.tmp/bdd-run
 
 # Core tests import both the project package and the CLI package, so the CLI
 # root is required. Order matters: the project root must precede the CLI root
@@ -28,6 +32,31 @@ CORE_PYTHONPATH := $(PROJECT_ROOT):$(SRC_ROOT):$(CLI_ROOT)
 CLI_PYTHONPATH := $(CLI_ROOT):$(SRC_ROOT)
 
 PYTEST_FLAGS := -q --color=no --tb=line --disable-warnings
+
+# Core BDD flags make the run independent of the caller's identity and umask.
+# --confcutdir stops pytest from walking above the project root, where
+# topsailai/__init__.py chdirs to TOPSAILAI_HOME at import time and a relative
+# rootdir then resolves against a directory the caller may not read. The
+# explicit base and cache directories keep pytest out of a shared system
+# temporary directory, whose group-writable mode the Hook trust guard rejects.
+BDD_PYTEST_FLAGS := $(PYTEST_FLAGS) --confcutdir=$(PROJECT_ROOT) \
+	--basetemp=$(BDD_TEST_TMP)/pytest -o cache_dir=$(BDD_TEST_TMP)/cache
+
+# The Hook trust guard rejects any source-ancestry directory with a group- or
+# other-writable mode, and mkdir derives that mode from the umask. A login shell
+# for a shared account commonly uses 0002, which yields 0775 and makes every
+# scenario fail with trust_rejected even though the code is correct. Pin the
+# umask so the result does not depend on the caller's shell configuration.
+BDD_UMASK := 0022
+
+# The Hook trust guard also requires the running interpreter to be owned by the
+# effective uid with no group- or other-writable mode. `uv run python` resolves
+# to a uv-managed interpreter that a shared account's umask commonly leaves at
+# 0775, so the guard rejects it and every Hook scenario fails with
+# trust_rejected. Override this to point at a compliant interpreter without
+# editing the recipe, for example:
+#   make core-bdd-test BDD_PYTHON=/path/to/compliant/venv/bin/python
+BDD_PYTHON ?= $(PYTHON)
 
 # Every test target tees its output to a timestamped log under .tmp so a run can
 # be inspected after the terminal has scrolled away. .tmp is git-ignored.
@@ -108,7 +137,9 @@ core-bdd-test: test-log-init
 	@LOG_FILE="$(LOG_DIR)/core-bdd-test_$(LOG_TS).log"; \
 	echo "==> Log: $$LOG_FILE"; \
 	set -o pipefail; \
-	{ cd $(PROJECT_ROOT) && PYTHONPATH=$(CORE_PYTHONPATH) $(PYTHON) -B -m pytest $(PYTEST_FLAGS) -m "not slow and not packaged" tests/bdd ; } 2>&1 | tee "$$LOG_FILE"; \
+	umask $(BDD_UMASK); \
+	mkdir -p "$(BDD_TEST_TMP)"; \
+	{ cd $(PROJECT_ROOT) && PYTHONPATH=$(CORE_PYTHONPATH) $(BDD_PYTHON) -B -m pytest $(BDD_PYTEST_FLAGS) -m "not slow and not packaged" tests/bdd ; } 2>&1 | tee "$$LOG_FILE"; \
 	status=$$?; \
 	echo "==> Log saved: $$LOG_FILE"; \
 	exit $$status
@@ -117,7 +148,9 @@ core-bdd-slow: test-log-init
 	@LOG_FILE="$(LOG_DIR)/core-bdd-slow_$(LOG_TS).log"; \
 	echo "==> Log: $$LOG_FILE"; \
 	set -o pipefail; \
-	{ cd $(PROJECT_ROOT) && PYTHONPATH=$(CORE_PYTHONPATH) $(PYTHON) -B -m pytest $(PYTEST_FLAGS) -m "slow" tests/bdd ; } 2>&1 | tee "$$LOG_FILE"; \
+	umask $(BDD_UMASK); \
+	mkdir -p "$(BDD_TEST_TMP)"; \
+	{ cd $(PROJECT_ROOT) && PYTHONPATH=$(CORE_PYTHONPATH) $(BDD_PYTHON) -B -m pytest $(BDD_PYTEST_FLAGS) -m "slow" tests/bdd ; } 2>&1 | tee "$$LOG_FILE"; \
 	status=$$?; \
 	echo "==> Log saved: $$LOG_FILE"; \
 	exit $$status

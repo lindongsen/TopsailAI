@@ -1,24 +1,23 @@
 """Step definitions for remote-tool parameter-coercion behavior tests.
 
-Covers ``sandbox_tool.call_sandbox``/``copy2sandbox``, ``ssh_tool.operate_ssh`` and
-``skill_tool.call_skill``. Every step text is prefixed with ``remote``/``skill`` and
-phrased around ``parameter`` so it cannot collide with the CLI suite in
-``cli/tests/bdd/steps`` or with the cmd/git/file step module (pytest-bdd silently
-lets identically-parsed steps override each other).
+Covers ``ssh_tool.operate_ssh`` and ``skill_tool.call_skill``. Every step text is
+prefixed with ``remote``/``skill`` and phrased around ``parameter`` so it cannot
+collide with the CLI suite in ``cli/tests/bdd/steps`` or with the cmd/git/file step
+module (pytest-bdd silently lets identically-parsed steps override each other).
 
 Safety contract
----------------
+----------------
 No scenario opens a socket. The transport symbol of the tool under test is replaced
 by a recorder, which additionally lets scenarios assert that a rejected argument
 produced *zero* side effects. Remote hosts use RFC 5737 TEST-NET-1 (``192.0.2.10``).
 
 Value tokens understood in Examples tables
-------------------------------------------
+-------------------------------------------
 - ``empty``      -> the empty string
 - ``null``       -> ``None``
 - ``<sp>``       -> one literal space (Gherkin trims cell whitespace)
 - ``int:5`` / ``float:2.5`` / ``raw:[..]`` -> native Python value
-- ``{sandbox}`` / ``{payload}`` / ``{skill}`` / ``{srcdir}`` -> fixture values
+- ``{skill}`` / ``{srcdir}`` -> fixture values
 """
 
 from __future__ import annotations
@@ -37,14 +36,11 @@ from tests.bdd.tool_param_harness import (
     call_plain_tool,
     call_remote_tool,
     expand_token,
-    write_local_payload,
     write_skill_folder,
 )
 
 logger = logging.getLogger("tests.bdd.tool_param.remote")
 
-SANDBOX_CONFIG = f"tag=bdd,protocol=ssh,node={TEST_NET_HOST},port=22"
-REMOTE_TARGET = "/remote/incoming/payload.txt"
 PROBE_SCRIPT = "scripts/echo.sh"
 
 
@@ -70,8 +66,6 @@ def _tmp_folder(ctx) -> str:
 def _placeholders(ctx) -> dict:
     """Fixture substitutions available inside remote Examples tables."""
     return {
-        "{sandbox}": ctx["files"].get("sandbox", SANDBOX_CONFIG),
-        "{payload}": ctx["files"].get("payload", ""),
         "{skill}": ctx["files"].get("skill", ""),
         "{srcdir}": ctx["files"].get("srcdir", ""),
     }
@@ -84,36 +78,14 @@ def _expand(ctx, token: str) -> Any:
 
 def _base_arguments(ctx, tool: str) -> dict:
     """Build the well-formed arguments of one remote tool call."""
-    if tool == "call_sandbox":
-        return {"sandbox": SANDBOX_CONFIG, "cmd": "echo hi"}
-    if tool == "copy2sandbox":
-        return {
-            "sandbox": SANDBOX_CONFIG,
-            "local_fpath": ctx["files"]["payload"],
-            "sandbox_fpath": REMOTE_TARGET,
-        }
     if tool == "operate_ssh":
         return {"action": "exec", "host": TEST_NET_HOST, "command": "echo hi"}
     if tool == "call_skill":
         return {"skill_folder": ctx["files"]["skill"], "script_path": PROBE_SCRIPT}
-    if tool == "list_sandbox":
-        return {}
     raise AssertionError(f"unknown remote tool: {tool}")
 
 
 # --------------------------------------------------------------------------- given
-
-@given(parsers.parse('a remote sandbox configuration for host {host}'))
-def remote_sandbox(ctx, host):
-    """The operator registered one sandbox that is reachable over SSH only."""
-    ctx["files"]["sandbox"] = f"tag=bdd,protocol=ssh,node={host.strip()},port=22"
-
-
-@given(parsers.parse('a local payload file named {name} for the copy operation'))
-def local_payload(ctx, name):
-    """A harmless local file acts as the copy source."""
-    ctx["files"]["payload"] = write_local_payload(_tmp_folder(ctx), name)
-
 
 @given(parsers.parse('a local folder named {name} for the rsync operation'))
 def local_source_folder(ctx, name):
@@ -258,21 +230,3 @@ def remote_tool_raises(ctx, exception):
     response = ctx["response"]
     assert response["kind"] == "raised", f"expected a raise, got {response}"
     assert response["exception"] == exception, f"unexpected exception: {response}"
-
-
-@then('the copy operation reports success')
-def copy_reports_success(ctx):
-    """A coercible copy must be reported as done, not swallowed silently."""
-    response = ctx["response"]
-    assert response["kind"] != "raised", f"copy raised: {response}"
-    assert response.get("status") != "invalid_request", f"unexpected parameter error: {response}"
-    assert response["text"] in ("True", "REMOTE-OK"), f"unexpected copy answer: {response}"
-
-
-@then('the remote tool reports that sandbox configuration is unavailable')
-def remote_reports_unavailable_sandbox_configuration(ctx):
-    """An absent sandbox configuration is an environment status, not a parameter error."""
-    response = ctx["response"]
-    assert response["kind"] == "dict", f"expected a structured answer, got {response}"
-    assert response["status"] == "unavailable", f"unexpected status: {response}"
-    assert "sandbox" in response["text"].lower(), f"missing sandbox reason: {response}"

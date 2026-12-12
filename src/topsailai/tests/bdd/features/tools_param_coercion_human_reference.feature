@@ -169,10 +169,11 @@ Feature: ask_decision keeps its string-first parameter contract
 
     Examples: option text and option number both resolve
       | answer | expected | index |
-      | yes    | yes      | 0     |
-      | 0      | yes      | 0     |
-      | 1      | no       | 1     |
-      | no     | no       | 1     |
+      | yes    | yes      | 1     |
+      | 1      | yes      | 1     |
+      | 2      | no       | 2     |
+      | no     | no       | 2     |
+      | 0      | 0        | -1    |
 
   Scenario: ask_decision records a cancellation and keeps the fallback
     When the human decision tool is asked with a scripted answer /cancel and parameters options set to ["yes","no"] and default set to fallback

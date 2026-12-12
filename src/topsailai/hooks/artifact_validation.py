@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.machinery
+import logging
 import os
 import platform
 import stat
@@ -49,6 +50,92 @@ class ArtifactValidationError(Exception):
         """Store one public rejection token."""
         self.token = token
         super().__init__(token)
+
+
+logger = logging.getLogger(__name__)
+
+
+def _reject(reason: str) -> None:
+    """Log the exact rejection reason, then raise the stable public token.
+
+    The token stays ``trust_rejected`` because callers and tests match on it, but
+    a token alone cannot distinguish a symlinked component from a foreign owner
+    from a writable mode. Without the reason in the log, an operator sees only
+    "trust_rejected" and has no way to find the offending path component.
+    """
+    logger.error("artifact trust rejected: %s", reason)
+    raise ArtifactValidationError("trust_rejected")
+
+
+def _diagnose_chain_failure(path: Path, error: OSError) -> str:
+    """Name the component that blocked a no-follow directory walk.
+
+    ``open_directory_chain`` pins every lexical component with ``O_NOFOLLOW``, so a
+    symbolic link anywhere in the path fails with ``ENOTDIR`` and the caller only
+    sees a stable token. The operator needs the offending component and the
+    canonical path, because ``chmod`` cannot repair a symbolic link: its mode is
+    fixed at ``0777`` and ``chmod`` on a link is a no-op.
+    """
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        try:
+            status = current.lstat()
+        except OSError as exc:
+            return "cannot inspect [%s]: %s" % (current, exc.strerror or exc)
+        if stat.S_ISLNK(status.st_mode):
+            try:
+                target = current.resolve(strict=True)
+            except OSError:
+                target = "<unresolvable>"
+            return (
+                "component [%s] is a symbolic link to [%s]; the trust policy "
+                "requires the canonical path" % (current, target)
+            )
+        if not stat.S_ISDIR(status.st_mode):
+            return "component [%s] is not a directory" % current
+    return "cannot pin [%s]: %s" % (path, error.strerror or error)
+
+
+def _open_chain(
+    path: Path, descriptor_owner: DescriptorOwner, checkpoint: Callable[[], None] | None = None,
+) -> tuple[int, ...]:
+    """Pin a directory chain and name the component that blocked it.
+
+    The original ``OSError`` is re-raised unchanged so every caller keeps its
+    existing token mapping; only the log gains the reason. ``_open_directory_chain``
+    is still the seam, so a monkeypatched walk keeps working.
+    """
+    try:
+        return _open_directory_chain(path, descriptor_owner, checkpoint)
+    except OSError as exc:
+        logger.error("artifact trust rejected: %s", _diagnose_chain_failure(path, exc))
+        raise
+
+
+def _diagnose_final_component(path: Path, error: OSError) -> str:
+    """Name why the final path component could not be opened without following.
+
+    The final component is opened with ``O_NOFOLLOW`` relative to its pinned
+    parent, so a symbolic link there fails with ``ELOOP`` rather than ``ENOTDIR``.
+    Both are the same operator problem, and neither is repairable with ``chmod``.
+    """
+    try:
+        status = path.lstat()
+    except OSError as exc:
+        return "cannot inspect [%s]: %s" % (path, exc.strerror or exc)
+    if stat.S_ISLNK(status.st_mode):
+        try:
+            target = path.resolve(strict=True)
+        except OSError:
+            target = "<unresolvable>"
+        return (
+            "component [%s] is a symbolic link to [%s]; the trust policy "
+            "requires the canonical path" % (path, target)
+        )
+    return "cannot open [%s]: %s" % (path, error.strerror or error)
+
+
 class DescriptorOwner(Protocol):
     """Reserve, acquire, and release slot-owned descriptors."""
 
@@ -96,7 +183,7 @@ def validate_artifact_root(
     scope_primary: BaseException | None = None
     try:
         checkpoint()
-        descriptors = _open_directory_chain(artifact_root, descriptor_owner, checkpoint)
+        descriptors = _open_chain(artifact_root, descriptor_owner, checkpoint)
         checkpoint()
         root_status = os.fstat(descriptors[-1])
         checkpoint()
@@ -126,20 +213,39 @@ def validate_artifact_root(
         root_status.st_uid,
         stat.S_IMODE(root_status.st_mode),
     )
+def _root_chain_exempt_indexes(root: Path) -> frozenset[int]:
+    """Return the descriptor indexes that belong to the declared root's ancestry.
+
+    ``open_directory_chain`` pins one descriptor per lexical component, so the
+    chain of ``root`` has exactly ``len(root.parts)`` entries and every one of
+    them is the root itself or an ancestor of it. Those components are the
+    deployer's own layout, not content the artifact trust boundary protects, so
+    they are exempt from the owner check. Everything below the root is not.
+    """
+    return frozenset(range(len(root.parts)))
+
+
 def validate_source_roots(
     roots: tuple[Path, ...], expected_uid: int, checkpoint: Callable[[], None],
     descriptor_owner: DescriptorOwner,
 ) -> tuple[Path, ...]:
-    """Validate canonical roots through pinned descriptor-relative ancestry."""
+    """Validate canonical roots through pinned descriptor-relative ancestry.
+
+    The owner check is skipped for the declared root and its ancestors, because a
+    workspace reached through a shared parent directory is owned by the deployer
+    rather than by the process uid. The mode check still applies to every
+    component, so a group- or world-writable ancestor is still rejected, and
+    every component below the root keeps the full owner check.
+    """
     for root in roots:
         descriptors: tuple[int, ...] = ()
         scope_primary: BaseException | None = None
         try:
             checkpoint()
-            descriptors = _open_directory_chain(root, descriptor_owner, checkpoint)
+            descriptors = _open_chain(root, descriptor_owner, checkpoint)
             checkpoint()
             if root == Path(root.anchor):
-                raise ArtifactValidationError("trust_rejected")
+                _reject("source root [%s] is a filesystem anchor" % root)
             for index, descriptor in enumerate(descriptors):
                 status = os.fstat(descriptor)
                 checkpoint()
@@ -147,6 +253,7 @@ def validate_source_roots(
                     status,
                     expected_uid,
                     require_read=index == len(descriptors) - 1,
+                    require_owner=False,
                 )
                 _require_fd_metadata_absent(descriptor, directory=True, checkpoint=checkpoint)
                 checkpoint()
@@ -155,6 +262,10 @@ def validate_source_roots(
             if isinstance(exc, ArtifactValidationError):
                 raise
             if isinstance(exc, (OSError, RuntimeError, ValueError)):
+                logger.error(
+                    "artifact trust rejected: cannot pin source root [%s]: %s: %s",
+                    root, type(exc).__name__, exc,
+                )
                 raise ArtifactValidationError("trust_rejected") from exc
             raise
         finally:
@@ -166,7 +277,7 @@ def validate_source_roots(
             root == other or root.is_relative_to(other) or other.is_relative_to(root)
             for other in roots[index + 1 :]
         ):
-            raise ArtifactValidationError("trust_rejected")
+            _reject("source roots [%s] and [%s] overlap" % (root, roots[index + 1]))
     return roots
 def open_validated_source(
     request: ArtifactCaptureRequest,
@@ -188,7 +299,7 @@ def open_validated_source(
     descriptors: tuple[int, ...] = ()
     source_descriptor: int | None = None
     try:
-        descriptors = _open_directory_chain(root, descriptor_owner, checkpoint)
+        descriptors = _open_chain(root, descriptor_owner, checkpoint)
         parent_fd = descriptors[-1]
         relative_parts = request.source_path.relative_to(root).parts
         for part in relative_parts[:-1]:
@@ -206,11 +317,18 @@ def open_validated_source(
             _require_fd_metadata_absent(descriptor, directory=True, checkpoint=checkpoint)
             checkpoint()
         checkpoint()
-        source_descriptor = descriptor_owner.open_descriptor(
-            relative_parts[-1],
-            os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
-            dir_fd=parent_fd,
-        )
+        try:
+            source_descriptor = descriptor_owner.open_descriptor(
+                relative_parts[-1],
+                os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+                dir_fd=parent_fd,
+            )
+        except OSError as exc:
+            logger.error(
+                "artifact trust rejected: %s",
+                _diagnose_final_component(request.source_path, exc),
+            )
+            raise
         checkpoint()
         status = os.fstat(source_descriptor)
         checkpoint()
@@ -238,7 +356,9 @@ def open_validated_source(
             expected_uid,
             True,
         )
-        ancestry_identities = _validated_ancestry(descriptors, expected_uid, checkpoint)
+        ancestry_identities = _validated_ancestry(
+            descriptors, expected_uid, checkpoint, _root_chain_exempt_indexes(root)
+        )
         return ValidatedSource(
             source_descriptor,
             descriptors,
@@ -360,10 +480,13 @@ def revalidate_source(source: ValidatedSource, checkpoint: Callable[[], None] = 
             if _directory_identity(status) != expected:
                 raise ArtifactValidationError("artifact_source_changed")
             _require_fd_metadata_absent(descriptor, directory=True, checkpoint=checkpoint)
-        rewalk = _open_directory_chain(
+        rewalk = _open_chain(
             source.request.source_path.parent, source.descriptor_owner, checkpoint
         )
-        rewalk_identities = _validated_ancestry(rewalk, source.evidence.checked_uid, checkpoint)
+        rewalk_identities = _validated_ancestry(
+            rewalk, source.evidence.checked_uid, checkpoint,
+            _root_chain_exempt_indexes(source.evidence.source_root),
+        )
         if rewalk_identities != source.ancestry_identities:
             raise ArtifactValidationError("artifact_source_changed")
         current_status = _checked_io(checkpoint, lambda: os.fstat(source.descriptor))
@@ -574,11 +697,20 @@ def _directory_open_flags() -> int:
 def _open_absolute_file(
     path: Path, expected_uid: int, checkpoint: Callable[[], None],
     descriptor_owner: DescriptorOwner,
+    exempt_owner_indexes: frozenset[int] = frozenset(),
 ) -> tuple[tuple[int, ...], tuple[tuple[int, int, int, int, int], ...], int]:
-    """Open a file and preserve its admitted ancestry security baseline."""
-    descriptors = _open_directory_chain(path.parent, descriptor_owner, checkpoint)
+    """Open a file and preserve its admitted ancestry security baseline.
+
+    ``exempt_owner_indexes`` names the components at or above the caller's
+    declared source root, whose owner is the deployer's decision rather than part
+    of the artifact trust boundary. The mode check still applies to every
+    component, so a writable ancestor is still rejected.
+    """
+    descriptors = _open_chain(path.parent, descriptor_owner, checkpoint)
     try:
-        ancestry_identities = _validated_ancestry(descriptors, expected_uid, checkpoint)
+        ancestry_identities = _validated_ancestry(
+            descriptors, expected_uid, checkpoint, exempt_owner_indexes
+        )
         checkpoint()
         file_descriptor = descriptor_owner.open_descriptor(
             path.name,
@@ -592,15 +724,25 @@ def _open_absolute_file(
         raise
     return descriptors, ancestry_identities, file_descriptor
 def _validated_ancestry(
-    descriptors: tuple[int, ...], expected_uid: int, checkpoint: Callable[[], None]
+    descriptors: tuple[int, ...], expected_uid: int, checkpoint: Callable[[], None],
+    exempt_owner_indexes: frozenset[int] = frozenset(),
 ) -> tuple[tuple[int, int, int, int, int], ...]:
-    """Observe safe directory identities and absent security metadata."""
+    """Observe safe directory identities and absent security metadata.
+
+    ``exempt_owner_indexes`` names the operator-declared source root, whose owner
+    is the deployer's decision rather than part of the artifact trust boundary.
+    Every other component keeps the full owner check, and the mode check applies
+    to all of them, so a writable root still cannot pass.
+    """
     identities = []
-    for descriptor in descriptors:
+    for index, descriptor in enumerate(descriptors):
         checkpoint()
         status = os.fstat(descriptor)
         checkpoint()
-        _validate_directory_status(status, expected_uid)
+        if index in exempt_owner_indexes:
+            _validate_directory_status(status, expected_uid, require_owner=False)
+        else:
+            _validate_directory_status(status, expected_uid)
         _require_fd_metadata_absent(descriptor, directory=True, checkpoint=checkpoint)
         checkpoint()
         identities.append(_directory_identity(status))
@@ -610,13 +752,23 @@ def _revalidate_interpreter(
     ancestry: tuple[int, ...],
     initial_ancestry: tuple[tuple[int, int, int, int, int], ...],
     expected_uid: int, checkpoint: Callable[[], None], descriptor_owner: DescriptorOwner,
+    exempt_owner_indexes: frozenset[int] = frozenset(),
 ) -> None:
-    """Revalidate interpreter content, identity, metadata, and ancestry."""
+    """Revalidate interpreter content, identity, metadata, and ancestry.
+
+    ``exempt_owner_indexes`` is threaded through so the rewalk applies exactly the
+    same owner policy as the initial admission. Without it, an interpreter reached
+    through a deployer-owned ancestor would be admitted once and then rejected on
+    revalidation, which reports ``artifact_source_changed`` for a source that never
+    changed.
+    """
     rewalk: tuple[int, ...] = ()
     scope_primary: BaseException | None = None
     try:
         try:
-            pinned_ancestry = _validated_ancestry(ancestry, expected_uid, checkpoint)
+            pinned_ancestry = _validated_ancestry(
+                ancestry, expected_uid, checkpoint, exempt_owner_indexes
+            )
         except ArtifactValidationError as exc:
             raise ArtifactValidationError("artifact_source_changed") from exc
         checkpoint()
@@ -637,9 +789,11 @@ def _revalidate_interpreter(
             or current_digest != initial_digest
         ):
             raise ArtifactValidationError("artifact_source_changed")
-        rewalk = _open_directory_chain(path.parent, descriptor_owner, checkpoint)
+        rewalk = _open_chain(path.parent, descriptor_owner, checkpoint)
         try:
-            named_ancestry = _validated_ancestry(rewalk, expected_uid, checkpoint)
+            named_ancestry = _validated_ancestry(
+                rewalk, expected_uid, checkpoint, exempt_owner_indexes
+            )
         except ArtifactValidationError as exc:
             raise ArtifactValidationError("artifact_source_changed") from exc
         if pinned_ancestry != initial_ancestry or named_ancestry != initial_ancestry:
@@ -659,19 +813,32 @@ def _revalidate_interpreter(
     finally:
         _close_descriptors(rewalk, descriptor_owner, scope_primary)
 def _validate_directory_status(
-    status: os.stat_result, expected_uid: int, *, require_read: bool = False
+    status: os.stat_result, expected_uid: int, *, require_read: bool = False,
+    require_owner: bool = True,
 ) -> None:
-    """Validate one pinned source-ancestry directory."""
+    """Validate one pinned source-ancestry directory.
+
+    ``require_owner`` is disabled only for an operator-declared source root. The
+    root is configuration, so its owner is the deployer's decision, while every
+    component below it keeps the full owner check. The mode check always applies,
+    because a writable root lets any writer replace the content below it.
+    """
     mode = stat.S_IMODE(status.st_mode)
-    if (
-        not stat.S_ISDIR(status.st_mode)
-        or status.st_uid not in (0, expected_uid)
-        or mode & 0o022
-        or mode & (stat.S_ISUID | stat.S_ISGID)
-        or not mode & 0o111
-        or (require_read and not mode & 0o444)
-    ):
-        raise ArtifactValidationError("trust_rejected")
+    if not stat.S_ISDIR(status.st_mode):
+        _reject("not a directory")
+    if require_owner and status.st_uid not in (0, expected_uid):
+        _reject(
+            "directory owned by uid %d, expected root or %d"
+            % (status.st_uid, expected_uid)
+        )
+    if mode & 0o022:
+        _reject("directory mode %o is writable by group or other" % mode)
+    if mode & (stat.S_ISUID | stat.S_ISGID):
+        _reject("directory mode %o carries setuid or setgid" % mode)
+    if not mode & 0o111:
+        _reject("directory mode %o is not searchable" % mode)
+    if require_read and not mode & 0o444:
+        _reject("directory mode %o is not readable" % mode)
 def _directory_identity(status: os.stat_result) -> tuple[int, int, int, int, int]:
     """Return stable pinned-directory identity and security facts."""
     return (

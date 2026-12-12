@@ -1396,5 +1396,152 @@ class TestStepCallToolCompleteFinalStripsMessageContent(unittest.TestCase):
         self.assertEqual(steps[0]["raw_text"], "Plain answer")
 
 
+class TestToolResponseSafeObservability(unittest.TestCase):
+    """Test cases for the tool-result cap observability added in Fix 3.
+
+    Covers: the durable ``tool_call.result_truncated`` event, the slimmed
+    warning (no full args/kwargs dump), tool-name resolution from both the
+    positional and keyword call shapes, and the lowered default threshold.
+    """
+
+    def _run_with_large_result(self, call_kwargs=None, call_args=None):
+        """Invoke exec_tool_func with a 400000-char result and the cap patched.
+
+        Returns ``(result, record_event_mock, warning_logger_mock)``.
+        """
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        large_result = "x" * 400000
+
+        def return_large():
+            return large_result
+
+        call_kwargs = call_kwargs or {}
+        call_args = call_args if call_args is not None else (return_large, {}, "test_tool")
+
+        with patch(
+            "topsailai.ai_base.agent_types.tool.env_tool.EnvReaderInstance.get",
+            return_value=100000,
+        ):
+            with patch(
+                "topsailai.ai_base.agent_types.tool.ctx_safe.truncate_text",
+                return_value="truncated",
+            ):
+                with patch("topsailai.ai_base.agent_types.tool.logger") as mock_logger:
+                    with patch("topsailai.events.record_event") as mock_record:
+                        result = exec_tool_func(*call_args, **call_kwargs)
+        return result, mock_record, mock_logger
+
+    def test_records_truncation_event_with_payload(self):
+        """An oversized result records tool_call.result_truncated with its payload."""
+        result, mock_record, _ = self._run_with_large_result()
+
+        self.assertEqual(result, "truncated")
+        mock_record.assert_called_once()
+        event_type, payload = mock_record.call_args[0]
+        self.assertEqual(event_type, "tool_call.result_truncated")
+        self.assertEqual(payload["tool_name"], "test_tool")
+        self.assertEqual(payload["original_chars"], 400000)
+        self.assertEqual(payload["maximum_bytes"], 100000)
+
+    def test_warning_does_not_dump_full_args(self):
+        """The warning names the tool and sizes, never the full args/kwargs."""
+        _, _, mock_logger = self._run_with_large_result()
+
+        warning_calls = [c for c in mock_logger.warning.call_args_list]
+        self.assertTrue(warning_calls, "expected a truncation warning")
+        # With logger mocked, call_args[0] is (format_string, *interpolated_args).
+        call = warning_calls[0][0]
+        message = call[0]
+        interpolated = " ".join(str(a) for a in call[1:])
+        self.assertIn("tool_call result truncated", message)
+        self.assertIn("test_tool", interpolated)
+        self.assertIn("400000", interpolated)
+        # The old warning interpolated the whole args/kwargs; assert that is gone.
+        self.assertNotIn("return_large", interpolated)
+
+    def test_resolves_tool_name_from_keyword(self):
+        """tool_name passed as a keyword is used in the event payload."""
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        def return_large():
+            return "x" * 400000
+
+        with patch(
+            "topsailai.ai_base.agent_types.tool.env_tool.EnvReaderInstance.get",
+            return_value=100000,
+        ):
+            with patch(
+                "topsailai.ai_base.agent_types.tool.ctx_safe.truncate_text",
+                return_value="truncated",
+            ):
+                with patch("topsailai.events.record_event") as mock_record:
+                    exec_tool_func(return_large, {}, tool_name="kw_tool")
+
+        payload = mock_record.call_args[0][1]
+        self.assertEqual(payload["tool_name"], "kw_tool")
+
+    def test_default_threshold_is_100000(self):
+        """The cap default is 100000 when the environment variable is unset."""
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        # A 150000-char result exceeds the new 100000 default but not the old
+        # 300000, so this is a discriminating probe for the lowered default.
+        def return_medium():
+            return "x" * 150000
+
+        with patch(
+            "topsailai.ai_base.agent_types.tool.env_tool.EnvReaderInstance.get",
+            side_effect=lambda key, default, formatter=None: default,
+        ):
+            with patch(
+                "topsailai.ai_base.agent_types.tool.ctx_safe.truncate_text",
+                return_value="truncated",
+            ) as mock_truncate:
+                with patch("topsailai.events.record_event"):
+                    exec_tool_func(return_medium, {}, "test_tool")
+
+        # truncate_text called with the resolved maximum_bytes (>= 100000).
+        self.assertTrue(mock_truncate.called)
+        passed_limit = mock_truncate.call_args[0][1]
+        self.assertGreaterEqual(passed_limit, 100000)
+
+    def test_no_event_when_result_within_limit(self):
+        """A result within the cap records no event and is returned unchanged."""
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        def return_small():
+            return "small"
+
+        with patch(
+            "topsailai.ai_base.agent_types.tool.env_tool.EnvReaderInstance.get",
+            return_value=100000,
+        ):
+            with patch("topsailai.events.record_event") as mock_record:
+                result = exec_tool_func(return_small, {}, "test_tool")
+
+        self.assertEqual(result, "small")
+        mock_record.assert_not_called()
+
+    def test_event_failure_does_not_break_truncation(self):
+        """A record_event failure is swallowed; truncation still returns."""
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        def return_large():
+            return "x" * 400000
+
+        with patch(
+            "topsailai.ai_base.agent_types.tool.env_tool.EnvReaderInstance.get",
+            return_value=100000,
+        ):
+            with patch(
+                "topsailai.ai_base.agent_types.tool.ctx_safe.truncate_text",
+                return_value="truncated",
+            ):
+                with patch("topsailai.events.record_event", side_effect=RuntimeError("boom")):
+                    result = exec_tool_func(return_large, {}, "test_tool")
+
+        self.assertEqual(result, "truncated")
+
 if __name__ == "__main__":
     unittest.main()

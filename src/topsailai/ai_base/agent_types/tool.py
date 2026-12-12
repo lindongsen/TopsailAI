@@ -134,14 +134,38 @@ def with_tool_response_safe(exec_tool_func: Callable) -> Callable:
 
         # safe
         result_str = str(result)
-        maximum_bytes = env_tool.EnvReaderInstance.get("TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN", 300000, formatter=int)
+        maximum_bytes = env_tool.EnvReaderInstance.get("TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN", 100000, formatter=int)
         maximum_bytes = max(maximum_bytes, agent_ctx.AgentContextInstance.max_tokens, 30000)
         if len(result_str) > maximum_bytes:
+            # Resolve the tool name for observability: callers pass it either
+            # positionally (3rd argument) or as the ``tool_name`` keyword.
+            tool_name = kwargs.get("tool_name")
+            if tool_name is None and len(args) >= 3:
+                tool_name = args[2]
+            original_chars = len(result_str)
             logger.warning(
-                "tool_call result exceeds maximum_bytes: [%s], args=[%s], kwargs=[%s]",
+                "tool_call result truncated: tool=[%s], original_chars=[%s], maximum_bytes=[%s]",
+                tool_name,
+                original_chars,
                 maximum_bytes,
-                args, kwargs,
             )
+            # Record a durable, queryable event so an operator can tell which
+            # tool produced an oversized result and how often the cap fired,
+            # without relying on rotating log files. Best-effort: never let
+            # observability interrupt the business path.
+            try:
+                from topsailai.events import record_event
+
+                record_event(
+                    "tool_call.result_truncated",
+                    {
+                        "tool_name": tool_name,
+                        "original_chars": original_chars,
+                        "maximum_bytes": maximum_bytes,
+                    },
+                )
+            except Exception:
+                logger.exception("Failed to record tool_call.result_truncated event")
             return ctx_safe.truncate_text(result_str, maximum_bytes)
 
         return result

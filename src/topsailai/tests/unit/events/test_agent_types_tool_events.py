@@ -44,7 +44,10 @@ def test_exec_tool_func_records_success_events(reset_collector):
     assert payloads[1]["event_type"] == "tool_call.end"
     assert payloads[1]["payload"]["success"] is True
     assert payloads[1]["payload"]["tool_name"] == "add"
-    assert payloads[1]["payload"]["args"] == {"a": 2, "b": 3}
+    assert payloads[0]["payload"]["args"] == {"a": 2, "b": 3}
+    assert "args" not in payloads[1]["payload"]
+    assert payloads[0]["payload"]["call_id"] == payloads[1]["payload"]["call_id"]
+    assert payloads[0]["payload"]["call_id"]
     assert "duration_ms" in payloads[1]["payload"]
 
 

@@ -1,13 +1,21 @@
 # TopsailAI Makefile
 #
 # Targets:
-#   build-deb     - Build TopsailAI binary deb packages (core-agent + topsailai_data)
-#   build-docker  - Build Docker image from the deb packages (Dockerfile.binary)
+#   deb           - Build the TopsailAI core-agent binary deb package (development)
+#   image         - Build the Docker image from the deb (development)
+#   release       - Build, tag and push a release; REVISION defaults to 1
 #   clean         - Remove build artifacts
+#   build-deb     - Compatibility alias for deb
+#   build-docker  - Compatibility alias for image
 # Environment:
 #   OUTPUT_DIR    - deb output directory (default: build/output)
-#   DOCKER_TAG    - docker image tag (default: topsailai:YYYYMMDD.N, auto-increment)
-#   REQUIRE_NEW_SO- set to 1 to force recompilation (default: 0)
+#   DOCKER_TAG    - docker image tag (default: topsailai:<deb version>, e.g.
+#                   topsailai:0.1.0-0.dev20261211214500.abc1234)
+#
+# A plain build is a development build: it produces
+# 0.x.y-0.dev<commit-time>.<short-commit> and never moves latest. Releasing is a
+# separate, explicit command, because one entry point is the only way two people
+# cannot release one version with different revisions.
 
 # Auto-detect project home as the directory containing this Makefile (portable)
 PROJECT_HOME := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
@@ -16,42 +24,238 @@ PROJECT_HOME := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # which lets you inspect the packaged folder structure before install.
 # Example: tree $(OUTPUT_DIR)/.deb/topsailai/TopsailAI/src | head
 OUTPUT_DIR   ?= $(PROJECT_HOME)/build/output
-# Docker image tag with date-based auto-increment (e.g. topsailai:20260812.1)
-BUILD_DATE := $(shell date +%Y%m%d)
-BUILD_SEQ := $(shell docker images --format '{{.Tag}}' topsailai 2>/dev/null | grep '^$(BUILD_DATE)\.' | sed 's/^$(BUILD_DATE)\.//' | sort -n | tail -1 | awk '{print $$1+1}')
-ifeq ($(strip $(BUILD_SEQ)),)
-BUILD_SEQ := 1
-endif
-DOCKER_TAG ?= topsailai:$(BUILD_DATE).$(BUILD_SEQ)
+# The image tag is the deb version, read from the artifact that was just built
+# rather than recomputed. One build gets one string, so an operator can match a
+# running container to an installed package without a lookup table. The
+# assignment is recursive so it is evaluated after the deb target has written
+# the file, not at parse time.
+PKG_VERSION = $(shell ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb 2>/dev/null | head -1 | sed 's|.*/topsailai-||; s|\.deb$$||')
+# Full 40-character commit for the image label; the short form names the
+# sha- tag, because a tag is read by a human and a label by a tool.
+PKG_COMMIT = $(shell git -C $(PROJECT_HOME) rev-parse HEAD 2>/dev/null)
+PKG_COMMIT_SHORT = $(shell git -C $(PROJECT_HOME) rev-parse --short HEAD 2>/dev/null)
+DOCKER_TAG ?= topsailai:$(PKG_VERSION)
+# The release revision. It defaults to 1: 0.x.y-1 is the first packaging of
+# upstream 0.x.y, and -2 means the same upstream version repackaged because the
+# packaging itself was wrong. It resets to 1 whenever the upstream version
+# changes. It is not a build number, not a release counter, and it is not stored
+# in VERSION or encoded in the tag name. State it only when it differs from 1.
+REVISION ?= 1
+# The version scheme a development build must use, forwarded as -s. The packager
+# prefers this over build/build.yaml, so a build never modifies a tracked file
+# to select its own behaviour. An unknown name is rejected by the packager,
+# which prints the accepted list.
+#
+# Locked with `override` on purpose: `make deb VERSION_SCHEME=semver-release`
+# must not turn a development build into a release. The release path is
+# `make release` and nothing else, so the public targets carry no parameter that
+# decides a release.
+override VERSION_SCHEME := semver-dev
+# The version a development build must produce, derived from VERSION and the
+# commit time. Locked for the same reason: a caller-supplied expectation would
+# make the guard compare the artifact against the caller's own claim, which
+# proves nothing about what was built.
+override EXPECTED_VERSION := $(shell cat $(PROJECT_HOME)/VERSION 2>/dev/null)-0.dev$(shell TZ=UTC git -C $(PROJECT_HOME) show -s --format=%cd --date=format:%Y%m%d%H%M%S HEAD).$(shell git -C $(PROJECT_HOME) rev-parse --short HEAD)
+# The version a release produces: 0.x.y-<revision>. A release changes the
+# version string, not only the tag, because latest pointing at a string that
+# declares itself a development build is worse than no tag at all.
+RELEASE_VERSION = $(shell cat $(PROJECT_HOME)/VERSION 2>/dev/null)-$(REVISION)
+# The release target's own channel into the build recipes. These are private:
+# they are not a public interface, they are not documented as one, and a
+# development build ignores them. The release target sets them on the sub-make
+# command line, which is the only place they are ever assigned.
+_RELEASE_SCHEME =
+_RELEASE_EXPECTED =
+# The values the recipes actually use. A development build falls back to the
+# locked development values above; the release target supplies its own.
+_EFFECTIVE_SCHEME = $(if $(_RELEASE_SCHEME),$(_RELEASE_SCHEME),$(VERSION_SCHEME))
+_EFFECTIVE_EXPECTED = $(if $(_RELEASE_EXPECTED),$(_RELEASE_EXPECTED),$(EXPECTED_VERSION))
 # REQUIRE_NEW_SO: 0 = reuse existing .so files (default, recommended)
 #                 1 = force recompilation (debugging only)
 # IMPORTANT: Always use REQUIRE_NEW_SO=0. If packaging fails, analyze the
 #            root cause instead of setting this variable to work around it.
 REQUIRE_NEW_SO ?= 0
+# dev-tools is not on the non-login PATH, so resolve it explicitly instead of
+# relying on the caller's shell. The default searches PATH first and then the
+# standard FHS sbin directory; override with DEV_TOOLS=/path/to/dev-tools when
+# the tool lives elsewhere.
+DEV_TOOLS ?= $(shell command -v dev-tools 2>/dev/null || echo /usr/local/sbin/dev-tools)
 
-.PHONY: build-deb build-docker clean help
+.PHONY: deb image release build-deb build-docker clean help
 
-## Build TopsailAI binary deb packages (core-agent + topsailai_data)
-build-deb:
-	@echo "==> Building TopsailAI deb packages..."
+## Build the TopsailAI core-agent binary deb package (development build)
+deb:
+	@echo "==> Building TopsailAI deb packages ($(_EFFECTIVE_SCHEME))..."
+	@if [ -z "$(OUTPUT_DIR)" ] || [ "$(OUTPUT_DIR)" = "/" ]; then \
+		echo "ERROR: refusing to clear OUTPUT_DIR [$(OUTPUT_DIR)]" >&2; \
+		exit 1; \
+	fi
+	@# Clear the output directory before building. Both the image tag and the
+	@# version guard read "the newest deb in OUTPUT_DIR", so a package left by an
+	@# earlier build can be read instead of the one just produced. Measured
+	@# 2026-12-12: a stale deb survived `make clean` and sat beside the new one.
+	@rm -rf $(OUTPUT_DIR)
 	@mkdir -p $(OUTPUT_DIR)
-	@REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) dev-tools deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR)
+	@# REVISION is forwarded unconditionally, not only on the release path: one
+	@# unconditional line is one place to get right instead of two branches that
+	@# can diverge. It is never empty here because REVISION defaults to 1, which
+	@# matters because the packager rejects an empty revision under
+	@# semver-release. The packager reads it from the environment.
+	@# The scheme is passed as -s, which the packager prefers over build.yaml, so
+	@# no build has to modify a tracked file to select its own behaviour. An
+	@# unknown scheme name is rejected by the packager itself. A development
+	@# build always passes semver-dev, because VERSION_SCHEME is locked; only the
+	@# release target supplies a different value, through the private channel.
+	@REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR) -s $(_EFFECTIVE_SCHEME)
+	@# Fail closed on the artifact's version. The packager is a shared tool from
+	@# another repository, so an older copy silently falls back to its legacy
+	@# bare-timestamp scheme and still exits 0. Comparing the produced version
+	@# against the value derived here from VERSION and the commit time turns that
+	@# silent fallback into a build failure instead of a wrong artifact. The
+	@# expected value is derived, never supplied by the caller, so the guard
+	@# proves what was built rather than restating what was asked for.
+	@actual="$$(dpkg-deb -f "$$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1)" Version)"; \
+	if [ "$$actual" != "$(_EFFECTIVE_EXPECTED)" ]; then \
+		echo "ERROR: deb version [$$actual] does not match the contract [$(_EFFECTIVE_EXPECTED)]." >&2; \
+		echo "       The packager did not apply the requested version scheme." >&2; \
+		exit 1; \
+	fi; \
+	echo "==> Version contract satisfied: $$actual"
 	@echo "==> Done. deb packages are in $(OUTPUT_DIR)/"
 	@ls -lh $(OUTPUT_DIR)/*.deb
 
+## Compatibility alias: existing callers invoke build-deb
+build-deb: deb
+
 ## Build Docker image from the deb packages (uses docker/Dockerfile.binary)
-build-docker: build-deb
+image: deb
+	@if [ -z "$(PKG_VERSION)" ]; then \
+		echo "ERROR: no deb in $(OUTPUT_DIR); cannot derive the image tag" >&2; \
+		exit 1; \
+	fi
 	@echo "==> Building Docker image $(DOCKER_TAG)..."
 	@mkdir -p docker/deb-output
+	@# The staging filename is fixed on purpose: Docker does not expand a build
+	@# argument inside a COPY source path, so the Dockerfile needs one stable
+	@# name. The real version travels as a build argument and an image label, so
+	@# the fixed name never hides which build the image carries.
 	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1) docker/deb-output/topsailai-1.0.deb
-	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb
+	@# topsailai-data is packaged by its own repository (TopsailAI-Data). Stage its
+	@# deb when one is present; otherwise write an empty placeholder, because the
+	@# Dockerfile COPY fails when the source path is missing. The Dockerfile treats
+	@# an empty file as "not staged" and skips the install.
+	@if ls $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb >/dev/null 2>&1; then \
+		cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb; \
+		echo "==> Staged topsailai-data deb from $(OUTPUT_DIR)"; \
+	else \
+		: > docker/deb-output/topsailai-data-1.0.deb; \
+		echo "==> No topsailai-data deb in $(OUTPUT_DIR); staged an empty placeholder"; \
+	fi
 	@# Resolve the repo-root .env.local symlink to its real file so Docker can COPY it
 	@# (Docker cannot follow symlinks that point outside the build context).
 	@cp -fL .env.local docker/.env.local
 	@# Use host networking: the Docker daemon runs with iptables=false, so the
 	@# default bridge cannot reach the internet (uv pip install needs pypi.org).
-	@docker build --network=host -f docker/Dockerfile.binary -t $(DOCKER_TAG) .
+	@docker build --network=host -f docker/Dockerfile.binary \
+		--build-arg PKG_VERSION=$(PKG_VERSION) \
+		--build-arg PKG_COMMIT=$(PKG_COMMIT) \
+		--label org.opencontainers.image.version=$(PKG_VERSION) \
+		--label org.opencontainers.image.revision=$(PKG_COMMIT) \
+		-t $(DOCKER_TAG) .
 	@echo "==> Done. Docker image $(DOCKER_TAG) built."
+
+## Compatibility alias: existing callers invoke build-docker
+build-docker: image
+
+## Release: build the package and image with a release version, tag and push it
+## Usage: make release            (REVISION defaults to 1)
+##        make release REVISION=2  (repackaging an already-released version)
+release:
+	@# Refuse before acting. Every mechanical condition is checked here, while
+	@# the release is still reversible, because a tag is the moment a version
+	@# becomes real. REVISION defaults to 1, so "missing" is not a condition to
+	@# check; the value only has to be a positive integer.
+	@case "$(REVISION)" in \
+		''|*[!0-9]*) echo "ERROR: REVISION [$(REVISION)] must be a positive integer" >&2; exit 1;; \
+	esac
+	@if [ "$(REVISION)" = "0" ]; then \
+		echo "ERROR: REVISION must be non-zero; revision 0 is the development revision" >&2; \
+		exit 1; \
+	fi
+	@if [ -n "$$(git -C $(PROJECT_HOME) status --porcelain)" ]; then \
+		echo "ERROR: the working tree is dirty; a release must be built from a commit" >&2; \
+		git -C $(PROJECT_HOME) status --porcelain >&2; \
+		exit 1; \
+	fi
+	@if ! git -C $(PROJECT_HOME) show HEAD:VERSION >/dev/null 2>&1; then \
+		echo "ERROR: HEAD does not contain VERSION; commit it before releasing" >&2; \
+		exit 1; \
+	fi
+	@if [ "$$(git -C $(PROJECT_HOME) show HEAD:VERSION)" != "$$(cat $(PROJECT_HOME)/VERSION)" ]; then \
+		echo "ERROR: VERSION [$$(cat $(PROJECT_HOME)/VERSION)] differs from the value in HEAD [$$(git -C $(PROJECT_HOME) show HEAD:VERSION)]" >&2; \
+		exit 1; \
+	fi
+	@if ! echo "$(RELEASE_VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$$'; then \
+		echo "ERROR: [$(RELEASE_VERSION)] is not a 0.x.y-<revision> release version" >&2; \
+		exit 1; \
+	fi
+	@if git -C $(PROJECT_HOME) rev-parse -q --verify "refs/tags/v$$(cat $(PROJECT_HOME)/VERSION)" >/dev/null; then \
+		echo "ERROR: tag v$$(cat $(PROJECT_HOME)/VERSION) already exists; a tag is never moved or duplicated" >&2; \
+		echo "       To repackage the same upstream version, use REVISION=2 (or the next" >&2; \
+		echo "       unused revision); the tag stays v$$(cat $(PROJECT_HOME)/VERSION)." >&2; \
+		exit 1; \
+	fi
+	@# Print the version before anything irreversible happens, so a wrong value
+	@# is visible while it is still reversible.
+	@echo "==> Releasing $(RELEASE_VERSION) from commit $$(git -C $(PROJECT_HOME) rev-parse HEAD)"
+	@echo "==> Tag will be v$$(cat $(PROJECT_HOME)/VERSION)"
+	@# The release target clears the packaging output itself. Do not rely on
+	@# `make clean`: a stale package survives it and a "newest artifact in the
+	@# directory" lookup then reads the old value.
+	@if [ -z "$(OUTPUT_DIR)" ] || [ "$(OUTPUT_DIR)" = "/" ]; then \
+		echo "ERROR: refusing to clear OUTPUT_DIR [$(OUTPUT_DIR)]" >&2; \
+		exit 1; \
+	fi
+	@rm -rf $(OUTPUT_DIR)
+	@# Build the package with the release version. The release target is the only
+	@# place that supplies a release scheme and a release expectation, and it does
+	@# so through the private _RELEASE_* channel, because the public
+	@# VERSION_SCHEME and EXPECTED_VERSION are locked to the development values.
+	@# The deb recipe forwards the scheme to the packager as -s, which overrides
+	@# build.yaml, and then compares the produced version against the release
+	@# expectation, so a packager that cannot produce a release version fails the
+	@# build instead of letting a development string be tagged as a release.
+	@$(MAKE) --no-print-directory deb _RELEASE_SCHEME=semver-release _RELEASE_EXPECTED=$(RELEASE_VERSION)
+	@# image depends on deb, so it rebuilds the package. It must carry the same
+	@# expected version, or it replaces the release deb with a development one
+	@# and the image is tagged from the wrong string.
+	@$(MAKE) --no-print-directory image _RELEASE_SCHEME=semver-release _RELEASE_EXPECTED=$(RELEASE_VERSION)
+	@# A release publishes the immutable sha-<commit> tag and moves latest. The
+	@# tag string is the release version, never a development string.
+	@docker tag $(DOCKER_TAG) topsailai:sha-$(PKG_COMMIT_SHORT)
+	@docker tag $(DOCKER_TAG) topsailai:latest
+	@echo "==> Tagged topsailai:sha-$(PKG_COMMIT_SHORT) and topsailai:latest"
+	@# Annotated, not lightweight: the release record then survives independently
+	@# of the commit.
+	@git -C $(PROJECT_HOME) tag -a "v$$(cat $(PROJECT_HOME)/VERSION)" -m "Release v$$(cat $(PROJECT_HOME)/VERSION)"
+	@# A local-only tag is invisible to CI and to every other checkout, so a
+	@# command named release that leaves the tag local has not released anything.
+	@git -C $(PROJECT_HOME) push origin "v$$(cat $(PROJECT_HOME)/VERSION)"
+	@# Verify on the remote, not locally: a local tag proves nothing. Compare the
+	@# peeled tag commit against HEAD, because a ref that merely exists may point
+	@# at a different commit, for example a tag left by an earlier attempt.
+	@remote_commit=$$(git -C $(PROJECT_HOME) ls-remote --tags origin "refs/tags/v$$(cat $(PROJECT_HOME)/VERSION)^{}" | awk '{print $$1}'); \
+	if [ -z "$$remote_commit" ]; then \
+		echo "ERROR: tag v$$(cat $(PROJECT_HOME)/VERSION) is not visible on origin" >&2; \
+		exit 1; \
+	fi; \
+	if [ "$$remote_commit" != "$$(git -C $(PROJECT_HOME) rev-parse HEAD)" ]; then \
+		echo "ERROR: tag v$$(cat $(PROJECT_HOME)/VERSION) on origin points at [$$remote_commit], not at HEAD [$$(git -C $(PROJECT_HOME) rev-parse HEAD)]" >&2; \
+		exit 1; \
+	fi; \
+	echo "==> Verified on origin: tag v$$(cat $(PROJECT_HOME)/VERSION) points at $$remote_commit"
+	@echo "==> Released $(RELEASE_VERSION); tag v$$(cat $(PROJECT_HOME)/VERSION) is on origin"
+	@echo "==> Note: this proves someone ran the command, not who approved it."
 
 ## Remove build artifacts
 clean:
@@ -67,7 +271,11 @@ help:
 	@echo "  make <target>"
 	@echo ""
 	@echo "Targets:"
-	@echo "  build-deb      Build TopsailAI binary deb packages (core-agent + topsailai_data)"
-	@echo "  build-docker   Build Docker image from the deb packages (Dockerfile.binary)"
+	@echo "  deb            Build the TopsailAI core-agent binary deb package (development)"
+	@echo "  image          Build Docker image from the deb packages (development)"
+	@echo "  release        Build, tag and push a release; REVISION defaults to 1"
 	@echo "  clean          Remove build artifacts"
 	@echo "  help           Show this help message"
+	@echo ""
+	@echo "A plain build is a development build and never moves latest."
+	@echo "Releasing is: make release   (REVISION defaults to 1; use REVISION=2 to repackage)"

@@ -55,7 +55,6 @@ SHARED_MODULE_ALLOWLISTS = {
         "human_tool",
         "jev_tool",
         "multimodal_readonly_tool",
-        "sandbox_tool",
         "skill_tool",
         "ssh_tool",
         "story_memory_tool",

@@ -27,6 +27,10 @@ def pytest_configure(config):
         "markers",
         "slow: long-running acceptance scenario excluded from the default BDD target",
     )
+    config.addinivalue_line(
+        "markers",
+        "requires_pnut: scenario asserts a kernel boundary, so it needs the confinement binary",
+    )
 
 
 pytest_plugins = [
@@ -37,6 +41,7 @@ pytest_plugins = [
     "tests.bdd.steps.tool_param_human_guard_steps",
     "tests.bdd.steps.user_md_loading_steps",
     "tests.bdd.steps.tool_calls_normalization_steps",
+    "tests.bdd.steps.process_confinement_steps",
 ]
 
 
@@ -55,7 +60,22 @@ def bdd_tmp_path(bdd_temp_storage: BDDTempStorage) -> Path:
 
 
 def pytest_collection_modifyitems(config, items):
-    """Turn the ``wip`` tag into a non-strict xfail so defects stay visible."""
+    """Turn the ``wip`` tag into a non-strict xfail so defects stay visible.
+
+    A ``requires_pnut`` scenario asserts a kernel boundary, so it cannot pass
+    honestly when the confinement binary is absent: the helper aborts before any
+    boundary exists. Skipping with a stated reason keeps the gap visible instead
+    of letting the scenario pass on an empty stdout.
+    """
+    from tests.bdd.steps.process_confinement_steps import find_pnut
+
+    pnut_missing = find_pnut() is None
     for item in items:
         if item.get_closest_marker("wip") is not None:
             item.add_marker(pytest.mark.xfail(reason="known tool parameter defect", strict=False))
+        if pnut_missing and item.get_closest_marker("requires_pnut") is not None:
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="the confinement binary is not installed, so no boundary can be asserted",
+                )
+            )

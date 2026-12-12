@@ -193,21 +193,22 @@ class TestAnswerNormalization(unittest.TestCase):
         self.assertEqual(human_tool._normalize_answer('  hello  '), 'hello')
 
     def test_match_option_by_index(self):
-        """Numeric index selects the corresponding option."""
+        """A 1-based option number selects the corresponding option."""
         opts = ['alpha', 'beta', 'gamma']
         self.assertEqual(human_tool._match_option('1', opts), 1)
-        self.assertEqual(human_tool._match_option('0', opts), 0)
+        self.assertEqual(human_tool._match_option('3', opts), 3)
 
     def test_match_option_out_of_range_returns_minus_one(self):
-        """Out-of-range index yields -1."""
+        """Out-of-range numbers, including 0, yield -1."""
         opts = ['alpha', 'beta']
         self.assertEqual(human_tool._match_option('5', opts), -1)
+        self.assertEqual(human_tool._match_option('0', opts), -1)
 
     def test_match_option_by_text_case_insensitive(self):
-        """Verbatim text match is case-insensitive."""
+        """Verbatim text match is case-insensitive and reports a 1-based number."""
         opts = ['Alpha', 'Beta']
-        self.assertEqual(human_tool._match_option('alpha', opts), 0)
-        self.assertEqual(human_tool._match_option('BETA', opts), 1)
+        self.assertEqual(human_tool._match_option('alpha', opts), 1)
+        self.assertEqual(human_tool._match_option('BETA', opts), 2)
 
     def test_match_option_no_options_returns_minus_one(self):
         """No options always returns -1."""
@@ -220,9 +221,12 @@ class TestAnswerNormalization(unittest.TestCase):
         self.assertEqual(idx, -1)
 
     def test_validate_and_resolve_valid_option(self):
-        """Valid option selection resolves to its text and index."""
+        """A 1-based option number resolves to its text and the same number."""
+        ans, idx = human_tool._validate_and_resolve('1', ['x', 'y', 'z'], None)
+        self.assertEqual(ans, 'x')
+        self.assertEqual(idx, 1)
         ans, idx = human_tool._validate_and_resolve('2', ['x', 'y', 'z'], None)
-        self.assertEqual(ans, 'z')
+        self.assertEqual(ans, 'y')
         self.assertEqual(idx, 2)
 
     def test_validate_and_resolve_unlisted_text_is_accepted(self):
@@ -247,7 +251,7 @@ class TestPromptRendering(unittest.TestCase):
         """An options prompt always advertises free-text input."""
         prompt = human_tool._build_prompt('q', ['a', 'b'], None)
         self.assertIn('own opinion', prompt)
-        self.assertIn('[0..1]', prompt)
+        self.assertIn('[1..2]', prompt)
         self.assertIn("'/cancel'", prompt)
 
     @patch('topsailai.tools.human_tool._get_prompt_template', return_value='Q={question} A={answer}')
@@ -401,10 +405,10 @@ class TestAskDecisionAnswered(unittest.TestCase):
     @patch('topsailai.tools.human_tool._build_prompt', return_value='prompt')
     @patch('topsailai.tools.human_tool._resolve_input_funcs', return_value=(lambda p, t: '2', None))
     def test_option_selection_by_index(self, mock_resolve, mock_build):
-        """Selecting an option by index returns its text and index."""
+        """Selecting an option by its 1-based number returns its text and number."""
         result = human_tool.ask_decision('q', options=['a', 'b', 'c'])
         self.assertEqual(result['status'], 'answered')
-        self.assertEqual(result['answer'], 'c')
+        self.assertEqual(result['answer'], 'b')
         self.assertEqual(result['option_index'], 2)
 
     @patch('topsailai.tools.human_tool._build_prompt', return_value='prompt')
@@ -414,7 +418,7 @@ class TestAskDecisionAnswered(unittest.TestCase):
         result = human_tool.ask_decision('q', options=['Alpha', 'Beta'])
         self.assertEqual(result['status'], 'answered')
         self.assertEqual(result['answer'], 'Beta')
-        self.assertEqual(result['option_index'], 1)
+        self.assertEqual(result['option_index'], 2)
 
     @patch('topsailai.tools.human_tool._build_prompt', return_value='prompt')
     @patch('topsailai.tools.human_tool._resolve_input_funcs',
@@ -492,7 +496,7 @@ class TestOptionValidationLoop(unittest.TestCase):
         self.assertEqual(human_tool._resolve_options('["a", "b"]'), (['a', 'b'], None))
 
     def test_json_array_string_options_drive_option_selection(self):
-        """Stringified options still allow index selection without unavailable."""
+        """Stringified options still allow 1-based number selection without unavailable."""
         with patch('topsailai.tools.human_tool._build_prompt', return_value='prompt'), \
              patch('topsailai.tools.human_tool._resolve_input_funcs',
                    return_value=(lambda p, t: '1', None)):
@@ -500,7 +504,7 @@ class TestOptionValidationLoop(unittest.TestCase):
                 'q', options='["a", "b"]', timeout_seconds='60'
             )
         self.assertEqual(result['status'], 'answered')
-        self.assertEqual(result['answer'], 'b')
+        self.assertEqual(result['answer'], 'a')
         self.assertEqual(result['option_index'], 1)
 
     def test_json_array_string_options_are_rendered_in_prompt(self):
@@ -650,8 +654,8 @@ class TestDocumentedInputHelpers(unittest.TestCase):
             human_tool._read_with_timeout(fail, 1)
 
     def test_render_options_numbers_entries_and_handles_empty_list(self):
-        """Options use zero-based menu labels and empty input renders empty text."""
-        self.assertEqual(human_tool._render_options(["yes", "no"]), "  0) yes\n  1) no")
+        """Options use 1-based menu labels and empty input renders empty text."""
+        self.assertEqual(human_tool._render_options(["yes", "no"]), "  1) yes\n  2) no")
         self.assertEqual(human_tool._render_options([]), "")
 
 

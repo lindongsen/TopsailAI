@@ -4,6 +4,7 @@
   Created: 2025-12-19
   Purpose: Input handling utilities for TopsailAI system
 '''
+import contextvars
 import json
 import logging
 import os
@@ -117,7 +118,7 @@ def hook_message(message: str, hook: HookInstruction) -> bool:
     return result
 
 
-def _input(tips: str = "") -> str:
+def _input(tips: str = "", on_idle=None, idle_interval=None) -> str:
     """Unified line input: read from a named pipe or fall back to stdin.
 
     When ``TOPSAILAI_INPUT_PIPE_ENABLED`` is set, this function reads
@@ -128,11 +129,22 @@ def _input(tips: str = "") -> str:
     Args:
         tips: Prompt text passed to ``input()`` in interactive mode.
             Ignored when pipe input is enabled.
+        on_idle: Optional callback invoked while the pipe wait is idle. It is
+            forwarded only when it is not ``None``, so the direct ``input()``
+            path and every existing caller keep their current behaviour.
+        idle_interval: Optional length in seconds of one idle slice.
 
     Returns:
         A single line of input (without the trailing newline).
+
+    Raises:
+        InputWakeup: When *on_idle* reports that work is waiting elsewhere.
     """
     if env_tool.is_input_pipe_enabled():
+        kwargs = {}
+        if on_idle is not None:
+            kwargs["on_idle"] = on_idle
+            kwargs["idle_interval"] = idle_interval
         return input_from_pipe_session(
             timeout=env_tool.get_input_pipe_timeout(),
             single_line=env_tool.is_chat_multi_line(),
@@ -140,11 +152,18 @@ def _input(tips: str = "") -> str:
             prompt=tips,
             history_file=FILE_INPUT_HISTORY_JSONL,
             completion_file=FILE_INPUT_COMPLETIONS,
+            **kwargs,
         )
     return input(tips)
 
 
-def input_one_line(tips: str = "", hook: HookInstruction = None) -> str:
+def input_one_line(
+    tips: str = "",
+    hook: HookInstruction = None,
+    *,
+    on_idle=None,
+    idle_interval=None,
+) -> str:
     """
     Get single line input from user with hook processing.
 
@@ -154,9 +173,17 @@ def input_one_line(tips: str = "", hook: HookInstruction = None) -> str:
     Args:
         tips (str, optional): Prompt message to display. Defaults to INPUT_TIPS.
         hook (HookInstruction, optional): Hook instruction manager. Defaults to None.
+        on_idle (callable, optional): Callback invoked while the pipe wait is
+            idle. Returning ``True`` raises :class:`InputWakeup`, which is not
+            caught here: a wakeup must reach the caller's turn boundary, and
+            swallowing it would turn it into another prompt.
+        idle_interval (float, optional): Length in seconds of one idle slice.
 
     Returns:
         str: User input message
+
+    Raises:
+        InputWakeup: When *on_idle* reports that work is waiting elsewhere.
 
     Example:
         >>> message = input_one_line("Enter your name: ")
@@ -168,9 +195,13 @@ def input_one_line(tips: str = "", hook: HookInstruction = None) -> str:
         tips = INPUT_TIPS
 
     message = ""
+    kwargs = {}
+    if on_idle is not None:
+        kwargs["on_idle"] = on_idle
+        kwargs["idle_interval"] = idle_interval
     for _ in range(MAX_INPUT_RETRY_COUNT):
         try:
-            message = _input(tips)
+            message = _input(tips, **kwargs)
         except EOFError:
             # A pipe EOF marker ends one message and more may still arrive, so
             # the loop reprompts and blocks on the pipe. Without a pipe,
@@ -201,7 +232,13 @@ def input_one_line(tips: str = "", hook: HookInstruction = None) -> str:
     return message
 
 
-def input_multi_line(tips: str = "", hook: HookInstruction = None) -> str:
+def input_multi_line(
+    tips: str = "",
+    hook: HookInstruction = None,
+    *,
+    on_idle=None,
+    idle_interval=None,
+) -> str:
     """
     Get multi-line input from user with hook processing.
 
@@ -218,9 +255,17 @@ def input_multi_line(tips: str = "", hook: HookInstruction = None) -> str:
     Args:
         tips (str, optional): Prompt message to display. Defaults to INPUT_TIPS.
         hook (HookInstruction, optional): Hook instruction manager. Defaults to None.
+        on_idle (callable, optional): Callback invoked while the pipe wait is
+            idle. Returning ``True`` raises :class:`InputWakeup`, which is not
+            caught here: a wakeup must reach the caller's turn boundary, and
+            swallowing it would turn it into another prompt.
+        idle_interval (float, optional): Length in seconds of one idle slice.
 
     Returns:
         str: Combined multi-line user input
+
+    Raises:
+        InputWakeup: When *on_idle* reports that work is waiting elsewhere.
 
     Example:
         >>> message = input_multi_line("Enter your message: ")
@@ -233,6 +278,10 @@ def input_multi_line(tips: str = "", hook: HookInstruction = None) -> str:
     """
     if not tips:
         tips = INPUT_TIPS
+    kwargs = {}
+    if on_idle is not None:
+        kwargs["on_idle"] = on_idle
+        kwargs["idle_interval"] = idle_interval
 
     for _attempt in range(MAX_INPUT_RETRY_COUNT):
         # The prompt belongs to every attempt, not only to the first one. A
@@ -254,7 +303,7 @@ def input_multi_line(tips: str = "", hook: HookInstruction = None) -> str:
             count += 1
 
             try:
-                line = _input("")
+                line = _input("", **kwargs)
                 # A single read may contain a multi-line payload with an EOF
                 # marker (e.g. a pipe source returning more than one line at
                 # once).  Strip the marker and everything after it, then stop
@@ -313,6 +362,45 @@ def input_multi_line(tips: str = "", hook: HookInstruction = None) -> str:
         )
 
 
+# The idle-wakeup callback travels in a context variable instead of a
+# parameter. ``input_message`` is a public seam with an exact-arity contract
+# test, and every caller and test double depends on that shape, so the callback
+# is carried beside the call rather than widening it. A context variable is
+# per-thread and per-task, so two concurrent agents cannot observe each other's
+# callback.
+_IDLE_WAKEUP = contextvars.ContextVar("topsailai_input_idle_wakeup", default=None)
+
+
+def set_idle_wakeup(on_idle, idle_interval=None):
+    """Install the idle-wakeup callback for the current context.
+
+    Args:
+        on_idle (callable | None): Callback consulted while the pipe wait is
+            idle. ``None`` restores the original single blocking read.
+        idle_interval (float | None): Length in seconds of one idle slice.
+
+    Returns:
+        contextvars.Token: Token to pass to ``reset_idle_wakeup``.
+    """
+    return _IDLE_WAKEUP.set((on_idle, idle_interval))
+
+
+def reset_idle_wakeup(token) -> None:
+    """Restore the idle-wakeup callback that was active before the set.
+
+    Args:
+        token (contextvars.Token): Token returned by ``set_idle_wakeup``.
+    """
+    try:
+        _IDLE_WAKEUP.reset(token)
+    except ValueError:
+        # The token belongs to another context, which happens when the set and
+        # the reset run on different threads. Clearing the current value is
+        # safer than raising during cleanup, because a leftover callback would
+        # keep waking a wait that nobody owns.
+        _IDLE_WAKEUP.set(None)
+
+
 def input_message(tips: str = "", hook: HookInstruction = None) -> str:
     """
     Get user input based on environment configuration.
@@ -320,12 +408,21 @@ def input_message(tips: str = "", hook: HookInstruction = None) -> str:
     Uses either single-line or multi-line input based on the system's
     environment configuration. Displays a separator line before prompting.
 
+    The signature is deliberately fixed at ``(tips, hook)``: it is a public
+    seam with an exact-arity contract test. An idle-wakeup callback is installed
+    with ``set_idle_wakeup`` instead of being passed here.
+
     Args:
         tips (str, optional): Prompt message to display. Defaults to empty string.
         hook (HookInstruction, optional): Hook instruction manager. Defaults to None.
 
     Returns:
         str: User input message
+
+    Raises:
+        InputWakeup: When an installed idle-wakeup callback reports that work is
+            waiting elsewhere. It is deliberately not caught here: the caller's
+            turn boundary owns that decision.
 
     Example:
         >>> message = input_message("What would you like to do? ")
@@ -339,10 +436,15 @@ def input_message(tips: str = "", hook: HookInstruction = None) -> str:
     )
 
     hook__workspace__before__input_message(tips=tips)
+    on_idle, idle_interval = _IDLE_WAKEUP.get() or (None, None)
+    kwargs = {}
+    if on_idle is not None:
+        kwargs["on_idle"] = on_idle
+        kwargs["idle_interval"] = idle_interval
     try:
         if multiline:
-            return input_multi_line(tips, hook)
-        return input_one_line(tips, hook)
+            return input_multi_line(tips, hook, **kwargs)
+        return input_one_line(tips, hook, **kwargs)
     except KeyboardInterrupt:
         if input_yes("Quit Your Turn? [yes/no] "):
             raise Exception("User Quit!")
@@ -486,6 +588,8 @@ def input_from_pipe_session(
     prompt: str = "",
     history_file: str = FILE_INPUT_HISTORY_JSONL,
     completion_file: str = FILE_INPUT_COMPLETIONS,
+    on_idle=None,
+    idle_interval=None,
 ) -> str:
     """Read a message from a session-scoped named pipe.
 
@@ -528,6 +632,11 @@ def input_from_pipe_session(
     completion_file:
         Optional JSON file path used to configure TAB completion
         candidates in the terminal helper subprocess.
+    on_idle:
+        Optional callback invoked while the pipe wait is idle. Forwarded only
+        when it is not ``None``, so existing callers keep their behaviour.
+    idle_interval:
+        Optional length in seconds of one idle slice.
 
     Returns
     -------
@@ -541,10 +650,16 @@ def input_from_pipe_session(
         If *timeout* seconds pass without receiving any data.
     EOFError:
         If *raise_eof_error* is ``True`` and the EOF marker is reached.
+    InputWakeup:
+        When *on_idle* reports that work is waiting elsewhere.
     """
     pipe_path = _build_pipe_path(session_id)
     abs_path = os.path.abspath(pipe_path)
     register_cleanup_file(abs_path)
+    kwargs = {}
+    if on_idle is not None:
+        kwargs["on_idle"] = on_idle
+        kwargs["idle_interval"] = idle_interval
     try:
         return utils_input_tool.input_from_pipe(
             pipe_path,
@@ -557,6 +672,7 @@ def input_from_pipe_session(
             cleanup_pipe=False,
             history_file=history_file,
             completion_file=completion_file,
+            **kwargs,
         )
     finally:
         unregister_cleanup_file(abs_path)

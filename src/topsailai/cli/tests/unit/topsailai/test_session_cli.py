@@ -484,6 +484,35 @@ class TestChildCommandForwarding:
         assert document["messages"] == []
         assert document["message_count"] == 0
 
+    def test_history_json_absent_session_is_not_found(self, capsys):
+        """An absent session is classified as session_not_found, not success.
+
+        The retrieval script reports absence with its own exit status, so the
+        parent can distinguish it from an empty history instead of printing an
+        empty array that looks like a successful read.
+        """
+        with patch.object(cli, "_capture_script",
+                          return_value=(cli._SESSION_NOT_FOUND, "",
+                                        "Session not found: abc")):
+            assert cli.run_session_cli(["history", "abc", "--json"]) == \
+                cli._SESSION_NOT_FOUND
+        document = json.loads(capsys.readouterr().out)
+        assert document["ok"] is False
+        assert document["exit_code"] == cli._SESSION_NOT_FOUND
+        assert document["error_code"] == "session_not_found"
+        assert document["messages"] is None
+        assert document["message_count"] is None
+        assert "Session not found: abc" in document["message"]
+
+    def test_history_json_absent_session_uses_shared_error_code(self, capsys):
+        """The not-found code matches the one ``session info`` already reports."""
+        with patch.object(cli, "_capture_script",
+                          return_value=(cli._SESSION_NOT_FOUND, "", "")):
+            cli.run_session_cli(["history", "abc", "--json"])
+        document = json.loads(capsys.readouterr().out)
+        assert document["error_code"] == "session_not_found"
+        assert document["message"] == "Session not found: abc"
+
     def test_history_json_retrieval_failure_is_classified(self, capsys):
         """A child failure is reported as a classified result, not a document."""
         with patch.object(cli, "_capture_script",

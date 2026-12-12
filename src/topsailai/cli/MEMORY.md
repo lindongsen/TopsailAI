@@ -116,3 +116,54 @@ What this project must therefore preserve:
    killing a process that never started.
 3. Every acceptance assertion needs a negative control that was observed failing.
    A control that stays green against the defect proves nothing.
+
+## Test against a mock LLM server, never a real one without permission
+
+Directed by the human on 2026-12-11: a mock LLM server is the default and
+preferred way to test any agent behavior. Using a real LLM server for testing
+requires the human's explicit permission, and without that permission it is
+forbidden.
+
+What this project must therefore preserve:
+
+1. **Default to the mock.** Any test, acceptance check, or manual verification
+   that exercises an agent must point the model at a loopback mock server. The
+   fixture is `plugins/tools/ai_team/tests/bdd/support/mock_llm_server.py`
+   (`MockLLMServer`, `MockScript`, `MockResponse`), and the method is
+   `docs/testing/mock-llm-acceptance.md`.
+2. **Ask before using a real model.** A real endpoint costs money, is slow and
+   flaky, and cannot hold a response long enough to observe a live process. Do
+   not reach for it because the mock is inconvenient; ask the human first.
+3. **A startup check is not a test.** `--help`, a dry run, or a successful
+   import proves the process starts, not that the agent runs. Verify through the
+   mock with the agent actually reaching the model, and wait for the mock to
+   receive a request before asserting anything.
+4. **Hold the response.** A mock that answers immediately lets the agent finish
+   before the observation point, so the check measures a state that no longer
+   exists. Hold every response while the behavior under test is observed.
+
+## Record a fact at the narrowest scope that owns it
+
+Directed by the human on 2026-12-10: project memory holds only important,
+cross-cutting matters. A detail that belongs to one module or component goes into
+that module's own document (its `README.md` or design document); a detail that
+belongs to one function or one command goes into a code comment. Never let
+`MEMORY.md` accumulate trivia.
+
+Placement rule, applied before writing anything:
+
+1. **One function or one command** -> a code comment at the site that would be
+   changed. This is the only place a reader of that code is guaranteed to look.
+2. **One module or component** -> that module's `README.md` or design document,
+   and for a CLI also its `docs/usage/{cli}.md` contract.
+3. **Cross-cutting, or a decision that would otherwise be re-litigated** ->
+   `MEMORY.md`, kept short.
+
+Keep `MEMORY.md` navigable by indexing rather than restating: state the rule and
+point at the document that holds the detail, as the mock-LLM acceptance entry does
+with `docs/testing/mock-llm-acceptance.md`. A rule that needs more than a few
+lines of justification is a signal that the detail belongs in a document and only
+the pointer belongs here.
+
+Test before adding an entry: if the fact would only ever matter to someone editing
+one file, it is not project memory.

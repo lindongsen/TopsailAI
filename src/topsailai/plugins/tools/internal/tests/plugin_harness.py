@@ -6,10 +6,24 @@ from pathlib import Path
 import subprocess
 from topsailai.utils.env_tool import resolve_python_interpreter
 
+# The workspace owns exactly one plugin package, named by the plugin_* convention.
+# Deriving it from this file's location keeps the harness correct when a workspace
+# is added or renamed, instead of hardcoding one package name.
+WORKSPACE_DIR = Path(__file__).resolve().parents[1]
+_PLUGIN_PACKAGES = sorted(WORKSPACE_DIR.glob("plugin_*"))
+assert len(_PLUGIN_PACKAGES) == 1, (
+    f"expected exactly one plugin_* package in {WORKSPACE_DIR}, "
+    f"found {[p.name for p in _PLUGIN_PACKAGES]}"
+)
+PLUGIN_PACKAGE = _PLUGIN_PACKAGES[0]
+
 
 def inspect_plugin(storage, configured, enabled="*", disabled=""):
     """Inspect the real registry and prompts in a fresh process without LLM I/O."""
-    root = Path(__file__).resolve().parents[2]
+    # plugins/<category>/<workspace>/tests/plugin_harness.py -> the topsailai
+    # package root. Four levels up, because the workspace and its category each
+    # add one level above tests/.
+    root = Path(__file__).resolve().parents[4]
     storage = Path(storage)
     storage.mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items()
@@ -20,7 +34,7 @@ def inspect_plugin(storage, configured, enabled="*", disabled=""):
                TOPSAILAI_EVENTS_ENABLED="0",
                TOPSAILAI_DISABLED_TOOLS=disabled,
                TOPSAILAI_ENABLED_TOOLS=enabled,
-               TOPSAILAI_PLUGIN_TOOLS=str(root / "plugins" / "tools") if configured else "")
+               TOPSAILAI_PLUGIN_TOOLS=str(PLUGIN_PACKAGE) if configured else "")
     code = """
 import json
 from topsailai.tools.base.init import TOOLS

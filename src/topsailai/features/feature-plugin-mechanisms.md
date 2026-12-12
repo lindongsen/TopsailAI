@@ -148,7 +148,7 @@ The legacy aliases `PLUGIN_TOOLS`, `ENABLED_TOOLS`, and `DISABLED_TOOLS` remain 
 
 ### Prompt-only extra tools
 
-`TOPSAILAI_EXTRA_TOOLS` is different from `TOPSAILAI_PLUGIN_TOOLS`. It is a semicolon-separated list of Markdown files read by `prompt_hub/prompt_tool.py` and appended between `Extra Tools` markers in the prompt.
+`TOPSAILAI_PROMPT_EXTRA_TOOLS` is different from `TOPSAILAI_PLUGIN_TOOLS`. It is a semicolon-separated list of Markdown files read by `prompt_hub/prompt_tool.py` and appended between `Extra Tools` markers in the prompt.
 
 This mechanism advertises externally available tools to the model but does not register a Python callable. A separate execution integration must exist for any advertised name. The legacy `EXTRA_TOOLS` variable is a fallback.
 
@@ -451,14 +451,13 @@ The current provider-to-module map contains only `openai`, and no environment va
 
 Only the file backend is operational. Database and webhook adapters are placeholders whose `write()` methods raise `NotImplementedError`. The backend factory does not dynamically import external implementations, so this is an adapter seam rather than a public plugin loader.
 
-### Tool approval, multimodal, model pools, and sandbox settings
+### Tool approval, multimodal, and model pools
 
 These areas are configurable or replaceable in code but are not independently discovered plugin systems:
 
 - Tool approval loads policy rules and tracks pending requests; rules configure decisions but do not load executable plugin code.
 - Multimodal classes share the LLM hook chain but do not scan multimodal provider plugins.
 - LLM client pools are selected through the closed provider registry described above.
-- `TOPSAILAI_SANDBOX_SETTINGS` creates configured SSH or Docker targets; it is runtime data, not a sandbox-driver plugin registry.
 - The user model registry and `TOPSAILAI_MODEL_SETTINGS` add model configurations, not new provider implementations.
 
 ## Load timing and runtime behavior
@@ -501,7 +500,7 @@ Use the narrowest mechanism matching the requirement:
 | Requirement | Preferred mechanism |
 |---|---|
 | Add an agent-callable Python function | External tool package through `TOPSAILAI_PLUGIN_TOOLS` |
-| Advertise a tool implemented outside this process | Prompt-only file through `TOPSAILAI_EXTRA_TOOLS`, paired with a real executor |
+| Advertise a tool implemented outside this process | Prompt-only file through `TOPSAILAI_PROMPT_EXTRA_TOOLS`, paired with a real executor |
 | Add prompt content from files, text, or generated stdout | Prompt composition inputs or `TOPSAILAI_OBTAIN_*_PROMPT_SCRIPT` |
 | Add a user-facing `/` command | Instruction package through `TOPSAILAI_PLUGIN_INSTRUCTIONS` |
 | Add reusable agent guidance and scripts | Skill folder through `TOPSAILAI_PLUGIN_SKILLS` |

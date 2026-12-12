@@ -946,5 +946,56 @@ class TestStringFirstLineParameters:
         assert "invalid literal for int()" not in result
 
 
+class TestReadFileWithContextTruncation:
+    """Test that read_file_with_context bounds its output size."""
+
+    def test_with_context_truncates_huge_match_set(self, tmp_path):
+        """A broad pattern on a large file is truncated to the shared limit."""
+        from topsailai.context import ctx_safe
+
+        target = tmp_path / "big.log"
+        # 2000 matching lines of ~100 chars each = ~200KB, far above 30KB
+        target.write_text(
+            "".join(f"line{i} ERROR something went wrong here\n" for i in range(2000)),
+            encoding="utf-8",
+        )
+
+        result = read_file_with_context(str(target), "ERROR", context_num=0)
+
+        assert result.endswith(ctx_safe.SUFFIX_TRUNCATE)
+        assert len(result) <= ctx_safe.MAX_MSG_SIZE + len(ctx_safe.SUFFIX_TRUNCATE)
+
+    def test_with_context_small_result_unchanged(self, tmp_path):
+        """A small match set passes through without a truncation suffix."""
+        from topsailai.context import ctx_safe
+
+        target = tmp_path / "small.log"
+        target.write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+
+        result = read_file_with_context(str(target), "beta", context_num=1)
+
+        assert ctx_safe.SUFFIX_TRUNCATE not in result
+        assert result == "1-alpha\n2:beta\n3-gamma"
+
+    def test_with_context_truncation_is_negative_controlled(self, tmp_path):
+        """Negative control: without truncation the huge result would be unbounded.
+
+        This test documents the incident: a 2000-line match set produced a
+        ~200KB result. With the fix the result is bounded; without it the
+        assertion on length would fail.
+        """
+        from topsailai.context import ctx_safe
+
+        target = tmp_path / "huge.log"
+        target.write_text(
+            "".join(f"line{i} ERROR payload\n" for i in range(2000)),
+            encoding="utf-8",
+        )
+
+        result = read_file_with_context(str(target), "ERROR", context_num=0)
+
+        # The raw unbounded result would be ~200KB; the bounded one is <= 30KB
+        assert len(result) < 100_000
+        assert result.endswith(ctx_safe.SUFFIX_TRUNCATE)
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

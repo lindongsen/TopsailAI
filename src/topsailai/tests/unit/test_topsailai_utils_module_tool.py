@@ -1,10 +1,12 @@
 import importlib.machinery
+import logging
 from unittest.mock import patch
 
 import pytest
 
 import topsailai.utils.module_tool as module_tool
 from topsailai.utils.module_tool import (
+    ModuleDiscoveryError,
     _has_package_initializer,
     get_external_function_map,
     get_function_map,
@@ -204,6 +206,177 @@ def test_get_external_function_map_basic():
     result = get_external_function_map('json')
     assert result is not None
     assert isinstance(result, dict)
+
+
+def _make_package(root, name, modules):
+    """Create an importable package with the given module sources.
+
+    Args:
+        root: Directory to create the package in; it must be on sys.path.
+        name: Package name.
+        modules: Mapping of module basename to source text.
+
+    Returns:
+        Path: The created package directory.
+    """
+    package = root / name
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    for module_name, source in modules.items():
+        (package / f"{module_name}.py").write_text(source, encoding="utf-8")
+    return package
+
+
+def test_list_sub_mods_name_reports_reason_and_keeps_none_contract(caplog):
+    """A wrong package path is logged with its reason and still returns None."""
+    caplog.set_level(logging.ERROR)
+
+    assert list_sub_mods_name("nonexistent_package_12345") is None
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "cannot list submodules" in message
+        and "nonexistent_package_12345" in message
+        and "ModuleNotFoundError" in message
+        for message in messages
+    ), messages
+
+
+def test_get_function_map_missing_package_raises_named_error(caplog):
+    """A missing package raises ModuleDiscoveryError naming the path and reason."""
+    caplog.set_level(logging.ERROR)
+
+    with pytest.raises(ModuleDiscoveryError) as excinfo:
+        get_function_map("nonexistent_package_12345")
+
+    message = str(excinfo.value)
+    assert "nonexistent_package_12345" in message
+    assert "ModuleNotFoundError" in message
+    # The reason is logged by list_sub_mods_name, which owns the discovery seam.
+    assert any(
+        "cannot list submodules" in record.getMessage()
+        and "nonexistent_package_12345" in record.getMessage()
+        for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]
+
+
+def test_get_function_map_module_is_not_a_package(caplog):
+    """A module path is rejected with an explicit reason instead of AttributeError."""
+    caplog.set_level(logging.ERROR)
+
+    with pytest.raises(ModuleDiscoveryError) as excinfo:
+        get_function_map("os")
+
+    assert "is a module, not a package" in str(excinfo.value)
+
+
+def test_get_function_map_reports_broken_submodule_and_keeps_siblings(
+    tmp_path, monkeypatch, caplog
+):
+    """One unimportable submodule is logged and does not abort the registry."""
+    caplog.set_level(logging.ERROR)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _make_package(
+        tmp_path,
+        "probe_pkg_missing_dep",
+        {
+            "good_tool": "TOOLS = {'good': lambda: None}\n",
+            "bad_tool": "import totally_missing_dependency_xyz\n",
+        },
+    )
+
+    result = get_function_map("probe_pkg_missing_dep")
+
+    assert list(result) == ["good_tool.good"]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "probe_pkg_missing_dep.bad_tool" in message
+        and "totally_missing_dependency_xyz" in message
+        for message in messages
+    ), messages
+
+
+def test_get_function_map_reports_submodule_import_error(tmp_path, monkeypatch, caplog):
+    """A submodule raising a plain ImportError is reported, not propagated."""
+    caplog.set_level(logging.ERROR)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _make_package(
+        tmp_path,
+        "probe_pkg_import_error",
+        {
+            "good_tool": "TOOLS = {'good': lambda: None}\n",
+            "bad_tool": "from json import definitely_not_there\n",
+        },
+    )
+
+    result = get_function_map("probe_pkg_import_error")
+
+    assert list(result) == ["good_tool.good"]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "probe_pkg_import_error.bad_tool" in message and "ImportError" in message
+        for message in messages
+    ), messages
+
+
+def test_get_function_map_reports_invalid_key_value(tmp_path, monkeypatch, caplog, capsys):
+    """A malformed registration value is logged instead of printed to stdout."""
+    caplog.set_level(logging.ERROR)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _make_package(
+        tmp_path,
+        "probe_pkg_invalid_value",
+        {"odd_tool": "TOOLS = 'not-a-container'\n"},
+    )
+
+    result = get_function_map("probe_pkg_invalid_value")
+
+    assert result == {}
+    assert capsys.readouterr().out == ""
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "invalid [TOOLS]" in message and "probe_pkg_invalid_value.odd_tool" in message
+        for message in messages
+    ), messages
+
+
+def test_get_external_function_map_names_configured_path_and_package(
+    tmp_path, monkeypatch, caplog
+):
+    """A wrong configured path reports both the configured path and the package."""
+    caplog.set_level(logging.ERROR)
+    monkeypatch.setattr(module_tool.sys, "path", list(module_tool.sys.path))
+    configured = str(tmp_path / "no_such_plugin_dir")
+
+    with pytest.raises(ModuleDiscoveryError) as excinfo:
+        get_external_function_map(configured, key="TOOLS")
+
+    message = str(excinfo.value)
+    assert configured in message
+    # The resolved package spelling depends on which sys.path entry the temporary
+    # directory happens to sit under, so assert the marker and the basename rather
+    # than one exact dotted form.
+    assert "resolved package [" in message
+    assert "no_such_plugin_dir" in message
+
+
+def test_get_external_function_map_unresolvable_package_raises_named_error(
+    monkeypatch, caplog
+):
+    """An unresolvable package path raises a named error instead of AssertionError."""
+    caplog.set_level(logging.ERROR)
+    monkeypatch.setattr(
+        module_tool, "get_path_for_sys_and_package", lambda path: (None, "")
+    )
+
+    with pytest.raises(ModuleDiscoveryError) as excinfo:
+        get_external_function_map("some.configured.path", key="TOOLS")
+
+    assert "some.configured.path" in str(excinfo.value)
+    assert any(
+        "cannot resolve a package path" in record.getMessage()
+        for record in caplog.records
+    ), [record.getMessage() for record in caplog.records]
 
 
 def test_module_import_consistency():

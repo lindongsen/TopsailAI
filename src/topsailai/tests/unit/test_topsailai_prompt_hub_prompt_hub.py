@@ -65,7 +65,7 @@ class TestGetExtraTools(unittest.TestCase):
         """Test get_extra_tools returns formatted tools content"""
         from topsailai.prompt_hub.prompt_tool import get_extra_tools
         
-        mock_env_instance.get_list_str.side_effect = ['tool1.md;tool2.md', None]
+        mock_env_instance.get_list_str.side_effect = [['tool1.md', 'tool2.md'], None]
         mock_exists.return_value = True
         mock_read_prompt.return_value = 'tool content'
         
@@ -93,7 +93,7 @@ class TestGetExtraTools(unittest.TestCase):
         """Test get_extra_tools skips non-existent files"""
         from topsailai.prompt_hub.prompt_tool import get_extra_tools
         
-        mock_env_instance.get_list_str.side_effect = ['tool1.md', None]
+        mock_env_instance.get_list_str.side_effect = [['tool1.md'], None]
         mock_exists.return_value = False
         
         result = get_extra_tools()

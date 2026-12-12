@@ -217,9 +217,47 @@ def _get_related_files(meta_basename: str) -> dict:
     return files
 
 
-def _get_feature_flags() -> dict:
-    """Capture a snapshot of relevant feature flags."""
+def _get_tool_selection() -> dict:
+    """Capture the configured tool and plugin selection as raw strings.
+
+    The values are recorded exactly as configured, so an unset variable is
+    stored as an empty string instead of an inferred default. The tool loader
+    owns those defaults, and duplicating them here would let the two drift.
+
+    ``TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS`` is recorded alongside the
+    process-wide selection variables because it decides which tools a single
+    agent instance receives, and it can differ between agents in one process.
+    """
     return {
+        "TOPSAILAI_ENABLED_TOOLS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_ENABLED_TOOLS", ""
+        ) or "",
+        "TOPSAILAI_DISABLED_TOOLS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_DISABLED_TOOLS", ""
+        ) or "",
+        "TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS", ""
+        ) or "",
+        "TOPSAILAI_PLUGIN_TOOLS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_PLUGIN_TOOLS", ""
+        ) or "",
+        "TOPSAILAI_PLUGIN_SKILLS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_PLUGIN_SKILLS", ""
+        ) or "",
+        "TOPSAILAI_PLUGIN_INSTRUCTIONS": env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_PLUGIN_INSTRUCTIONS", ""
+        ) or "",
+    }
+
+
+def _get_feature_flags() -> dict:
+    """Capture a snapshot of relevant feature flags and tool selection.
+
+    Boolean entries describe feature switches. The tool and plugin selection
+    entries are raw configured strings, so a reader must not assume every value
+    in this object is a boolean.
+    """
+    flags = {
         "TOPSAILAI_ENABLE_SESSION_TEE_OUT": env_tool.EnvReaderInstance.check_bool(
             "TOPSAILAI_ENABLE_SESSION_TEE_OUT", True
         ),
@@ -233,6 +271,8 @@ def _get_feature_flags() -> dict:
             "TOPSAILAI_ENABLE_SESSION_LOCK", False
         ),
     }
+    flags.update(_get_tool_selection())
+    return flags
 
 
 @safe_session_meta

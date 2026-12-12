@@ -8,11 +8,13 @@
 #    @SYSTEM_PROMPT: file or content;
 
 export TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS=1
-export TOPSAILAI_PWD=${PWD}
 
 BASE_NAME=$(basename "$0")
 ARG1=$1
-[ "${ARG1}" != "-" ] && [ "${ARG1:0:1}" == "-" ] && {
+
+# Print the usage text. One definition serves both the explicit help request and
+# the rejected-option path, so the two can never drift apart.
+print_usage() {
   echo "Usage: ${BASE_NAME} [TASK]"
   echo "
 Env:
@@ -26,12 +28,68 @@ Example:
   - ${BASE_NAME} 'chat content'
   - SYSTEM_PROMPT=/path/to/file ${BASE_NAME} 'chat content'
 "
+}
 
+# A single -h/--help argument is an explicit help request: print the usage text
+# and exit successfully instead of treating it as a rejected option.
+if [ "$#" -eq 1 ] && { [ "${ARG1}" == "-h" ] || [ "${ARG1}" == "--help" ]; }; then
+  print_usage
+  exit 0
+fi
+
+# Any other dash-leading argument is a rejected option. "-" is exempt because it
+# means "read the task from stdin".
+# Answer a version request before the rejected-option guard below, which treats
+# every dash-leading argument as an error. The handler must sit here rather than
+# inside run_cli, because this guard exits before run_cli is ever reached.
+# The version flags are forwarded rather than replaced by a bare `--version`,
+# because `--json` selects the machine-readable layout and the CLI parses it
+# from the same raw arguments. Only the version flags are forwarded: passing
+# every argument would run the subcommand instead.
+version_args=()
+for arg in "$@"; do
+  case "${arg}" in
+    --) break ;;
+    -v|--version|--json|--json=*) version_args+=("${arg}") ;;
+  esac
+done
+if [ ${#version_args[@]} -gt 0 ]; then
+  for arg in "${version_args[@]}"; do
+    case "${arg}" in
+      -v|--version)
+        CWD=$(dirname "$(readlink -f $0)")
+        cd "${CWD}/../"
+        if [ -x "cli/topsailai_cli" ]; then
+          exec cli/topsailai_cli "${version_args[@]}"
+        else
+          vrunner="uv run"
+          [ "${UV_NO_DEV}" == "1" ] && vrunner="python"
+          exec ${vrunner} cli/topsailai_cli.py "${version_args[@]}"
+        fi
+        ;;
+    esac
+  done
+fi
+
+[ "${ARG1}" != "-" ] && [ "${ARG1:0:1}" == "-" ] && {
+  print_usage
   exit 1
 }
 
 CWD=$(dirname "$(readlink -f $0)")
+. "${CWD}/_sandbox_exec.sh"
+
+# Capture the caller's directory before entering the sandbox. The latch is the
+# only guard that leaves an unconfined run byte-identical to the original
+# unconditional export, and it still captures the directory in a container,
+# where a kernel uid_map check reports "already inside" for any bounded mapping.
+[ "${TOPSAILAI_SANDBOX_ACTIVE:-}" = "1" ] || export TOPSAILAI_PWD=${PWD}
+
 cd "${CWD}/../"
+
+# Enter the sandbox before any interpreter is chosen, so the confined
+# environment is in place when run_cli picks its runner.
+sandbox_reexec "${CWD}/$(basename "$0")" "$@"
 
 function error_quit() {
     echo "ERROR: $*"

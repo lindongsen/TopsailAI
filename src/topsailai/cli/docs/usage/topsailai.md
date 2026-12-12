@@ -647,7 +647,7 @@ Every command in this table is accepted with or without the leading `/`, so `sen
 
 ## Non-interactive Runtime
 
-`topsailai runtime` executes one operation and exits, without entering a scope, initializing interactive input, or executing shell commands. Its entry point is `topsailai_cli.py`. The only exception is `logs -f/--follow`, which keeps streaming appended records until the host interrupts. The following commands are illustrative; replace selectors with the intended session (delivery operations require it to be running). They are not evidence of live-session delivery.
+`topsailai runtime` executes one operation and exits, without entering a scope, initializing interactive input, or executing shell commands. Its entry point is `topsailai_cli.py`. There are two exceptions: `logs -f/--follow`, which keeps streaming appended records until the host interrupts, and `events -f/--follow`, which keeps streaming pushed events until the target process exits. The following commands are illustrative; replace selectors with the intended session (delivery operations require it to be running). They are not evidence of live-session delivery.
 
 ### Syntax and actions
 
@@ -671,7 +671,30 @@ topsailai runtime -s SESSION -i '/send' --stdin < message.txt
 topsailai runtime send -s SESSION --message='--literal text'
 ```
 
-`send` writes session input to its FIFO. `btw` queues an agent2llm injection through the existing writer. `control ACTION` sends a JSON-object payload, default `{}`, and requires a valid successful acknowledgement. Available control actions come from the existing dynamic registry, including plugins; this document intentionally does not duplicate its complete action list. ACTION is positional, not `-c`. `-a/--args` must be a JSON object, not an array or scalar. `get_session_messages` fills a missing `session_id` key from the selected target, without replacing an explicitly supplied value. `call_instruction` requires a nonempty `instruction` field; there is no interactive wizard. `logs` prints recent records. `info` publishes one workspace item. `stop` sends `SIGTERM` to one verified agent process.
+`send` writes session input to its FIFO. `btw` queues an agent2llm injection through the existing writer. `control ACTION` sends a JSON-object payload, default `{}`, and requires a valid successful acknowledgement. Available control actions come from the existing dynamic registry, including plugins; this document intentionally does not duplicate its complete action list. ACTION is positional, not `-c`. `-a/--args` must be a JSON object, not an array or scalar. `get_session_messages` fills a missing `session_id` key from the selected target, without replacing an explicitly supplied value. `call_instruction` requires a nonempty `instruction` field; there is no interactive wizard. `logs` prints recent records. `events` streams pushed events. `info` publishes one workspace item. `stop` sends `SIGTERM` to one verified agent process, or to every verified process of the session with `--all`; see [Stop agents](#stop-agents).
+
+### Send channel selection
+
+`send` chooses its transport from the target's observed state. The decision is published in the result document as `channel`, `channel_reason` and `session_status`.
+
+| Observed state | `channel` | `channel_reason` |
+|---|---|---|
+| The process holds its own input pipe | `pipe` | `pipe_waiting` |
+| The process is alive but holds no input pipe | `injection` | `pipe_not_held` |
+| The session lock reports `processing` | `injection` | `lock_processing` |
+| The lock cannot answer | `pipe` | `lock_unavailable` |
+
+The pipe check runs first, because a missing pipe answers "not held" without any subprocess. The session lock is consulted only when the pipe is held, and it fails open: an unavailable, failed or malformed answer keeps the `pipe` transport rather than rerouting a message. The lock reports `processing` only when `TOPSAILAI_ENABLE_SESSION_LOCK=1`, which defaults to `0`; the pipe check is the signal that tracks a working agent regardless of that setting.
+
+`--pipe` forces the FIFO transport and skips both observations. It applies to `send` only, in both the structured and the instruction form, and is rejected by `btw`, `control`, `logs`, `events`, `info` and `stop`. `btw` always uses the injection transport and never observes the target.
+
+```bash
+# Let the CLI choose the transport
+topsailai runtime send -s SESSION -p PID -m 'hello' --json
+
+# Force the FIFO transport
+topsailai runtime send -s SESSION -p PID -m 'hello' --pipe
+```
 
 ### Selectors and options
 
@@ -685,12 +708,13 @@ topsailai runtime send -s SESSION --message='--literal text'
 | `-m`, `--message` | Literal send/btw body, not the global interactive agent-mode option. |
 | `--stdin` | Explicit bounded non-TTY UTF-8 body source for send/btw only. |
 | `-a`, `--args` | Control JSON object; default `{}`. |
-| `-f`, `--follow` | Keep printing appended log records until interrupted; `logs` only. |
-| `--is-task` | Select the task stdout kind instead of the session stdout kind; applies to `logs`, `send`, `btw` and `control`. Rejected by `info` and `stop`, which select one process by PID. |
+| `-f`, `--follow` | `logs`: keep printing appended records until interrupted. `events`: reconnect after a link drop and keep streaming until the target process exits. |
+| `--is-task` | Select the task stdout kind instead of the session stdout kind; applies to `logs`, `events`, `send`, `btw` and `control`. Rejected by `info` and `stop`, which select one process by PID. |
+| `--pipe` | `send` only: force the FIFO transport and skip the channel observation. Rejected by every other action. |
 
-At least session or PID is required. Providing both means strict intersection: neither may be relaxed. Discovery considers session stdout records under `{TOPSAILAI_HOME}/workspace/task/` by default, and task stdout records when `--is-task` is given; the two kinds are never mixed, so a task agent is never resolved through its parent session identity. For send/btw/control, no match, stale target, mismatch or multiple live candidates fails; the CLI never chooses the newest, falls back to another target, filters ambiguity by endpoint availability, or broadcasts.
+At least session or PID is required, except for `events`, which requires both in every mode. Providing both means strict intersection: neither may be relaxed. Discovery considers session stdout records under `{TOPSAILAI_HOME}/workspace/task/` by default, and task stdout records when `--is-task` is given; the two kinds are never mixed, so a task agent is never resolved through its parent session identity. For send/btw/control/events, no match, stale target, mismatch or multiple live candidates fails; the CLI never chooses the newest, falls back to another target, filters ambiguity by endpoint availability, or broadcasts.
 
-Common options may appear before or after the structured action. Identical repeated value options are permitted; conflicting repeated values are rejected. Unknown options, leftover arguments and option abbreviations are rejected. Runtime `-m raw` and `-m tmux` are literal messages. Use `--message=VALUE` (or `-m=VALUE`) when a body starts with `--`. Help is offline: `runtime --help`, `runtime send --help`, `runtime btw --help`, `runtime control --help`, `runtime logs --help`, `runtime info --help`, and `runtime stop --help` do not resolve a target, read stdin, or load control handlers/injection writers.
+Common options may appear before or after the structured action. Identical repeated value options are permitted; conflicting repeated values are rejected. Unknown options, leftover arguments and option abbreviations are rejected. Runtime `-m raw` and `-m tmux` are literal messages. Use `--message=VALUE` (or `-m=VALUE`) when a body starts with `--`. Help is offline: `runtime --help`, `runtime send --help`, `runtime btw --help`, `runtime control --help`, `runtime logs --help`, `runtime events --help`, `runtime info --help`, and `runtime stop --help` do not resolve a target, read stdin, or load control handlers/injection writers.
 
 ### Recent session and task logs
 
@@ -797,7 +821,7 @@ A PID that belongs to another session is `target_not_alive`, and a PID that no l
 
 Success means the signal was submitted, not that the process exited. The receipt reports `delivery_state: signal_sent` with `response.exit_confirmed: false`, and `response.binding` names the guarantee actually obtained: `pidfd` when the signal was bound to the exact process instance, or `identity_recheck` when the identity was re-verified immediately before `os.kill` and a residual PID-reuse race remains. The receipt also carries `response.signal`, `response.signal_number` and `response.generation`.
 
-`--all` stops every verified process of the session in one invocation. The candidate set is the same one the single-target path and `workspace kill` use, so a batch can never authorize a process the single-target form would refuse; each target still has to satisfy the filename, liveness and stdout-holding conditions above. Task agents are stopped before session processes, because a task agent holds the session lock and releasing it first lets a following manager pass the graceful gate. A session with no verified process is `target_not_found` with exit `3`.
+`--all` stops every verified process of the session in one invocation. The candidate set is the same one the single-target path and `workspace kill` use, so a batch can never authorize a process the single-target form would refuse; each target still has to satisfy the filename, liveness and stdout-holding conditions above. Task agents are stopped before session processes, because a task agent holds the session lock and releasing it first lets a following manager pass the graceful gate. A session with no verified process is `target_not_alive` with exit `3`, the same code `workspace kill` reports for an empty candidate set.
 
 A batch reports one receipt for the whole invocation. `delivery_state` is `signal_sent` or `pipe_written` when every target succeeded, `partial` when some did, and `not_delivered` when none did. `response` carries `all`, `graceful`, `total`, `stopped`, `failed`, `unverified` and a `targets` array holding each target's own `pid`, `filename`, `generation`, `ok`, `exit_code`, `delivery_state`, `error_code`, `message` and delivery detail. The exit code is the most severe failure among the targets, so a capability gap reported as `5` is never masked by a refusal reported as `3`, and a partial success never exits `0`. `error_code` is the first target's code when every target failed, and `partial_failure` when only some did.
 
@@ -827,6 +851,46 @@ Success means the message reached the input pipe, not that the agent exited. The
 
 A member agent only has its own pipe while it is blocked on input. A member that is mid-task has no pipe of its own, so `--graceful` refuses it with `graceful_agent_not_waiting`; use the default `SIGTERM` form for that case.
 
+### Event stream
+
+```bash
+topsailai runtime events -s SESSION -p PID
+topsailai runtime events -s SESSION -p PID --event-types 'tool_call.*,llm.*'
+topsailai runtime events -s SESSION -p PID --max-events 20
+topsailai runtime events -s SESSION -p PID -f
+topsailai runtime events -s SESSION --is-task -p TASK_PID -f
+topsailai runtime events -s SESSION -p PID --exclude-event-types 'tool_call.*'
+topsailai runtime events -s SESSION -p PID --no-tool-calls
+```
+
+`events` subscribes to one agent process's event channel and prints one JSON object per line on stdout. It is the structured counterpart of `logs`: `logs` reads the stdout text file, `events` reads the server-push event socket. Both selectors are required in every mode, because one session can run several agents and each owns its own event socket.
+
+Without `-f` the call is bounded: it returns when the link ends, when `--max-events` is reached, or when the `--timeout` budget expires. The budget is required because an idle but live agent sends no event and never closes the link, so without it the command would hang and break the one-operation-then-exit contract.
+
+With `-f` the call is long-running, the second exception after `logs -f`. It reconnects after a link drop and returns only when the target process is gone, so an agent that exits ends the command. The exit decision rechecks the runtime target evidence chain, which validates both the stdout evidence file and the process state; it never treats a missing socket file as proof of death, because a crash or `SIGKILL` leaves a stale socket behind.
+
+The channel has no replay. A subscriber receives only events produced after it subscribes, so a reconnect continues from the current moment and events produced while the link was down are not recovered. Read `{session}.{pid}.session.events` for the retained history.
+
+`--json` is rejected, matching `logs -f`: the output is already one JSON object per line, so a single result document would be ambiguous. `-f` and `--max-events` are mutually exclusive. `-m`, `-a`, `-i`, `-n`, `--stdin`, `--graceful` and `--all` are rejected.
+
+`--exclude-event-types` filters on the client, after a frame is decoded and before it is printed. The server filter cannot express negation: it accepts `*`, an exact type, or a trailing `.*` prefix, and nothing else. An excluded event is neither printed nor counted, so `--max-events` always counts events the caller actually sees. Exclusion is applied after inclusion, so `--event-types 'tool_call.*,llm.*' --exclude-event-types 'tool_call.*'` prints only `llm.*`.
+
+Excluding `tool_call.*` does not remove reasoning. The thought text lives in `llm.response.raw`'s `content` field, not in any `tool_call` event, so it survives every tool-call exclusion. What an exclusion removes is the tool payload: the result body, the duration, and the success flag.
+
+`--no-tool-calls` is the shorthand for `--exclude-event-types 'tool_call.start,tool_call.end,tool_call.denied'`. It deliberately names the three payload events instead of the `tool_call.*` wildcard, because `tool_call.warning` reports repeated tool use and is a diagnostic rather than a payload; the shorthand keeps it visible. A refused call is a payload, not a diagnostic: `tool_call.denied` carries the arguments the caller tried to use, so it is excluded with the other two. The shorthand adds to an explicit exclusion list rather than replacing it.
+
+Client-side exclusion saves screen output only. Excluded events still cross the socket and still occupy the subscriber queue, which is bounded and drops the oldest entry when full. The observable signal for that pressure is `event.channel.dropped` in `runtime info`; when it grows, reduce the server-side `--event-types` set instead of relying on exclusion.
+
+| Option | Meaning |
+|---|---|
+| `--event-types` | Comma-separated server-side filter patterns such as `tool_call.*`; omitted means every type. A value that names no pattern is a usage error rather than "every type". |
+| `--exclude-event-types` | Comma-separated client-side exclusion patterns; omitted means exclude nothing. Applied after inclusion and before printing and counting. A value that names no pattern is a usage error rather than "exclude nothing". |
+| `--no-tool-calls` | Shorthand for excluding `tool_call.start`, `tool_call.end` and `tool_call.denied`; keeps `tool_call.warning`. Adds to an explicit exclusion list. |
+| `--max-events` | Positive event count after which the call returns; bounded mode only. Counts printed events, never excluded ones. |
+| `--heartbeat-interval` | Positive seconds between heartbeats; default 10. |
+
+Exit codes follow the shared table: `0` for a normal end, including the target exiting in follow mode; `2` for a usage error; `3` when the target cannot be proven; `4` when the endpoint is absent or of the wrong type; `5` for a transport or admission failure; `6` when the server rejects the subscription.
+
 
 ### Literal input and bounds
 
@@ -843,6 +907,8 @@ Send rejects a standalone `EOF` line (including CRLF framing equivalents) becaus
 Ordinary mode writes success to stdout and failure diagnostics to stderr, without echoing submitted bodies. `--json` produces exactly one JSON document on stdout on success or failure, including recognized parameter errors; help remains ordinary help. A body whose value is `--json` does not enable JSON output. Internal exceptions (`cause`) are never serialized.
 
 Public result fields are `ok`, `exit_code`, `action`, `session_id`, `pid`, `delivery_state`, `error_code`, `message`, `bytes_written`, `request_id`, `response`, and `delivery_unknown`. Syntax errors can have empty action and absent selectors because normalization did not finish. Control responses may include receiver-provided application data; handle them according to that application's confidentiality requirements. Routine local diagnostics do not echo input bodies or raw stdin-device exceptions.
+
+`send` additionally publishes `response.channel` (`pipe` or `injection`), `response.channel_reason` and `response.session_status`, so a caller can tell which transport was chosen and why. `btw` publishes `response.channel` as `injection` with `channel_reason` `forced_btw`, because it never observes the target.
 
 | Exit | Meaning |
 |---|---|
@@ -868,10 +934,10 @@ Public result fields are `ok`, `exit_code`, `action`, `session_id`, `pid`, `deli
 
 | Command | Description |
 |---------|-------------|
-| `runtime` | Execute one exact send, btw, control, logs or info operation; see the contract above. |
+| `runtime` | Execute one exact send, btw, control, logs, info or stop operation; see the contract above. |
 | `session <ACTION>` | Inspect or update one session without entering session scope: `info`, `list`, `status`, `history`, `search`, `add-msg`, `delete`. See [topsailai_session](topsailai_session.md). |
 | `workspace [-f json] [list [-s ID1,ID2] [--json]]` | Display the workspace task list and exit. The default is the human-readable table; `-f/--format json` sets the workspace-scope format, while `list --json` explicitly selects JSON and takes precedence. `list -s/--session ID1,ID2` restricts the output to the named comma-separated sessions, including their task rows, and is applied before any metadata read. |
-| `workspace kill <session_id> (-g GENERATION | -p PID) [--graceful] [--json]` | Send SIGTERM without confirmation only when one exact process instance of one row is still verified. Both ordinary session rows and task rows are eligible, so a member agent created by a team manager can be terminated individually even though it shares its parent's session identity. Exactly one selector is required: `-g/--generation` from `workspace list --json` or `workspace -f json`, or `-p/--pid` when several processes of the session started within the same clock tick and therefore share one generation. Success means the OS accepted the signal, not that process exit was confirmed. `--graceful` replaces the signal with the `/exit` message and delivers it only when the session lock is `idle` and the agent is waiting for input; see [Graceful shutdown](#graceful-shutdown-with---graceful). |
+| `workspace kill <session_id> (-g GENERATION | -p PID) [--graceful] [--json]` | Send SIGTERM without confirmation only when one exact process instance of one row is still verified. Both ordinary session rows and task rows are eligible, so a member agent created by a team manager can be terminated individually even though it shares its parent's session identity. Exactly one selector is required: `-g/--generation` from `workspace list --json` or `workspace -f json`, or `-p/--pid` when several processes of the session started within the same clock tick and therefore share one generation. Success means the OS accepted the signal, not that process exit was confirmed. `--graceful` replaces the signal with the `/exit` message and delivers it only when the session lock is `idle` and the agent is waiting for input; see [Graceful shutdown](#graceful-shutdown-with---graceful). For PID-based selection the `runtime stop` subcommand is an equivalent entry point that additionally supports `--all` batch termination; see [Stop agents](#stop-agents). |
 | `workspace agent [<folder>] [-m MODE] [-b/--background] [--task MESSAGE] [--non-interactive] [--driver DRIVER] [--session-id ID] [--env KEY=VALUE] [--json]` | Launch a configured agent in the foreground; the folder defaults to the caller's working directory. `--task` supplies the initial user task so a fresh agent starts without manual input. `--driver` runs the named agent driver instead of the settings.yaml `ai_agent_driver` while keeping settings.yaml context injection. `--session-id` fixes the launched session identity instead of minting one, and `--env` supplies a launch environment value that outranks settings.yaml. Background defaults to raw and honors an explicit `-m raw|tmux|dtach`, failing closed with exit code 4 when that mechanism is unavailable. `--non-interactive` suppresses launcher prompts for this launch only. |
 | `workspace resume -s SESSION [-d DRIVER] [-m MODE] [-b/--background] [--json]` | Resume one exact persisted idle session; success requires the resumed process to answer on its control channel within 7 seconds. |
 | `workspace driver <start/status/stop> -s SESSION [-p PID] [--json]` | Start, inspect or stop one exact session driver; see below. |

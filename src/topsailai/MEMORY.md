@@ -177,3 +177,66 @@ place configuration happens, and the omission is silent — the code works becau
 is compiled in, so no test fails and nothing looks wrong. Requiring both locations makes the
 configuration surface and the reference agree, and makes the gap detectable by reading either
 file.
+
+## A real-scenario test means a mock LLM server plus a tmux-driven agent
+
+Trigger: the Human required on 2026-12-06 that a real-scenario test be run by
+starting a mock LLM server, launching the agent inside tmux, and sending messages
+through tmux, and required this method be recorded in project memory:
+"启动一个mock llm server，再用tmux去启动agent，使用这个mock llm server，通过tmux给这个agent发消息去模拟真实场景。这个可以说是真实场景测试了，毕竟只是大模型服务mock而已，而且这种测试方式很灵活，可靠，这个测试方式要记到项目记忆里".
+
+Action: when a capability needs end-to-end evidence, drive the real entry point
+inside tmux against `tests/mock/llm_mock_server.py` over the real HTTP protocol,
+and type the input with `tmux send-keys`. Only the model service is mocked; the
+wrapper, the launcher, the chat loop, the session store, the tool registry and the
+terminal all stay inside the assertion boundary. Read readiness by polling the
+pane log for the prompt, never by sleeping, and assert on the provider's
+`/debug/state` request count and captured bodies rather than on the pane text
+alone. Put the session name and the session id under a per-process suffix so two
+runs cannot collide, and stop the exact tmux session and the exact mock server in
+`finally`.
+
+Why this prevents recurrence: a unit test proves a function, and a BDD scenario
+proves a decision, but neither proves that the assembled program works. The
+failures that matter most in this project — an unreachable provider, a dropped
+credential, a confinement that silently does not apply — appear only when the real
+process runs against a real transport. Mocking the model service is what makes
+that affordable and deterministic, because the reply, the cache behaviour and the
+timing are all under the test's control, while everything the test is actually
+about remains real. The tmux requirement is not cosmetic: an interactive agent
+reads from a terminal, so a plain subprocess hangs, loses prompts, or exits on
+EOF, and the resulting evidence would not describe the path a human uses.
+
+## The per-agent tool exclusion variable intentionally outranks the function parameter
+
+Trigger: `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` overrides the `disabled_tools` parameter of `get_ai_agent()`, including when it is set to an empty string, which contradicts the general project rule that a parameter takes precedence over an environment variable. The Human reviewed this and decided on 2026-12-09: "环境变量压过参数"是有意为之，更新文档.
+
+Action: treat the precedence as intended behaviour and document it; do not "fix" it into parameter-first. The variable expresses a deployment-level decision about what an agent may do, so an operator must be able to narrow an agent without editing the code that creates it, and must be able to clear a code-level exclusion without changing that code either. Record the three states explicitly, because the empty state is not the same as the unset state: unset uses the caller-supplied list, an empty string excludes nothing and discards the caller list, and a non-empty value excludes the configured names and discards the caller list.
+
+Why this prevents recurrence: the general rule is correct for ordinary configuration, so a future reader who finds this exception will read it as a defect and "repair" it, silently removing the operator's ability to override a code-level exclusion. Writing the exception down with its reason keeps the general rule intact while making the deliberate deviation visible. The empty-string state is the part most likely to be misread, because a guard written as `if env_value:` collapses it into the unset case and changes behaviour without any visible error.
+
+## A compiled install must be supported; never fall back to shipping the source entry
+
+Trigger: the packaged `session_agent_driver` entry failed on every installed node with
+`ModuleNotFoundError`, and the first recommendation was to ship the `.py` entry alongside
+the compiled one. The Human rejected that direction on 2026-12-09 by asking
+"session_agent_driver.py 不能编译吗？一定要源码吗", which established that a compiled
+installation is the supported form and that the defect must be fixed inside it.
+
+Action: treat "the compiled entry cannot work" as a defect to repair, not as a reason to
+distribute source. Anchor self-location on `sys.argv[0]` (falling back to
+`/proc/self/exe`), never on `__file__` alone, because a compiled entry embeds a *relative*
+`__file__` that resolves against the working directory. When a compiled runtime has no
+interpreter and no standalone module file, re-enter the same binary with an explicit flag
+(`--reaper`) and dispatch it before argument parsing, instead of handing a script path to
+`sys.executable`. Shipping the `.py` entry stays available only as an emergency rollback,
+and it additionally requires `TOPSAILAI_CLI_SESSION_DRIVER_PYTHON`, because the launcher
+refuses a compiled runtime with no interpreter.
+
+Why this prevents recurrence: the source entry works, so "ship the source" looks like the
+cheap fix and passes every local test, while it silently converts every node from a
+compiled install back to a source install and defeats the packaging pipeline. The
+compiled form is also the only form that proves the packaging works, so a fallback to
+source hides packaging defects permanently. Recording the decision keeps a future reader
+from re-proposing the same rollback as a fix, and the anchor rule is what makes the
+compiled form actually correct rather than merely present.

@@ -155,7 +155,8 @@ TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED=1
 # this limit are progressively truncated.
 TOPSAILAI_LLM_RESPONSE_EVENTS_MAX_PAYLOAD_BYTES=100000
 # Include the raw provider response object in the event payload.
-# 1 = include, 0 = omit.
+# 1 = include, 0 = omit. A streaming response never includes it because its
+# raw object repeats the recorded content and tool calls.
 TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW=1
 # Number of stream chunks to sample into the event payload. 0 disables sampling.
 # Positive values keep the first N and last N chunks.
@@ -520,6 +521,13 @@ TOPSAILAI_AGENT2LLM_TOKEN_SUMMARIZE_THRESHOLD=128000
 # Token budget reserved for the future Agent2LLM summary during feasibility checks.
 # Non-negative integer; negative or invalid values fall back to 4096, and 0 disables the reserve.
 TOPSAILAI_AGENT2LLM_SUMMARY_TOKEN_RESERVE=4096
+# Number of largest tool-result pairs dropped to unblock a stuck Agent2LLM summary
+# when the context is still above the send limit after a forced summary.
+# Positive integer; invalid or non-positive values fall back to 1.
+TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS=1
+# Upper bound for TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS; a configured drop
+# count above this bound is clamped to it. Invalid values fall back to 10.
+TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS=10
 
 # When the current User2Agent (session) token usage exceeds this threshold, summarization is triggered.
 # Set to 0 to disable the token-based check (default).
@@ -658,6 +666,10 @@ TOPSAILAI_DISABLED_TOOLS=""
 #   Example: "file_tool;+", request to have 'file_tool';
 #   Example: "*", request to have all tools;
 TOPSAILAI_ENABLED_TOOLS=""
+# Environment keys separated by semicolons (';')
+# Names of environment variables forwarded to commands started by the
+# command-execution tool. Empty means no extra keys are forwarded.
+TOPSAILAI_CMD_ENV_KEYS=""
 
 # JSON approval rules. Either a JSON array literal or one or more paths to files
 # containing a JSON array, separated by ';'. Rules from all files are aggregated
@@ -667,11 +679,13 @@ TOPSAILAI_ENABLED_TOOLS=""
 # Example (files): '/path/to/rules_a.json;/path/to/rules_b.json'
 # TOPSAILAI_TOOL_APPROVAL_RULES=
 
-# Extra Tools
-# Additional external tools to include in the agent's toolset
+# Prompt Extra Tools
+# Markdown files whose content is appended to the tool prompt to advertise
+# tools implemented outside this process. This registers no callable, so a
+# separate executor must exist for every advertised name.
 # Format: File paths separated by semicolons (';')
 # Each tool should be defined in a separate Markdown (.md) file
-TOPSAILAI_EXTRA_TOOLS=""
+TOPSAILAI_PROMPT_EXTRA_TOOLS=""
 
 # Plugin Tools
 # External plugin tools to dynamically load
@@ -697,8 +711,8 @@ TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT=""
 # Script for obtaining tool prompt
 TOPSAILAI_OBTAIN_TOOL_PROMPT_SCRIPT=""
 
-# The maximum return result of a tool call, default 300KB
-TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN=300000
+# The maximum return result of a tool call, default 100KB
+TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN=100000
 
 # subagent_tool
 TOPSAILAI_SUBAGENT_TOOL_AVAILABLE_LLMS=""
@@ -800,26 +814,62 @@ TOPSAILAI_CALL_SKILL_TIMEOUT_MAP="ai-community=86400"
 TOPSAILAI_HOOK_MODULE_SKILLS=""
 
 # =============================================================================
-# Sandbox Configuration
+# Process Confinement
 # =============================================================================
+# Master switch for local process confinement.
+# Off unless set to 1, true, yes, or on (case-insensitive).
+# Any other value, including a typo, leaves the process unconfined.
+TOPSAILAI_SANDBOX_ENABLED=""
 
-# Sandbox Environment Settings
-# Format: Multiple sandbox configurations separated by semicolons (';')
-# Each sandbox: key-value pairs separated by commas (',')
-# Example: tag=ai,protocol=ssh,node=hostname;tag=ai,protocol=docker,node=host,name=container
-# Supported protocols: ssh, docker
-# Purpose: Enables command execution in isolated environments
-TOPSAILAI_SANDBOX_SETTINGS=""
+# Configuration file used to confine the agent process.
+# Ignored when TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT is set.
+# A path that does not exist aborts startup instead of running unconfined.
+TOPSAILAI_SANDBOX_PNUT_TOML_FILE=""
 
-# Envion keys separated by semicolons (';')
-TOPSAILAI_CMD_ENV_KEYS=""
+# Literal configuration text used to confine the agent process.
+# Takes precedence over the file variable and the project configuration file.
+TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT=""
+
+# Extra bind mounts for the rendered project configuration.
+# Entries separated by ';', path and options separated by ','.
+# Option: mode=ro (default) or mode=rw. At most ten entries.
+# Paths must be absolute. Ignored when the content or file variable is set.
+# Example: TOPSAILAI_SANDBOX_MOUNTS="/data/plugins,mode=ro;/data/team,mode=rw"
+TOPSAILAI_SANDBOX_MOUNTS=""
+
+# Runtime only. Set to 1 inside the sandbox to prevent re-entry.
+# Do not set manually.
+TOPSAILAI_SANDBOX_ACTIVE=""
+
+# The confinement binary is not shipped in the repository.
+# It is taken from {TOPSAILAI_HOME}/bin/pnut when executable, otherwise from PATH.
+# When a configuration resolves but no binary is found, startup aborts with
+# exit status 78 instead of running unconfined.
 
 # =============================================================================
 # CLI Configuration
 # =============================================================================
 
-# Format: Tool names separated by semicolons (';')
-# TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS="agent_tool"
+# Tools excluded from the agent instance being created, separated by ';'.
+# Prefix matching applies, so "file" excludes every "file_tool-*" entry.
+# This narrows one agent only; TOPSAILAI_DISABLED_TOOLS removes tools from the
+# whole process instead. The excluded tool's usage text is also withheld from
+# that agent's tool prompt.
+#
+# Three states, and empty is not the same as unset:
+#   unset  -> the caller-supplied exclusion list is used
+#   ""     -> nothing is excluded, the caller-supplied list is discarded
+#   names  -> the configured names are excluded, the caller list is discarded
+#
+# The variable intentionally outranks the caller-supplied list, including when
+# it is empty, so an operator can narrow or clear an agent's exclusions without
+# editing the code that creates it. Only ';' separates names; a comma is not a
+# separator here, unlike TOPSAILAI_DISABLED_TOOLS.
+#
+# The non-interactive session driver always appends agent_tool, human_tool and
+# file_tool for the agents it starts.
+# Example: TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS="agent_tool;human_tool"
+TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS=""
 
 # DONOT SET IT, only for runtime
 TOPSAILAI_USER_MESSAGE=""
@@ -867,6 +917,24 @@ TOPSAILAI_HOOK_BEFORE_LLM_CHAT=""
 # Format: "{script_file} {cmd_options};"
 # e.g. "script_file1 k1=v1 k2=v2; script_file2 k1=v1 k2=v2"
 TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER=""
+
+# Scripts to run before one complete-message input is read.
+# Format: "{script_file} {cmd_options};"
+# The prompt text reaches each script as TOPSAILAI_INPUT_TIPS.
+# A script failure is logged and never blocks input.
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE=""
+
+# Scripts to run before one yes/no confirmation is read.
+# Format: "{script_file} {cmd_options};"
+# The prompt text reaches each script as TOPSAILAI_INPUT_TIPS.
+# A script failure is logged and never blocks the confirmation.
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES=""
+
+# Scripts to run before one human-decision prompt is read.
+# Format: "{script_file} {cmd_options};"
+# The prompt text reaches each script as TOPSAILAI_INPUT_TIPS.
+# A script failure is logged and never blocks the decision.
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION=""
 
 # Legacy scripts called after successful memory create or update operations.
 # In-process memory hooks run first. Format: "{script_file} {cmd_options};"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import time
+import uuid
 from typing import Any, Callable, Optional
 
 from topsailai.events.collector import get_event_collector
@@ -51,20 +52,33 @@ def record_tool_call_events(
             if tool_args is None:
                 tool_args = {}
 
+            # Both records carry this identifier so a reader pairs them by
+            # identity instead of by position. Position is not a reliable key:
+            # tool calls nest, unrelated events interleave, concurrent agents
+            # share one collector, and the bounded buffer can drop either
+            # record independently.
+            call_id = uuid.uuid4().hex
+
             coll.record(
                 "tool_call.start",
-                {"tool_name": effective_tool_name, "args": tool_args},
+                {
+                    "call_id": call_id,
+                    "tool_name": effective_tool_name,
+                    "args": tool_args,
+                },
                 flush=flush,
             )
             start_time = time.perf_counter()
             try:
                 result = func(*args, **kwargs)
                 duration_ms = (time.perf_counter() - start_time) * 1000
+                # tool_call.start already carries the tool args, so the end
+                # record omits them instead of writing the same payload twice.
                 coll.record(
                     "tool_call.end",
                     {
+                        "call_id": call_id,
                         "tool_name": effective_tool_name,
-                        "args": tool_args,
                         "success": True,
                         "result": _safe_result(result),
                         "duration_ms": duration_ms,
@@ -78,8 +92,8 @@ def record_tool_call_events(
                 coll.record(
                     "tool_call.end",
                     {
+                        "call_id": call_id,
                         "tool_name": effective_tool_name,
-                        "args": tool_args,
                         "success": False,
                         "error": str(exc),
                         "error_type": type(exc).__name__,

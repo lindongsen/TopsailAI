@@ -295,6 +295,23 @@ def call_insert_content(ctx, content, param, value):
     )
 
 
+@when(parsers.parse('the tool insert_content_to_file is called on the test file with {token} content and parameter line_num set to {line_value}'))
+def call_insert_content_token(ctx, token, line_value):
+    """Send a token-grammar content value such as ``empty`` or ``null``.
+
+    The shared step above forwards the cell text verbatim, so it can only send
+    literal content. A token must be expanded, otherwise the tool receives the
+    word ``empty`` instead of an empty string.
+    """
+    _invoke(
+        ctx,
+        "insert_content_to_file",
+        file_path=ctx["files"]["active"],
+        content=_expand(ctx, token),
+        line_num=_expand(ctx, line_value),
+    )
+
+
 @when(parsers.parse('the tool read_file_around_line is called on the test file with parameters line_number set to {line_value} and context_num set to {context_value}'))
 def call_around_line(ctx, line_value, context_value):
     """Both line arguments arrive as text."""

@@ -167,6 +167,8 @@ These variables control when the agent archives or summarizes message history to
 | `TOPSAILAI_USER2AGENT_MESSAGES_QUANTITY_THRESHOLD` | `17` | Layer-specific message-count threshold for the user-facing session layer. Takes precedence over `TOPSAILAI_CONTEXT_MESSAGES_QUANTITY_THRESHOLD`. |
 | `TOPSAILAI_AGENT2LLM_TOKEN_SUMMARIZE_THRESHOLD` | `128000` | Token threshold for triggering agent-layer context summarization. Set to `0` to disable. |
 | `TOPSAILAI_AGENT2LLM_SUMMARY_TOKEN_RESERVE` | `4096` | Non-negative token budget reserved for the future agent-layer summary during feasibility checks. Negative or invalid values fall back to `4096`; `0` disables the reserve. |
+| `TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS` | `1` | Number of largest tool-result pairs dropped to unblock a stuck agent-layer summary when the context is still above the send limit after a forced summary. Invalid or non-positive values fall back to `1`. |
+| `TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_MAX_PAIRS` | `10` | Upper bound for `TOPSAILAI_CONTEXT_SUMMARY_RECOVERY_DROP_PAIRS`; a configured drop count above this bound is clamped to it. Invalid values fall back to `10`. |
 | `TOPSAILAI_USER2AGENT_TOKEN_SUMMARIZE_THRESHOLD` | `64000` | Token threshold for triggering session-layer context summarization. Set to `0` to disable. |
 | `TOPSAILAI_USER2AGENT_SUMMARY_TOKEN_RESERVE` | `4096` | Non-negative token budget reserved for the future session-layer summary during feasibility checks. Negative or invalid values fall back to `4096`; `0` disables the reserve. |
 | `TOPSAILAI_CONTEXT_SUMMARY_OBSERVATION_RELEASE_RATIO` | `0.8` | Fraction of the usable input budget above which the opening user observation may be summarized away instead of being retained indefinitely. The budget is the smaller of the layer token summarize threshold and the model summary-safe input limit. Valid values are greater than `0` and at most `1`; `0` or below disables the release so the observation is always retained, and invalid values fall back to `0.8`. |
@@ -292,20 +294,21 @@ For team agents, the effective offset is resolved in this order:
 | `TOPSAILAI_DISABLED_TOOLS` | `""` | Internal tools to disable (prefixes separated by `;`). Example: `agent_tool;story_tool`. |
 | `TOPSAILAI_ENABLED_TOOLS` | `""` | Internal tools to enable (prefixes separated by `;`). Takes precedence over `TOPSAILAI_DISABLED_TOOLS`. Use `+` as key declaration, `*` for all. Example: `file_tool;+` or `*`. |
 | `TOPSAILAI_TOOL_FINISH_TASK_ENABLED` | `0` | Master switch for the turn-completion tool. When enabled, the Agent is offered a tool that ends the current turn with a final answer instead of running as an ordinary tool. Truthy values (`1`, `true`, `yes`, `on`, `enabled`) enable it; false, empty, or invalid values disable it, and the tool is then not offered. |
-| `TOPSAILAI_EXTRA_TOOLS` | `""` | Additional external tools to include. File paths separated by `;`, each a Markdown `.md` file. |
+| `TOPSAILAI_PROMPT_EXTRA_TOOLS` | `""` | Markdown files whose content is appended to the tool prompt to advertise tools implemented outside this process. File paths separated by `;`. This registers no callable, so a separate executor must exist for every advertised name. The legacy `EXTRA_TOOLS` name is a fallback. |
 | `TOPSAILAI_PLUGIN_TOOLS` | `""` | External plugin tool directories separated by `;`. Each plugin is loaded from a separate directory. |
 | `TOPSAILAI_TOOL_CONN_CHAR` | `"-"` | Connection character used in tool names, e.g. `file_tool-read_file`. |
 | `TOPSAILAI_TOOL_SUFFIX_MATCH_ENABLED` | `1` | Enable endswith-based unique-match fallback for tool-name resolution. When the LLM-provided tool name does not exactly match any registered tool, a single tool whose full name ends with the given name is used. Only applies when the provided name is at least 7 characters long. `1` = enabled, `0` = disabled. |
 | `TOPSAILAI_FILE_WHITE_LIST_NO_TRUNCATE_EXT` | `""` | White list of file extensions that should not be truncated, separated by `;`. |
 | `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | `""` | Script for obtaining the system prompt. |
 | `TOPSAILAI_OBTAIN_TOOL_PROMPT_SCRIPT` | `""` | Script for obtaining the tool prompt. |
-| `TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN` | `300000` | Maximum return result size of a tool call in bytes (default 300KB). |
+| `TOPSAILAI_TOOL_CALL_MAXIMUM_RETURN` | `100000` | Maximum return result size of a tool call in bytes (default 100KB). |
 | `TOPSAILAI_SUBAGENT_TOOL_AVAILABLE_LLMS` | `""` | Available LLMs for the subagent tool. |
 | `TOPSAILAI_SUBAGENT_TOOL_PROMPT` | `""` | Prompt for the subagent tool. |
 | `TOPSAILAI_SUBAGENT_SYSTEM_PROMPT` | `""` | System prompt for subagents. |
 | `TOPSAILAI_MULTIMODAL_TOOL_PROMPT` | `""` | Prompt for the multimodal tool. |
 | `TOPSAILAI_SUBAGENT_ROLE_FOLDER` | `""` | Folder for subagent role files (`{role_name}.member`). Defaults to `${TOPSAILAI_HOME}/subagents`. Loaded into the subagent tool prompt; matching roles prefix messages with `@{role_name}:`. |
 | `TOPSAILAI_TOOL_CMD_TIMEOUT_MAP` | (JSON) | Command timeout map as JSON. Defines `min_timeout` and `max_timeout` for matching command prefixes such as `pytest `, `go test`, `bash tests/run_test`, and `make test`. The misspelled legacy key `TOPSALAI_TOOL_CMD_TIMEOUT_MAP` is still read as a fallback when the preferred key is unset or empty. |
+| `TOPSAILAI_CMD_ENV_KEYS` | `""` | Environment keys forwarded to commands started by the command-execution tool, separated by `;`. Empty means no extra keys are forwarded. |
 
 ## Tool Approval
 
@@ -345,19 +348,50 @@ These variables configure the optional tool-call approval gate. When enabled, ea
 | `TOPSAILAI_CALL_SKILL_TIMEOUT_MAP` | `"ai-community=86400"` | Skill call timeout map. Format: `skill_folder=timeout` separated by `;`. |
 | `TOPSAILAI_HOOK_MODULE_SKILLS` | `""` | Skill hook module directory paths separated by `;`. |
 
-## Sandbox Configuration
+## Process Confinement
+
+Local confinement wraps the agent process so the kernel refuses writes outside the project.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TOPSAILAI_SANDBOX_SETTINGS` | `""` | Sandbox environment settings. Multiple configurations separated by `;`. Each sandbox is key-value pairs separated by `,`, e.g. `tag=ai,protocol=ssh,node=hostname;tag=ai,protocol=docker,node=host,name=container`. Supported protocols: `ssh`, `docker`. |
-| `TOPSAILAI_CMD_ENV_KEYS` | `""` | Environment keys to pass to sandbox commands, separated by `;`. |
+| `TOPSAILAI_SANDBOX_ENABLED` | `""` | Master switch. Confinement is off unless this is `1`, `true`, `yes`, or `on`, case-insensitive; any other value including a typo leaves the process unconfined. When off, no configuration file is read or written. |
+| `TOPSAILAI_SANDBOX_PNUT_TOML_FILE` | `""` | Configuration file used to confine the process. Ignored when the content variable is set. A path that does not exist aborts startup instead of running unconfined. |
+| `TOPSAILAI_SANDBOX_PNUT_TOML_CONTENT` | `""` | Literal configuration text used to confine the process. Takes precedence over the file variable and over the project configuration file. |
+| `TOPSAILAI_SANDBOX_MOUNTS` | `""` | Extra bind mounts for the rendered project configuration. Entries are separated by `;`, and a path is separated from its options by `,`. Supported option: `mode=ro` or `mode=rw`; a missing mode means read-only. At most ten entries; a longer list aborts startup. A path must be absolute and must not contain a double quote. Ignored when the content or file variable supplies the configuration, because those are finished files and are never rendered. |
+| `TOPSAILAI_SANDBOX_ACTIVE` | `""` | Runtime only. Set to `1` inside the sandbox to prevent re-entry. Do not set manually. |
+
+Confinement is off by default. When enabled, resolution order is content, then file, then the project configuration file, then no confinement.
+
+Operator mounts are appended after every mount the template declares, so a read-only entry can never shadow a writable template mount. An entry naming a path that does not exist is dropped together with the template entries whose paths are absent, so a configuration that mentions an optional directory still starts.
+
+The confinement binary is not shipped in the repository. It is taken from `{TOPSAILAI_HOME}/bin/pnut` when that file is executable, otherwise from the command search path. The agent workspace is preferred because it is the one location the operator controls per deployment and it survives a package upgrade. When a configuration resolves but no binary is found, startup aborts with exit status 78 instead of running unconfined.
+
+Confinement cannot be entered when the process already runs inside a user namespace, which is the normal situation inside a container. The confinement binary cannot create a nested namespace there, so the command runs unconfined and a warning is printed. The switch stays on and the exit status is unaffected; only the confinement is skipped. Start the process outside the namespace, or leave the switch off, to avoid the ambiguity. A process that is already confined by this mechanism never warns about its own namespace.
 
 ## CLI Configuration
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` | `""` | Tool names to disable in CLI agent chat, separated by `;`. Example: `agent_tool`. |
+| `TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` | `""` | Tool names excluded from the agent instance being created, separated by `;`. Prefix matching applies, so `file` excludes every `file_tool-*` entry. Unlike `TOPSAILAI_DISABLED_TOOLS`, which removes tools from the process-wide registry, this narrows only one agent and can differ between agents in the same process. See [Per-Agent Tool Exclusion](#per-agent-tool-exclusion). |
 | `TOPSAILAI_USER_MESSAGE` | `""` | Runtime only. User message passed to the agent. Do not set manually. |
+
+### Per-Agent Tool Exclusion
+
+`TOPSAILAI_CLI_AGENT_CHAT_DISABLED_TOOLS` decides which tools one agent instance receives. The excluded tools stay registered in the process, so other agents created afterwards still receive them. The exclusion also removes the tool's usage text from that agent's tool prompt, so the model is never told about a tool it cannot call.
+
+The variable has three distinct states, and the empty state is not the same as the unset state:
+
+| State | Effect |
+|-------|--------|
+| Unset | The caller-supplied exclusion list is used. |
+| Set to an empty string | Nothing is excluded, and the caller-supplied list is discarded. |
+| Set to one or more names | The configured names are excluded, and the caller-supplied list is discarded. |
+
+The environment variable intentionally takes precedence over the caller-supplied exclusion list, including when it is set to an empty string. This is the one documented exception to the general rule that a function parameter outranks an environment variable: the variable expresses a deployment-level decision about what an agent may do, so an operator must be able to narrow an agent without editing the code that creates it, and must be able to clear a code-level exclusion without changing that code either.
+
+Only `;` separates names. A comma is not a separator here, so `a,b` is read as the single name `a,b` and matches nothing; this differs from `TOPSAILAI_DISABLED_TOOLS`, which also accepts commas. An unmatched name is ignored silently rather than reported.
+
+The non-interactive session driver always excludes `agent_tool`, `human_tool`, and `file_tool` for the agents it starts, appending them to whatever this variable already contains. Those three are withheld because a background analysis process has no operator to answer a question, must not spawn further agents, and must not modify user files.
 
 ## Hook Configuration
 
@@ -403,6 +437,7 @@ The configuration file maps Hook names to `enabled` and exactly one of `scripts`
 | `TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER` | `""` | Scripts to run after the final answer. Format: `"{script_file} {cmd_options};"`. |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE` | `""` | Scripts to run before one complete-message input is read. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The prompt text is available to each script as `TOPSAILAI_INPUT_TIPS`. A script failure is logged and never blocks input. |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES` | `""` | Scripts to run before one yes/no confirmation is read. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The prompt text is available to each script as `TOPSAILAI_INPUT_TIPS`. A script failure is logged and never blocks the confirmation. |
+| `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION` | `""` | Scripts to run before one human-decision prompt is read. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The prompt text is available to each script as `TOPSAILAI_INPUT_TIPS`. A script failure is logged and never blocks the decision. |
 | `TOPSAILAI_HOOK_SCRIPTS_MEMORY_WRITE` | `""` | Legacy scripts called after successful memory create or update operations, after in-process hooks. Format: `"{script_file} {cmd_options};"`. |
 | `TOPSAILAI_MEMORY_SYNC_HOOKS` | `""` | JSON object keyed by `create`/`update`; each binding supports `script`, `timeout` (default `300`), `enabled`, and `env_keys`. Empty or invalid JSON disables sync hooks; unknown events including `delete` are ignored. Consumer script paths should be absolute so dispatch does not depend on the process working directory. Coexists with `TOPSAILAI_HOOK_SCRIPTS_MEMORY_WRITE`. |
 
@@ -494,7 +529,7 @@ These variables are for runtime use only and should not be set manually.
 | `TOPSAILAI_LLM_REQUEST_WALL_CLOCK_BUDGET_SEC` | `1800` | Wall-clock budget in seconds for one whole logical LLM request, covering every retry attempt and backoff sleep of that request. Read once per request. `0` disables the budget; negative or invalid values use `1800`. Time spent waiting for a human decision is not charged to the budget, and the counter restarts after that decision. On expiry the request raises `LLMRequestTimeoutError` instead of resending; an interactive session then abandons the turn and waits for the next message instead of exiting. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED` | `1` | Enable recording of raw LLM responses into the events subsystem. `1` = enabled, `0` = disabled. When disabled, no serialization or event allocation occurs. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_MAX_PAYLOAD_BYTES` | `100000` | Maximum size in bytes for the encoded event payload. Responses exceeding this limit are progressively truncated: first the raw response and sampled chunks, then message content and tool-call arguments, finally falling back to a minimal marker. |
-| `TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW` | `1` | Include the raw provider response object in the event payload. `1` = include, `0` = omit. The raw response is never leaked when serialization fails. |
+| `TOPSAILAI_LLM_RESPONSE_EVENTS_INCLUDE_RAW` | `1` | Include the raw provider response object in the event payload. `1` = include, `0` = omit. A streaming response never includes it, because its raw object repeats the recorded content and tool calls; only a non-streaming response carries it. The raw response is never leaked when serialization fails. |
 | `TOPSAILAI_LLM_RESPONSE_EVENTS_STREAM_CHUNK_SAMPLE` | `0` | Number of stream chunks to sample into the event payload. `0` disables chunk sampling. Positive values keep the first N and last N chunks. Sampling only occurs when response event recording is enabled. |
 
 ## LLM Mistake Hook Scripts

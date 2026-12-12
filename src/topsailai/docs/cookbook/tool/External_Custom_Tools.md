@@ -53,7 +53,7 @@ my_tools/                  <- point TOPSAILAI_PLUGIN_TOOLS here
 └── log_inspect.py         <- registers log_inspect-scan, log_inspect-tail
 ```
 
-Four rules decide whether a folder loads:
+Five rules decide whether a folder loads:
 
 - **Direct children only.** `pkgutil.iter_modules` is not recursive, so `my_tools/sub/deep.py` is
   never imported.
@@ -61,6 +61,166 @@ Four rules decide whether a folder loads:
 - **Absolute path, no trailing slash.** A trailing `/` aborts the load.
 - **The folder name must be a valid Python identifier.** A hidden folder such as `.tmp/plugins`
   produces the dotted path `.tmp.plugins`, which cannot be imported.
+- **The folder name must not already be importable.** The folder name becomes a top-level Python
+  package name, so a name that already resolves to another package or module silently loads
+  nothing. See "The Folder Name Becomes a Package Name" below.
+
+## The Folder Name Becomes a Package Name
+
+This is the rule that costs the most time when it is broken, because breaking it produces no error.
+
+`get_path_for_sys_and_package()` splits the configured path into a `sys.path` entry and a package
+path, and the package path is the **folder name alone**:
+
+```text
+get_path_for_sys_and_package('/tmp/plugdoc-doc/plugin_report')
+-> ('/tmp/plugdoc-doc', 'plugin_report')
+```
+
+The loader then appends that `sys.path` entry and imports `plugin_report` by name. The folder is
+therefore not "a directory of files"; it is a Python package whose name you chose by naming the
+folder. Two consequences follow, and both are silent:
+
+- **A name that already resolves elsewhere wins.** Python prefers a regular package or module over a
+  namespace portion, and it does so regardless of `sys.path` order. A folder without `__init__.py`
+  is only a namespace portion, so any real package or module of the same name takes precedence.
+- **Adding `__init__.py` does not help.** It makes your folder a regular package too, but the
+  earlier entry still wins. The name is the problem, not the initializer.
+
+Measured on this repository, with one module `report_tool.py` exporting `TOOLS = {"summarize": ...}`:
+
+```text
+TOPSAILAI_PLUGIN_TOOLS=/tmp/plugdoc-doc/json          -> [available_tools] [0] []
+TOPSAILAI_PLUGIN_TOOLS=/tmp/plugdoc-doc/plugin_report -> [available_tools] [1] ['report_tool-summarize']
+```
+
+The first folder is named `json`, so `import json` returned the standard library and the folder was
+never scanned. Nothing was raised, nothing was printed, and the process exited normally.
+
+### Two collision signatures, and why one is worse
+
+| Colliding name resolves to | Result |
+|----------------------------|--------|
+| A package (for example `json`, or any package on `sys.path`) | Silent. The folder is never scanned and no tool appears. |
+| A plain module (for example `os`) | `AttributeError: module 'os' has no attribute '__path__'` from `list_sub_mods_name()`. |
+
+The package case is the dangerous one, because a missing tool looks exactly like a tool that was
+never written. The module case at least fails loudly.
+
+### The log line does not tell you which happened
+
+`get_external_function_map()` logs one line per configured path **per key**, and it logs the same
+lines whether the folder loaded or was shadowed. The `TOOLS` line for the shadowed folder:
+
+```text
+INFO - loading external functions: path=[/tmp/plugdoc-doc/json], pkg=[json], key=[TOOLS], prefix=[]
+```
+
+`pkg=[json]` is the name the loader *asked for*, not the package it received. Do not read this line
+as proof of a successful load. A second line with `key=[TOOLS_INFO]` follows for the same path, so
+the pair appears in the log for a healthy folder and a shadowed one alike.
+
+### Diagnosing a tool that is missing from the list
+
+Resolve the folder name the way the loader does, and look at where it lands. The `import topsailai`
+line matters: importing the package changes the working directory, so a probe that skips it measures
+a different `sys.path` than the real process.
+
+```bash
+TOPSAILAI_HOME=/tmp/plugdoc-doc/home python3 -c "
+import sys
+sys.path.insert(0, '/TopsailAI/src')
+import topsailai
+sys.path.append('/tmp/plugdoc-doc')
+import importlib.util as u
+spec = u.find_spec('json')
+print(spec.origin, list(spec.submodule_search_locations or []))
+"
+```
+
+```text
+<stdlib>/json/__init__.py ['<stdlib>/json']
+```
+
+The origin is outside your folder, so the name is taken. For a healthy folder the same probe prints
+`None` as the origin and your own folder as the search location:
+
+```text
+None ['/tmp/plugdoc-doc/plugin_report']
+```
+
+A one-line check before you create the folder is enough to avoid the whole problem:
+
+```bash
+python3 -c "import importlib.util as u; print(u.find_spec('plugin_report'))"
+```
+
+```text
+None
+```
+
+### Choosing a name
+
+Pick a name that nothing else claims. A `plugin_` prefix is a cheap way to get there, because no
+standard library module starts with `plugin_`, and it keeps a plugin root visually distinct from the
+project's own packages. It is a habit, not a requirement: any name that resolves to `None` is safe.
+
+Avoid these in particular:
+
+- standard library and third-party names (`json`, `os`, `logging`, `requests`);
+- the project's own top-level package names (`tools`, `utils`, `context`, `workspace`, `ai_base`,
+  `ai_team`, `cli`, `docs`, `events`, `hooks`, `logger`, `plugins`, `scripts`, `skills`, `tests`);
+- a name that another configured plugin root already uses.
+
+### A correct configuration, end to end
+
+One folder, one module, one tool, and a name nothing else claims:
+
+```text
+plugin_report/            <- point TOPSAILAI_PLUGIN_TOOLS here
+└── report_tool.py        <- registers report_tool-summarize
+```
+
+The module is one function registered under a dict key, so it registers `report_tool-summarize`:
+
+```text
+TOOLS = {"summarize": summarize}
+```
+
+```bash
+export TOPSAILAI_PLUGIN_TOOLS=/tmp/plugdoc-doc/plugin_report
+export TOPSAILAI_HOME=/tmp/plugdoc-doc/home
+python3 cli/topsailai_simulate_agent_execute.py --show-tools --only-tools report_tool \
+    --file /tmp/plugdoc-doc/resp.txt
+```
+
+```text
+[available_tools] [1] ['report_tool-summarize']
+```
+
+The same module in a folder named `json` produces `[available_tools] [0] []`. Nothing else about the
+configuration changed, which is why the folder name is the first thing to check when a plugin tool
+does not appear.
+
+### Why an isolated test can look healthy
+
+The collision only exists when the competing name is importable in the process that loads the
+plugin. A probe run from a directory where the project tree is not on `sys.path` imports your folder
+and reports the tool, so the same configuration passes in isolation and fails in the real entry
+point. Reproduce with the entry point's own `sys.path`, never with a bare interpreter:
+
+```bash
+TOPSAILAI_HOME=/tmp/plugdoc-doc/home \
+TOPSAILAI_PLUGIN_TOOLS=/tmp/plugdoc-doc/json \
+python3 cli/topsailai_simulate_agent_execute.py --show-tools --only-tools report_tool \
+    --file /tmp/plugdoc-doc/resp.txt
+```
+
+```text
+[available_tools] [0] []
+```
+
+That is the whole symptom: an empty tool list, a zero exit status, and no diagnostic.
 
 ## The `TOOLS` Contract
 
@@ -522,6 +682,20 @@ TOPSAILAI_ENABLED_TOOLS='*'                    -> ['flagged-hidden']
 TOPSAILAI_ENABLED_TOOLS=flagged                -> ['flagged-hidden']
 ```
 
+The allowlist matches the **module name**, never the function name. `is_tool_enabled()` compares
+`tool_mod.__name__.split('.')[-1]`, so naming the action instead of the module enables nothing at
+all — and because the allowlist is non-empty, every built-in tool is dropped as well:
+
+```text
+TOPSAILAI_ENABLED_TOOLS=flagged   -> ['flagged-hidden']   (module name: correct)
+TOPSAILAI_ENABLED_TOOLS=hidden    -> []                   (function name: matches nothing)
+```
+
+That second result is worth reading twice. A wrong allowlist entry does not merely fail to add the
+tool you wanted; it removes the entire default set, because a non-empty allowlist without `+` means
+"only these". The agent then starts with no tools at all, which reads as a broken installation
+rather than a typo in one variable.
+
 `TOPSAILAI_DISABLED_TOOLS` and `TOPSAILAI_ENABLED_TOOLS` both match by prefix, so one entry can
 retire a whole module:
 
@@ -620,14 +794,16 @@ a final answer. That is expected framework behavior, not a tool defect.
 | Absolute folder path | Required. A relative path fails with `TypeError`. |
 | No trailing slash | Required. A trailing `/` fails with `TypeError: 'NoneType' object is not iterable` when the path is inside the project tree, or `AssertionError: no found pkg_path for this path` when it is not. |
 | Folder name is an identifier | Required. A hidden folder such as `.tmp/plugins` fails with `TypeError`. |
+| Folder name is not already importable | Required. A name that resolves to another package loads nothing and reports nothing; a name that resolves to a plain module raises `AttributeError`. |
 | Folder is not a `sys.path` entry | Required. Pointing at a `sys.path` entry fails with `AssertionError`. |
 | Folder, not a file | Required. A single `.py` path fails with `TypeError`. |
 | Direct children only | Nested sub-folders are not scanned. |
-| `__init__.py` | Not required. |
+| `__init__.py` | Not required, and it does not resolve a name collision. |
 | `TOOLS` variable | Required. A module without it is skipped silently. |
 | Docstring | Recommended. Missing docstrings render `null` in the prompt. |
 | `TOOL_CONN_CHAR` length | Exactly one character, otherwise `AssertionError`. |
 | Duplicate module names | Undefined precedence across folders. |
+| Allowlist entry | Matches the module name, never the function name. |
 | External `PROMPT` | Ignored. |
 
 ## Load Timing

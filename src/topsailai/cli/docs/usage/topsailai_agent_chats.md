@@ -42,7 +42,11 @@ topsailai_agent_chats [message ...]
 
 | Option | Description |
 |--------|-------------|
-| `-h`, `--help` | Show the help message and exit. |
+| `-h`, `--help` | Show the help message and exit with status `0`. Only a single argument counts as a help request. |
+
+Any other dash-leading argument is rejected: the same help message is printed and
+the command exits with status `1`. A lone `-` is not an option; it means "read the
+task from standard input".
 
 ## Configuration
 

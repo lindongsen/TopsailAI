@@ -422,16 +422,22 @@ class TestPluginInstructionBaseInit(unittest.TestCase):
     @patch.dict(os.environ, {"TOPSAILAI_PLUGIN_INSTRUCTIONS": "nonexistent.path"})
     def test_expand_plugin_instructions_invalid_path(self):
         """Test expand_plugin_instructions with invalid plugin path.
-        
-        The function raises TypeError when path is invalid.
+
+        The function raises ModuleDiscoveryError naming the configured path and
+        the reason, so a wrong plugin path is reported as a configuration
+        problem instead of an opaque TypeError from inside the scanner.
         """
+        from topsailai.utils.module_tool import ModuleDiscoveryError
         from topsailai.workspace.plugin_instruction.base.init import (
             expand_plugin_instructions,
         )
 
-        # Should raise TypeError due to invalid path
-        with self.assertRaises(TypeError):
+        with self.assertRaises(ModuleDiscoveryError) as context:
             expand_plugin_instructions()
+
+        message = str(context.exception)
+        assert "nonexistent.path" in message
+        assert "ModuleNotFoundError" in message
 
 
 if __name__ == "__main__":

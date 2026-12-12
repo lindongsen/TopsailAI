@@ -540,3 +540,65 @@ def test_bare_invocation_real_entry(tmp_path):
     assert completed.returncode == 0
     assert "topsailai runtime" in completed.stdout
     assert completed.stderr == ""
+# --- send channel option ----------------------------------------------------
+#
+# ``--pipe`` forces the FIFO transport for ``send``. These cases pin that the
+# option reaches the request, that the default is the observed policy, and that
+# no other action can be given a transport it does not have.
+
+
+def test_pipe_option_reaches_the_request():
+    """``--pipe`` selects the FIFO policy on the normalized request."""
+    from cli_topsailai import runtime_channel
+    _, executor = invoke(["-s", "s", "send", "--pipe", "-m", "x"])
+    assert executor.call_args.args[0].channel == runtime_channel.CHANNEL_PIPE
+
+
+def test_send_defaults_to_the_observed_policy():
+    """Without the option the request asks for a decision, not a transport."""
+    from cli_topsailai import runtime_channel
+    _, executor = invoke(["-s", "s", "send", "-m", "x"])
+    assert executor.call_args.args[0].channel == runtime_channel.CHANNEL_AUTO
+
+
+def test_instruction_send_defaults_to_the_observed_policy():
+    """The instruction form carries the same default as the structured form."""
+    from cli_topsailai import runtime_channel
+    _, executor = invoke(["-s", "s", "-i", "/send x"])
+    assert executor.call_args.args[0].channel == runtime_channel.CHANNEL_AUTO
+
+
+def test_instruction_send_accepts_the_pipe_option():
+    """The instruction form can force the FIFO too."""
+    from cli_topsailai import runtime_channel
+    _, executor = invoke(["-s", "s", "-i", "/send x", "--pipe"])
+    assert executor.call_args.args[0].channel == runtime_channel.CHANNEL_PIPE
+
+
+@pytest.mark.parametrize("argv", [
+    ["-s", "s", "btw", "--pipe", "-m", "x"],
+    ["-s", "s", "control", "test", "--pipe"],
+    ["-s", "s", "-i", "/ctx.btw x", "--pipe"],
+    ["-s", "s", "-i", "/control test", "--pipe"],
+    ["-s", "s", "logs", "--pipe", "-n", "5"],
+    ["-s", "s", "-p", "123", "info", "--pipe"],
+    ["-s", "s", "-p", "123", "events", "--pipe"],
+    ["-s", "s", "-p", "123", "stop", "--pipe"],
+])
+def test_pipe_option_is_rejected_where_it_has_no_meaning(argv, capsys):
+    """A transport option is refused rather than silently ignored."""
+    stream = Input(b"")
+    code, executor = invoke([*argv, "--json"], stdin=stream)
+    assert code == 2
+    executor.assert_not_called()
+    assert not stream.calls
+    result = json.loads(capsys.readouterr().out)
+    assert result["error_code"] == "usage_error"
+    assert not result["delivery_unknown"]
+
+
+def test_pipe_option_is_documented(capsys):
+    """The option is discoverable from the command's own help."""
+    parser = cli.build_parser(None)
+    text = parser.format_help()
+    assert "--pipe" in text

@@ -410,16 +410,38 @@ class AgentChatBase(object):
                             or updated_watermark.level == CONTEXT_WATERMARK_HARD
                         )
                     ):
-                    current_tokens = (
-                        updated_watermark.current_tokens
-                        if updated_watermark else watermark.current_tokens
-                    )
-                    raise ContextWindowLimitError(
-                        "Context remains above the model send limit after forced summarization: "
-                        f"current_tokens={current_tokens}, "
-                        f"safe_tokens={updated_watermark.safe_tokens if updated_watermark else watermark.safe_tokens}, "
-                        f"send_limit={watermark.send_limit}"
-                    )
+                    # Fix 4 recovery: the context is still above the send
+                    # limit after a forced summary, so the summary LLM itself
+                    # can no longer be invoked. Before terminating, drop the
+                    # largest tool-result pair(s) to reclaim tokens and retry
+                    # the summary once. Only raise when recovery fails to
+                    # bring the context back under the limit.
+                    recovered = ctx_runtime_data._recover_by_dropping_largest_tool_results()
+                    if recovered:
+                        updated_watermark = ctx_runtime_data._classify_context_watermark()
+                        if (
+                                updated_watermark is not None
+                                and updated_watermark.level != CONTEXT_WATERMARK_HARD
+                        ):
+                            _answer = ctx_runtime_data.summarize_messages_for_processing(
+                                force=True
+                            )
+                            summary_completed = bool(summary_completed or _answer)
+                            updated_watermark = ctx_runtime_data._classify_context_watermark()
+                    if (
+                            updated_watermark is None
+                            or updated_watermark.level == CONTEXT_WATERMARK_HARD
+                    ):
+                        current_tokens = (
+                            updated_watermark.current_tokens
+                            if updated_watermark else watermark.current_tokens
+                        )
+                        raise ContextWindowLimitError(
+                            "Context remains above the model send limit after forced summarization: "
+                            f"current_tokens={current_tokens}, "
+                            f"safe_tokens={updated_watermark.safe_tokens if updated_watermark else watermark.safe_tokens}, "
+                            f"send_limit={watermark.send_limit}"
+                        )
 
             # Heavy-task accounting for THIS turn only.
             # A successful summary increments the per-turn counter.

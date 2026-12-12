@@ -238,14 +238,14 @@ def validate_runtime_endpoint(
     target: RuntimeTarget,
     *,
     endpoint_path: Path,
-    endpoint_kind: Literal["fifo", "socket", "injection"],
+    endpoint_kind: Literal["fifo", "socket", "events_socket", "injection"],
 ) -> Path:
     """Check endpoint type and lexical custody without creating or opening it.
 
     The caller must recheck the opened resource where supported; this snapshot
     does not protect a later open against concurrent filesystem replacement.
     """
-    if endpoint_kind not in ("fifo", "socket", "injection"):
+    if endpoint_kind not in ("fifo", "socket", "events_socket", "injection"):
         raise RuntimeTargetError("usage_error", "Unknown endpoint kind")
     task_dir = _absolute_path(target.task_dir)
     endpoint_path = _absolute_path(endpoint_path)
@@ -263,7 +263,8 @@ def validate_runtime_endpoint(
         if endpoint_kind == "injection":
             return endpoint_path
         raise RuntimeTargetError("endpoint_missing", "Required endpoint is missing") from exc
-    expected = {"fifo": stat.S_ISFIFO, "socket": stat.S_ISSOCK, "injection": stat.S_ISREG}
+    expected = {"fifo": stat.S_ISFIFO, "socket": stat.S_ISSOCK,
+                "events_socket": stat.S_ISSOCK, "injection": stat.S_ISREG}
     if not expected[endpoint_kind](mode):
         raise RuntimeTargetError("endpoint_invalid", "Endpoint has an invalid type")
     return endpoint_path

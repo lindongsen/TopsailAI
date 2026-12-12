@@ -33,8 +33,44 @@ from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-SCRIPT_ENV_FILE = SCRIPT_DIR / (Path(__file__).stem + ".env")
+
+def _resolve_script_path() -> Path:
+    """Return this script's own path without trusting the working directory.
+
+    An absolute ``__file__`` is authoritative and is used first, because a
+    module imported by another program (a test runner, for example) has an
+    unrelated ``sys.argv[0]``. A compiled entry embeds a *relative*
+    ``__file__``, which resolves against the current working directory and
+    yields wrong package roots whenever the launcher starts the driver from
+    another directory, so in that case ``sys.argv[0]`` — the absolute path the
+    launcher execs — is the only trustworthy anchor.
+    """
+    module_file = globals().get("__file__")
+    if module_file:
+        candidate = Path(module_file)
+        if candidate.is_absolute():
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                resolved = None
+            if resolved is not None and resolved.is_file():
+                return resolved
+    argv0 = sys.argv[0] if sys.argv else ""
+    if argv0:
+        try:
+            resolved = Path(argv0).resolve()
+        except OSError:
+            resolved = None
+        if resolved is not None and resolved.is_file():
+            return resolved
+    if module_file:
+        return Path(module_file).resolve()
+    return Path.cwd() / "session_agent_driver"
+
+
+_SCRIPT_PATH = _resolve_script_path()
+SCRIPT_DIR = _SCRIPT_PATH.parent
+SCRIPT_ENV_FILE = SCRIPT_DIR / (_SCRIPT_PATH.stem + ".env")
 PROMPT_TEMPLATE_FILE = SCRIPT_DIR / "prompts" / "analysis_prompt.md"
 
 POLL_INTERVAL_ENV = "TOPSAILAI_SESSION_DRIVER_POLL_INTERVAL"
@@ -594,9 +630,27 @@ def _parse_args(argv=None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _dispatch_reaper(argv):
+    """Run the detached reaper when the entry is re-entered with ``--reaper``.
+
+    A compiled installation has no interpreter and no standalone reaper file,
+    so the reaper child re-enters this same binary. Returns the reaper exit
+    code, or None when this invocation is not a reaper dispatch.
+    """
+    if "--reaper" not in argv:
+        return None
+    remaining = [item for item in argv if item != "--reaper"]
+    from driver_reaper import main as reaper_main
+    return reaper_main(remaining)
+
+
 def main(argv=None, *, record_directory=None) -> int:
     """Run the session agent driver polling loop."""
-    args = _parse_args(argv)
+    effective_argv = list(sys.argv[1:] if argv is None else argv)
+    reaper_code = _dispatch_reaper(effective_argv)
+    if reaper_code is not None:
+        return reaper_code
+    args = _parse_args(effective_argv)
     session_id = args.session_id or os.environ.get(SESSION_ID_ENV)
     if not session_id:
         print(

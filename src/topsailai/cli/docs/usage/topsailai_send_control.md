@@ -21,6 +21,12 @@ The command discovers running sessions by scanning `{TOPSAILAI_HOME}/workspace/t
 
 When `--socket-path` is provided, discovery is skipped and only that socket is targeted. Otherwise, all sessions matching `--session_id` and `--pid` filters are targeted.
 
+A discovered socket file is not proof that a server is listening. A Unix socket file outlives its owner: it survives a crash, a `SIGKILL` and an `os._exit`, so a session that died days ago still leaves a `.session.sock` behind. Discovery therefore probes each endpoint and drops a candidate only when the probe fails **and** the owning PID is provably dead. A failed probe with a live or unverifiable owner is kept, because a probe can miss a server between `bind()` and `listen()`, and dropping a live session is worse than one wasted connection attempt. A missing socket file is always excluded, since no server can be reached through a path that does not exist.
+
+This filter changes only which endpoints are attempted, never which sessions match. When stdout files match but every endpoint is gone, the command reports that every control endpoint is gone instead of claiming nothing matched, because the two conditions need different operator responses: a wrong filter versus a dead session.
+
+A supplied `--socket-path` must be a non-blank path. An empty or whitespace-only value is refused with exit `1` before any socket is opened, because reading it as "no override" would silently turn a request the caller believed was targeted into a broadcast to every discovered session. This matters most for a `stop` sent with `--yes`, where the broadcast guard would otherwise authorize the request as targeted and the dispatcher would fan out.
+
 ## Options
 
 | Option | Description |
@@ -28,9 +34,9 @@ When `--socket-path` is provided, discovery is skipped and only that socket is t
 | `-h`, `--help` | Show the help message and exit. |
 | `-s SESSION_ID`, `--session_id SESSION_ID` | Target only stdout files whose session ID matches this value. |
 | `-p PID`, `--pid PID` | Target only stdout files whose PID matches this value. |
-| `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`. See [Control handlers](#control-handlers) for payloads, results and errors. |
+| `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`, `stop`. See [Control handlers](#control-handlers) for payloads, results and errors. |
 | `-a ARGS`, `--args ARGS` | JSON object with action-specific arguments. Defaults to `{}`. |
-| `--socket-path SOCKET_PATH` | Send the request directly to this socket path. |
+| `--socket-path SOCKET_PATH` | Send the request directly to this socket path. Must be non-blank; an empty or whitespace-only value is refused with exit `1`. |
 | `--timeout TIMEOUT` | Set the socket connection timeout in seconds. Defaults to `5.0`. |
 | `--json` | Print the raw server response as JSON instead of readable text. Use this for scripts; the default output is for humans. See [Output](#output). |
 
@@ -132,6 +138,7 @@ Handlers are discovered from the live registry, so the accepted action names can
 | `llm_control` | `operation` (must be `force_retry`) | `state: "flag_written"` | `unavailable`, `invalid_operation`, `unsupported_target`, `flag_write_failed`, `not_waiting` |
 | `pause` | `reason` (optional string), `prompt` (optional string), `timeout_seconds` (optional number), `default` (optional `continue` or `interrupt`) | `action`, `session_id`, `pid`, `flag_path`, `state: "pause_requested"`, `message` | `missing session_id`, `missing pid`, `failed to write pause marker: ...` |
 | `soft_interrupt` | `message` (optional string) | `action`, `session_id`, `pid`, `file_path`, `message` | `missing session_id`, `missing pid`, `failed to append inject message: ...` |
+| `stop` | must be empty | `action`, `session_id`, `pid`, `state: "stop_requested"`, `message` | `invalid_payload` when any payload field is supplied, `missing session_id`, `missing pid`, `missing task_folder` |
 
 A handler that rejects a request returns top-level `status: "error"` with an `error` string; the CLI then exits non-zero. A successful response means the handler accepted and performed its own local step, not that the agent has already reacted to it.
 
@@ -184,6 +191,66 @@ topsailai_send_control --session_id SESSION_ID --pid PID \
 ```
 
 The message is queued for the next LLM call; appending it does not prove the agent has consumed it.
+
+### `stop`
+
+Ends the target agent process immediately. The handler accepts the request, the server writes the correlated response frame, and only then does the process exit. The response is delivered first because a caller that never receives it cannot tell a successful stop from a transport failure.
+
+The exit is irreversible, so this command previews by default: without `--yes` it reports the target it would end and sends nothing at all. The preview happens before any socket is opened, because the handler now terminates on any accepted request, so a request sent "to see what happens" would end the process instead of previewing it.
+
+```bash
+# Preview: reports the target, sends nothing.
+topsailai_send_control --session_id SESSION_ID --pid PID --command stop
+
+# Confirmed: ends the process after the response is delivered.
+topsailai_send_control --session_id SESSION_ID --pid PID --command stop --yes
+```
+
+`--yes` is a gate on this command, not a protocol field. It authorizes the send and adds nothing to the payload, because the handler accepts no parameters: reaching the handler is the authorization, and the control socket is a privileged local channel. The human-facing confirmation therefore lives where a person operates, which is this command line.
+
+The payload must be empty. Any key is rejected with `invalid_payload`, including the retired `confirm` key, so a caller cannot believe a value such as a message or a delay was honoured when the process simply exits. `--args` carrying `confirm` is refused locally with a clear message instead of being forwarded to a server rejection.
+
+An accepted request returns `state: "stop_requested"`. There is no dry-run state on the wire, because a preview never reaches the server.
+
+The exit is forced, so no cleanup runs. Three consequences are deliberate:
+
+- The session metadata keeps `status: running` with `end_ts: null`, because an abnormal exit must preserve the on-disk scene instead of rewriting state. That record is the evidence that the process did not finalize.
+- The control socket file is left on disk. It is harmless: a later server removes an existing endpoint before binding, and the activity probe treats a refused connection as not alive.
+- `atexit` handlers do not run, so the session is reclaimed only after the retention window elapses.
+
+`state: "stop_requested"` proves the request was accepted and the process is exiting. It is not a claim about anything the agent did before exiting.
+
+This is not the same as `topsailai runtime stop`, which sends `SIGTERM` to a verified agent process and lets it shut down normally. This control action is a forced exit requested through the agent's own control socket, so it is the one to use when the process must end without waiting for a graceful shutdown.
+
+#### Broadcast requires `--all`
+
+Confirmation and broadcast are separate decisions. `--yes` states *what* the action does; whether it reaches one target or every target is decided by the targeting options. Omitting `--session_id`, `--pid` and `--socket-path` makes discovery return every socket on the host, so a state-changing action with no target would reach every agent at once.
+
+The rule is keyed on the action's effect, not on its name. `heartbeat`, `get_runtime_messages` and `get_session_messages` only observe the target, so they keep working untargeted. Every other action changes state and requires `--all` when no target is named:
+
+```bash
+# Refused: pause with no target would reach every agent on the host.
+topsailai_send_control --command pause
+
+# Accepted: the broadcast is explicitly authorized.
+topsailai_send_control --command pause --all
+
+# Accepted: naming a target already limits the request to that target.
+topsailai_send_control --command pause --session_id my-session
+```
+
+`--all` is mutually exclusive with `--session_id`, `--pid` and `--socket-path`, because naming a target already limits the request to that target. Both refusals happen before target discovery, so a refused request opens no socket and cannot partially succeed.
+
+A blank `--socket-path` is refused rather than treated as omitted, so it can never be authorized as targeted and then dispatched as a broadcast:
+
+```bash
+# Refused: a blank override is a mistake, not a request to broadcast.
+topsailai_send_control --command stop --yes --socket-path ""
+```
+
+The guard and the dispatcher read the override through one normalizer, so "supplied" and "non-blank" are the same fact and the two cannot disagree about the same value.
+
+A dry run needs no `--all`, because it sends nothing. It lists every target it would reach, which is the point of previewing a broadcast. Only `stop` has a dry run, because only `stop` is in the CLI's confirmation list; the other state-changing actions are authorized by naming a target or by `--all`.
 
 ### `get_runtime_messages` and `get_session_messages`
 

@@ -36,6 +36,9 @@ In scope:
 - `tool_call.start` and `tool_call.end` produced by `exec_tool_func()`.
 - `tool_approval.request` and `tool_approval.decision` produced by the ASK branch
   of `with_tool_approval()`.
+- `tool_call.denied` produced by the same approval gate when a call is refused,
+  carrying the arguments the caller tried to use and joining the approval records
+  by `instance_id`.
 - `llm.response.raw` produced by the response-event mixin.
 - `tool_call.warning` produced by the repeated tool-call warning rule.
 - `thought.line_pattern.warning` produced by the thought line-pattern detector.

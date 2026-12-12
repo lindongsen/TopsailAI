@@ -49,11 +49,13 @@ class EventSourceFileHarness:
         self.tool_result = None
         self.approval_result = None
         self.approval_instance_id = None
+        self.denial_error = None
+        self.concurrent_tool_count = 0
         self.model = None
-
         # A streaming request is rejected by the mock provider unless the
-        # scenario supplies chunks, so the default stays non-streaming and
-        # only a scenario that drives a streaming path opts in.
+        # scenario supplies chunks, so the transport follows the chunks: a
+        # scenario that supplies them really drives the streaming path.
+        self.streaming = bool(stream_chunks)
         self.server = create_server(
             MockServerConfig(port=0, reply="bdd reply", stream_chunks=stream_chunks)
         )
@@ -83,11 +85,20 @@ class EventSourceFileHarness:
         reset_event_collector()
 
     def send_llm_request(self) -> None:
-        """Run one real LLM request through the real OpenAI-compatible client."""
+        """Run one real LLM request through the real OpenAI-compatible client.
+
+        ``for_stream`` is a parameter of ``LLMModel.chat()``, not an
+        environment switch read on this path, so the transport is chosen here
+        from the chunks the scenario supplied. A scenario that supplies chunks
+        therefore really exercises the streaming payload shape.
+        """
         from topsailai.ai_base.llm_base import LLMModel
 
         self.model = LLMModel()
-        self.model.chat([{"role": "user", "content": self.prompt_text}])
+        self.model.chat(
+            [{"role": "user", "content": self.prompt_text}],
+            for_stream=self.streaming,
+        )
 
     def interrupt_llm_request(self, exception_type: str) -> None:
         """Run the real chat lifecycle until its interrupt checkpoint raises."""
@@ -132,6 +143,72 @@ class EventSourceFileHarness:
         self.tool_result = exec_tool_func(
             _bdd_tool, {"path": self.tool_argument}, tool_name="bdd_tool"
         )
+
+    def execute_nested_tool(self) -> None:
+        """Run one real tool call that invokes another real tool call.
+
+        The inner call is made from inside the outer tool body, so the records
+        interleave as ``start outer, start inner, end inner, end outer``. This
+        is the shape that makes positional pairing impossible.
+        """
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        def _inner_tool(depth: str = "") -> str:
+            """Return a marker that names the nesting depth it received."""
+            return f"inner {depth}"
+
+        def _outer_tool(label: str = "") -> str:
+            """Invoke the inner tool through the same decorated entry point."""
+            return exec_tool_func(
+                _inner_tool, {"depth": label}, tool_name="bdd_inner_tool"
+            )
+
+        self.tool_result = exec_tool_func(
+            _outer_tool, {"label": "L1"}, tool_name="bdd_outer_tool"
+        )
+
+    def execute_concurrent_tools(self, count: int = 4) -> None:
+        """Run several real tool calls at once through one shared collector.
+
+        Every thread uses the same process-wide collector, which is what the
+        real agent does when it fans out work, so this proves the records of
+        different calls cannot be confused with each other.
+        """
+        import threading
+
+        from topsailai.ai_base.agent_types.tool import exec_tool_func
+
+        errors: list[BaseException] = []
+
+        def _worker(index: int) -> None:
+            """Run one tool call whose name and argument encode its index."""
+
+            def _worker_tool(path: str = "") -> str:
+                """Return a marker that names the worker it belongs to."""
+                return f"worker {index}"
+
+            try:
+                exec_tool_func(
+                    _worker_tool,
+                    {"path": f"{self.tool_argument}-{index}"},
+                    tool_name=f"bdd_worker_{index}",
+                )
+            except BaseException as error:  # noqa: BLE001 - reported below
+                errors.append(error)
+
+        threads = [
+            threading.Thread(target=_worker, args=(index,), daemon=True)
+            for index in range(count)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        if any(thread.is_alive() for thread in threads):
+            raise AssertionError("concurrent tool-call threads did not finish")
+        if errors:
+            raise AssertionError(f"concurrent tool call failed: {errors[0]!r}")
+        self.concurrent_tool_count = count
 
     def approve_tool(self) -> None:
         """Run the real approval ASK branch and approve it from another thread."""
@@ -215,6 +292,100 @@ class EventSourceFileHarness:
         )
         thread.join(timeout=5.0)
         self.approval_instance_id = transport.instances[0].id
+
+    def deny_tool(self) -> None:
+        """Run the real approval ASK branch and deny it from another thread.
+
+        A denied call never reaches ``record_tool_call_events``, so this drives
+        the path where the arguments would otherwise exist nowhere durable.
+        """
+        from topsailai.ai_base.tool_approval import decorator as approval_decorator
+        from topsailai.ai_base.tool_approval.exceptions import ToolApprovalDeniedError
+        from topsailai.ai_base.tool_approval.instance import ApprovalDecision
+        from topsailai.ai_base.tool_approval.transport import ApprovalTransport
+
+        class _RecordingTransport(ApprovalTransport):
+            """Transport that records requests and resolves them on demand."""
+
+            def __init__(self):
+                self.instances = []
+                self.request_ready = threading.Event()
+                self._lock = threading.Lock()
+                self._events = {}
+
+            def send_request(self, instance):
+                """Record the request and signal that it is ready to resolve."""
+                self.instances.append(instance)
+                with self._lock:
+                    self._events[instance.id] = threading.Event()
+                self.request_ready.set()
+
+            def wait_response(self, instance, timeout=None):
+                """Block until the decision is resolved or the timeout expires."""
+                with self._lock:
+                    event = self._events.get(instance.id)
+                if event is None:
+                    return instance.status
+                effective = timeout if timeout is not None else instance.timeout
+                if event.wait(timeout=effective):
+                    return instance.status
+                return instance.STATUS_TIMEOUT
+
+            def on_resolved(self, instance):
+                """Wake the waiter for a resolved instance."""
+                with self._lock:
+                    event = self._events.pop(instance.id, None)
+                if event is not None:
+                    event.set()
+
+            def supports_external_resolution(self):
+                """Allow another thread to deny while the caller waits."""
+                return True
+
+        transport = _RecordingTransport()
+        self.monkeypatch.setattr(
+            approval_decorator, "_get_default_transport", lambda: transport, raising=True
+        )
+        self.monkeypatch.setattr(
+            approval_decorator.ToolApprovalInstance,
+            "decide",
+            lambda self: ApprovalDecision(
+                action=ApprovalDecision.ASK,
+                rule=SimpleNamespace(name="bdd-deny-rule"),
+                timeout=5.0,
+                policy="deny",
+            ),
+            raising=True,
+        )
+
+        from topsailai.ai_base.tool_approval.decorator import with_tool_approval
+
+        def _danger_tool(tool_func, args, tool_name=None, **kwargs):
+            """Stand-in tool body that must never run when approval refuses."""
+            return "denied-run"
+
+        decorated = with_tool_approval(_danger_tool)
+
+        def _deny_later():
+            """Deny the pending request once the transport has it."""
+            if transport.request_ready.wait(timeout=5.0):
+                transport.instances[0].deny()
+
+        thread = threading.Thread(target=_deny_later, daemon=True)
+        thread.start()
+        try:
+            decorated(
+                tool_func=_danger_tool,
+                args={"path": self.tool_argument},
+                tool_name="bdd_danger_tool",
+            )
+        except ToolApprovalDeniedError as error:
+            self.denial_error = error
+        else:
+            raise AssertionError("a denied call must raise ToolApprovalDeniedError")
+        thread.join(timeout=5.0)
+        self.approval_instance_id = transport.instances[0].id
+
 
     def flush(self) -> None:
         """Flush the production collector so the file holds every record."""

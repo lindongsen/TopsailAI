@@ -86,7 +86,7 @@ with mock.patch('topsailai.ai_base.llm_base.LLMModel'):
                 assert not any(tool.startswith(name + '-') for tool in names), name
                 assert not any(tool.startswith(name + '-') for tool in supported), name
         else:
-            assert any(name.startswith('sandbox_tool-') for name in supported)
+            assert any(name.startswith('time_tool-') for name in supported)
         assert all(callable(tool) for tool in agent.runtime.available_tools.values())
         schemas = get_tools_for_chat(agent.runtime.available_tools)
         for prefix, required in (('inject_input-', ['session_id', 'content']),

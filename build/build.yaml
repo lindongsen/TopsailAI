@@ -1,12 +1,15 @@
 topsailai:
-  version: '1.0'
+  # The product version lives in the project-root VERSION file, which is the
+  # single source of truth. This key selects the version scheme only; it never
+  # carries a version number, because a second copy of that fact is what the
+  # VERSION file exists to remove.
+  version_scheme: 'semver-dev'
   python_version: '3.13'
   src:
     include:
       - topsailai/
     exclude:
       - topsailai_server
-      - topsailai_data
     lib_home: '/TopsailAI/src'
   version_file: 'topsailai/version'
   non-src:
@@ -25,13 +28,3 @@ topsailai:
     template: 'build/data/template/postinst'
     params:
       lib_home: '/TopsailAI/src'
-
-topsailai-data:
-  version: '1.0'
-  non-src:
-    'src/topsailai_data/bin/topsailai-data': '/TopsailAI/src/topsailai_data/bin/topsailai-data'
-    'src/topsailai_data/skills': '/TopsailAI/src/topsailai_data/skills'
-  control:
-    template: 'build/data/template/control'
-    params:
-      depends: ''

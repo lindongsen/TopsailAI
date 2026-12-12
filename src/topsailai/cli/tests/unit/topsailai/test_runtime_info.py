@@ -524,8 +524,12 @@ class TestCliWiring:
 
         assert caught.value.code == 0
         output = capsys.readouterr().out
-        assert "logs, info, or stop" in output
-        assert "topsailai runtime info -s SESSION -p PID" in output
+        # argparse wraps help text at the terminal width, so compare on a
+        # whitespace-normalized copy; otherwise adding one action breaks the
+        # assertion even though the action is advertised.
+        normalized = " ".join(output.split())
+        assert "logs, events, info, or stop" in normalized
+        assert "topsailai runtime info -s SESSION -p PID" in normalized
 
     def test_real_entry_point_reports_session_not_found(self, tmp_path: Path):
         """The shipped command emits one JSON document without a real session."""

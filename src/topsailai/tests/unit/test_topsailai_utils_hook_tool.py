@@ -256,3 +256,125 @@ class TestDefaultCmdTimeout:
 
         # Should be at least 1 second and not more than 1 hour
         assert 1 <= DEFAULT_CMD_TIMEOUT <= 3600
+
+
+class TestBoundEnvValue:
+    """Tests for bound_env_value(), the single byte budget for child env values."""
+
+    def test_value_under_budget_is_returned_unchanged(self):
+        """A value that already fits is not rewritten."""
+        from src.topsailai.utils.hook_tool import bound_env_value
+
+        assert bound_env_value("Deploy to prod?") == "Deploy to prod?"
+
+    def test_value_exactly_at_budget_is_returned_unchanged(self):
+        """The boundary itself is inclusive, so no needless truncation happens."""
+        from src.topsailai.utils.hook_tool import bound_env_value
+
+        text = "Q" * 100
+        assert bound_env_value(text, max_bytes=100) == text
+
+    def test_oversized_value_is_truncated_with_visible_marker(self):
+        """An oversized value keeps a marker so the reader knows it was shortened."""
+        from src.topsailai.utils.hook_tool import (
+            bound_env_value, ENV_VALUE_TRUNCATE_SUFFIX,
+        )
+
+        result = bound_env_value("Q" * 500, max_bytes=100)
+        assert result.endswith(ENV_VALUE_TRUNCATE_SUFFIX)
+        assert len(result.encode("utf-8")) <= 100
+
+    def test_budget_is_measured_in_bytes_not_characters(self):
+        """CJK text costs three bytes per character, so a character budget would overflow."""
+        from src.topsailai.utils.hook_tool import bound_env_value
+
+        result = bound_env_value("中" * 1000, max_bytes=300)
+        assert len(result.encode("utf-8")) <= 300
+        # A character-based budget would have allowed 300 characters = 900 bytes.
+        assert len(result) < 300
+
+    def test_truncation_never_splits_a_multibyte_character(self):
+        """A cut inside a multi-byte character must not raise or leave a replacement."""
+        from src.topsailai.utils.hook_tool import bound_env_value
+
+        result = bound_env_value("中" * 100, max_bytes=100)
+        assert "\ufffd" not in result
+        result.encode("utf-8")  # must not raise
+
+    def test_non_string_value_is_returned_unchanged(self):
+        """Only strings are bounded; other types pass through untouched."""
+        from src.topsailai.utils.hook_tool import bound_env_value
+
+        assert bound_env_value(42) == 42
+        assert bound_env_value(None) is None
+
+    def test_default_budget_stays_below_the_kernel_limit(self):
+        """The default must leave room for the rest of the environment block."""
+        from src.topsailai.utils.hook_tool import MAX_ENV_VALUE_BYTES
+
+        # MAX_ARG_STRLEN is 131072 bytes on Linux; stay well under it.
+        assert MAX_ENV_VALUE_BYTES < 131072
+        assert MAX_ENV_VALUE_BYTES > 0
+
+
+class TestCallHookScriptsBoundsEnv:
+    """Tests that call_hook_scripts bounds every value it hands to a child."""
+
+    def test_oversized_env_value_is_bounded_before_launch(self):
+        """An oversized payload must not reach the child, or the launch fails with E2BIG."""
+        from src.topsailai.utils import hook_tool
+
+        with patch.object(hook_tool, 'get_hook_scripts_info') as mock_info, \
+             patch.object(hook_tool, 'build_cmd_parameters') as mock_build, \
+             patch.object(hook_tool.cmd_tool, 'exec_cmd') as mock_exec:
+
+            mock_info.return_value = {'script.py': {}}
+            mock_build.return_value = {'cmd': 'script.py', 'timeout': 30, 'env_keys': []}
+            mock_exec.return_value = (0, 'ok', '')
+
+            hook_tool.call_hook_scripts(
+                'TEST_KEY', env_info={'TOPSAILAI_INPUT_TIPS': 'Q' * 200000})
+
+            sent = mock_exec.call_args.kwargs['env_info']['TOPSAILAI_INPUT_TIPS']
+            assert len(sent.encode('utf-8')) <= hook_tool.MAX_ENV_VALUE_BYTES
+
+    def test_small_env_value_is_forwarded_verbatim(self):
+        """A value under the budget must arrive byte-identical."""
+        from src.topsailai.utils import hook_tool
+
+        with patch.object(hook_tool, 'get_hook_scripts_info') as mock_info, \
+             patch.object(hook_tool, 'build_cmd_parameters') as mock_build, \
+             patch.object(hook_tool.cmd_tool, 'exec_cmd') as mock_exec:
+
+            mock_info.return_value = {'script.py': {}}
+            mock_build.return_value = {'cmd': 'script.py', 'timeout': 30, 'env_keys': []}
+            mock_exec.return_value = (0, 'ok', '')
+
+            hook_tool.call_hook_scripts(
+                'TEST_KEY', env_info={'TOPSAILAI_INPUT_TIPS': 'Deploy to prod?'})
+
+            sent = mock_exec.call_args.kwargs['env_info']['TOPSAILAI_INPUT_TIPS']
+            assert sent == 'Deploy to prod?'
+
+    def test_every_script_receives_the_bounded_value(self):
+        """The bound is applied once and shared, so no script sees the raw payload."""
+        from src.topsailai.utils import hook_tool
+
+        with patch.object(hook_tool, 'get_hook_scripts_info') as mock_info, \
+             patch.object(hook_tool, 'build_cmd_parameters') as mock_build, \
+             patch.object(hook_tool.cmd_tool, 'exec_cmd') as mock_exec:
+
+            mock_info.return_value = {'a.py': {}, 'b.py': {}}
+            mock_build.side_effect = [
+                {'cmd': 'a.py', 'timeout': 30, 'env_keys': []},
+                {'cmd': 'b.py', 'timeout': 30, 'env_keys': []},
+            ]
+            mock_exec.return_value = (0, 'ok', '')
+
+            hook_tool.call_hook_scripts(
+                'TEST_KEY', env_info={'TOPSAILAI_INPUT_TIPS': 'Q' * 200000})
+
+            assert mock_exec.call_count == 2
+            for call in mock_exec.call_args_list:
+                sent = call.kwargs['env_info']['TOPSAILAI_INPUT_TIPS']
+                assert len(sent.encode('utf-8')) <= hook_tool.MAX_ENV_VALUE_BYTES

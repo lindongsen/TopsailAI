@@ -124,11 +124,8 @@ living in a commit message.
 ## Verification commands
 
 ```bash
-cd /work/topsailai-plugins/ai_team
-/TopsailAI/.venv/bin/python -m pytest \
-  tests/test_ai_team_cancel_acceptance.py \
-  tests/test_subagent_stop_acceptance.py \
-  -q --color=no
+cd <framework-source-root>/plugins/tools/ai_team
+make test-unit
 ```
 
-Expected: `7 passed`.
+Expected: the plugin unit suite passes, including the two acceptance files named above.

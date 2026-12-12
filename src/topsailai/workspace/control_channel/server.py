@@ -15,8 +15,10 @@ import atexit
 import logging
 import os
 import socket
+import struct
+import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from topsailai.utils import env_tool
@@ -42,6 +44,84 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BACKLOG = 128
 DEFAULT_TIMEOUT = 30.0
+
+#: Size of the ``struct ucred`` triple (pid, uid, gid) reported by SO_PEERCRED.
+_PEERCRED_STRUCT = "3i"
+
+
+def read_peer_credentials(conn: socket.socket) -> tuple[Optional[int], Optional[int]]:
+    """Return the kernel-reported ``(pid, uid)`` of the connected peer.
+
+    The identity comes from the kernel through ``SO_PEERCRED``, never from the
+    request payload, because a caller-supplied identity can be forged and would
+    make an audit of a destructive action worthless. The value describes the
+    process that opened this connection, so it must be read per connection and
+    never cached on the shared context.
+
+    Platforms without ``SO_PEERCRED`` (for example macOS or Windows) and any
+    socket that cannot report credentials return ``(None, None)``. A missing
+    identity is reported as unknown rather than guessed, so a log line never
+    claims an attribution the kernel did not provide.
+
+    Args:
+        conn: The accepted connection socket.
+
+    Returns:
+        A ``(pid, uid)`` tuple, with ``None`` for each value that is unavailable.
+    """
+    if not hasattr(socket, "SO_PEERCRED"):
+        return None, None
+    try:
+        raw = conn.getsockopt(
+            socket.SOL_SOCKET,
+            socket.SO_PEERCRED,
+            struct.calcsize(_PEERCRED_STRUCT),
+        )
+        pid, uid, _gid = struct.unpack(_PEERCRED_STRUCT, raw)
+    except (OSError, struct.error) as error:
+        logger.warning("Failed to read control channel peer credentials: %s", error)
+        return None, None
+    return pid, uid
+
+
+def _flush_output_streams() -> None:
+    """Flush buffered output and logging handlers before a forced exit.
+
+    Flushing only delivers bytes that were already produced; it never invents
+    state. A failure is logged and never blocks the exit, because the caller has
+    already committed to terminating the process.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception as error:
+            logger.warning("Failed to flush an output stream before exit: %s", error)
+    for handler in logging.getLogger().handlers:
+        try:
+            handler.flush()
+        except Exception as error:
+            logger.warning("Failed to flush a logging handler before exit: %s", error)
+
+
+def terminate_process_now() -> None:
+    """End the responding process immediately, skipping every cleanup path.
+
+    This is the forced-exit primitive behind the ``stop`` control action. It is
+    called only after the correlated response frame has been written, because a
+    caller that never receives the frame cannot distinguish a successful stop
+    from a transport failure.
+
+    ``os._exit`` is an abnormal termination: ``atexit`` handlers do not run, so
+    the session metadata keeps ``running`` with ``end_ts: null`` and the control
+    socket file is left on disk. That is deliberate and matches the project rule
+    that an abnormal exit must preserve the on-disk scene instead of rewriting
+    state. The stale socket is harmless: ``create_unix_socket`` removes an
+    existing endpoint before binding, and the activity probe treats a refused
+    connection as not alive.
+    """
+    _flush_output_streams()
+    logger.warning("Control channel stop requested; terminating process %s now", os.getpid())
+    os._exit(0)
 
 
 def resolve_socket_path(session_id: Optional[str] = None) -> str:
@@ -172,7 +252,22 @@ class ControlServer:
             client_thread.start()
 
     def _handle_connection(self, conn: socket.socket) -> None:
-        """Handle a single client connection until it closes."""
+        """Handle a single client connection until it closes.
+
+        A response may carry ``terminate_process``. The process is ended only
+        after the correlated frame was actually written, because a caller that
+        never receives the frame cannot tell a successful stop from a transport
+        failure. The write side is shut down first so the client observes a clean
+        end of stream instead of a reset.
+
+        The caller identity is read once from the kernel for this connection and
+        attached to a per-connection copy of the shared context. The shared
+        context is never mutated, because it is built once at startup and reused
+        by every connection: writing a peer into it would make every later
+        request report the identity of whichever caller connected last.
+        """
+        caller_pid, caller_uid = read_peer_credentials(conn)
+        context = replace(self.context, caller_pid=caller_pid, caller_uid=caller_uid)
         with conn:
             while not self._stop_event.is_set():
                 try:
@@ -185,13 +280,36 @@ class ControlServer:
                     break
                 if not line:
                     continue
-                response = self._dispatch(line)
+                response = self._dispatch(line, context)
                 encoded = encode_response(response)
                 if not send_bytes(conn, encoded):
                     break
+                if response.terminate_process:
+                    self._shutdown_write_side(conn)
+                    terminate_process_now()
 
-    def _dispatch(self, raw: str) -> ControlResponse:
-        """Decode and dispatch a single raw JSONL line."""
+    @staticmethod
+    def _shutdown_write_side(conn: socket.socket) -> None:
+        """Signal end of stream so the client reads the frame before the exit."""
+        try:
+            conn.shutdown(socket.SHUT_WR)
+        except OSError as error:
+            logger.warning("Failed to shut down the control write side: %s", error)
+
+    def _dispatch(self, raw: str, context: Optional[ControlContext] = None) -> ControlResponse:
+        """Decode and dispatch a single raw JSONL line.
+
+        Args:
+            raw: A single JSONL line received from the client.
+            context: The per-connection context carrying the caller identity.
+                When omitted, the shared context is used, which reports an
+                unknown caller instead of inventing one.
+
+        Returns:
+            The handler response for the decoded request.
+        """
+        if context is None:
+            context = self.context
         try:
             request = decode_request(raw)
         except ControlProtocolError as e:
@@ -200,7 +318,7 @@ class ControlServer:
                 status="error",
                 error=e.message,
             )
-        return self.registry.handle(request, self.context)
+        return self.registry.handle(request, context)
 
 
 @dataclass
