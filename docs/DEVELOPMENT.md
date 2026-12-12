@@ -130,10 +130,11 @@ was just built, so one build produces one string.
 ## Version
 
 The project-root `VERSION` file is the single source of truth for the product
-version, written as `0.x.y`. `pyproject.toml` keeps its own copy because the
-Python packaging toolchain reads that field directly; a test asserts the two are
-equal, so the copy cannot drift. `build/build.yaml` carries no version number and no
-longer decides the scheme, because the build passes `-s` explicitly.
+version, written as `0.x.y`. `pyproject.toml` declares `dynamic = ["version"]`
+instead of carrying a copy, so the packaging metadata has no second answer to
+drift from; a test asserts the declaration and fails if a literal is
+reintroduced. `build/build.yaml` carries no version number and no longer decides
+the scheme, because the build passes `-s` explicitly.
 
 A development build does not consume a version number. It produces
 

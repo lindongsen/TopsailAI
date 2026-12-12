@@ -41,20 +41,35 @@ DOCKER_TAG ?= topsailai:$(PKG_VERSION)
 # changes. It is not a build number, not a release counter, and it is not stored
 # in VERSION or encoded in the tag name. State it only when it differs from 1.
 REVISION ?= 1
-# The version scheme the packager must apply, forwarded as -s. The packager
+# The version scheme a development build must use, forwarded as -s. The packager
 # prefers this over build/build.yaml, so a build never modifies a tracked file
-# to select its own behaviour. Development builds use semver-dev; the release
-# target overrides it with semver-release. An unknown name is rejected by the
-# packager, which prints the accepted list.
-VERSION_SCHEME ?= semver-dev
+# to select its own behaviour. An unknown name is rejected by the packager,
+# which prints the accepted list.
+#
+# Locked with `override` on purpose: `make deb VERSION_SCHEME=semver-release`
+# must not turn a development build into a release. The release path is
+# `make release` and nothing else, so the public targets carry no parameter that
+# decides a release.
+override VERSION_SCHEME := semver-dev
+# The version a development build must produce, derived from VERSION and the
+# commit time. Locked for the same reason: a caller-supplied expectation would
+# make the guard compare the artifact against the caller's own claim, which
+# proves nothing about what was built.
+override EXPECTED_VERSION := $(shell cat $(PROJECT_HOME)/VERSION 2>/dev/null)-0.dev$(shell TZ=UTC git -C $(PROJECT_HOME) show -s --format=%cd --date=format:%Y%m%d%H%M%S HEAD).$(shell git -C $(PROJECT_HOME) rev-parse --short HEAD)
 # The version a release produces: 0.x.y-<revision>. A release changes the
 # version string, not only the tag, because latest pointing at a string that
 # declares itself a development build is worse than no tag at all.
 RELEASE_VERSION = $(shell cat $(PROJECT_HOME)/VERSION 2>/dev/null)-$(REVISION)
-# The version the build must produce. A development build derives it from
-# VERSION and the commit time; the release target overrides it with
-# RELEASE_VERSION so the same guard proves either scheme.
-EXPECTED_VERSION ?= $(shell cat $(PROJECT_HOME)/VERSION 2>/dev/null)-0.dev$(shell TZ=UTC git -C $(PROJECT_HOME) show -s --format=%cd --date=format:%Y%m%d%H%M%S HEAD).$(shell git -C $(PROJECT_HOME) rev-parse --short HEAD)
+# The release target's own channel into the build recipes. These are private:
+# they are not a public interface, they are not documented as one, and a
+# development build ignores them. The release target sets them on the sub-make
+# command line, which is the only place they are ever assigned.
+_RELEASE_SCHEME =
+_RELEASE_EXPECTED =
+# The values the recipes actually use. A development build falls back to the
+# locked development values above; the release target supplies its own.
+_EFFECTIVE_SCHEME = $(if $(_RELEASE_SCHEME),$(_RELEASE_SCHEME),$(VERSION_SCHEME))
+_EFFECTIVE_EXPECTED = $(if $(_RELEASE_EXPECTED),$(_RELEASE_EXPECTED),$(EXPECTED_VERSION))
 # REQUIRE_NEW_SO: 0 = reuse existing .so files (default, recommended)
 #                 1 = force recompilation (debugging only)
 # IMPORTANT: Always use REQUIRE_NEW_SO=0. If packaging fails, analyze the
@@ -70,7 +85,7 @@ DEV_TOOLS ?= $(shell command -v dev-tools 2>/dev/null || echo /usr/local/sbin/de
 
 ## Build the TopsailAI core-agent binary deb package (development build)
 deb:
-	@echo "==> Building TopsailAI deb packages (development build)..."
+	@echo "==> Building TopsailAI deb packages ($(_EFFECTIVE_SCHEME))..."
 	@if [ -z "$(OUTPUT_DIR)" ] || [ "$(OUTPUT_DIR)" = "/" ]; then \
 		echo "ERROR: refusing to clear OUTPUT_DIR [$(OUTPUT_DIR)]" >&2; \
 		exit 1; \
@@ -88,19 +103,20 @@ deb:
 	@# semver-release. The packager reads it from the environment.
 	@# The scheme is passed as -s, which the packager prefers over build.yaml, so
 	@# no build has to modify a tracked file to select its own behaviour. An
-	@# unknown scheme name is rejected by the packager itself.
-	@REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR) -s $(VERSION_SCHEME)
+	@# unknown scheme name is rejected by the packager itself. A development
+	@# build always passes semver-dev, because VERSION_SCHEME is locked; only the
+	@# release target supplies a different value, through the private channel.
+	@REVISION=$(REVISION) REQUIRE_NEW_SO=$(REQUIRE_NEW_SO) $(DEV_TOOLS) deb-build-cython-py3 -p $(PROJECT_HOME) -o $(OUTPUT_DIR) -s $(_EFFECTIVE_SCHEME)
 	@# Fail closed on the artifact's version. The packager is a shared tool from
 	@# another repository, so an older copy silently falls back to its legacy
 	@# bare-timestamp scheme and still exits 0. Comparing the produced version
 	@# against the value derived here from VERSION and the commit time turns that
-	@# silent fallback into a build failure instead of a wrong artifact. This is
-	@# also what keeps the release path honest while the packager has no
-	@# -s/--version_scheme option: it cannot produce 0.x.y-<revision>, so it fails
-	@# here rather than tagging a development string as a release.
+	@# silent fallback into a build failure instead of a wrong artifact. The
+	@# expected value is derived, never supplied by the caller, so the guard
+	@# proves what was built rather than restating what was asked for.
 	@actual="$$(dpkg-deb -f "$$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1)" Version)"; \
-	if [ "$$actual" != "$(EXPECTED_VERSION)" ]; then \
-		echo "ERROR: deb version [$$actual] does not match the contract [$(EXPECTED_VERSION)]." >&2; \
+	if [ "$$actual" != "$(_EFFECTIVE_EXPECTED)" ]; then \
+		echo "ERROR: deb version [$$actual] does not match the contract [$(_EFFECTIVE_EXPECTED)]." >&2; \
 		echo "       The packager did not apply the requested version scheme." >&2; \
 		exit 1; \
 	fi; \
@@ -201,20 +217,19 @@ release:
 		exit 1; \
 	fi
 	@rm -rf $(OUTPUT_DIR)
-	@# Build the package with the release version. The guard inside the deb
-	@# target compares the produced version against EXPECTED_VERSION, which is
-	@# overridden here, so a packager that cannot produce a release version fails
-	@# the build instead of letting a development string be tagged as a release.
-	@# VERSION_SCHEME=semver-release is passed to both sub-makes, and the deb
-	@# recipe forwards it to the packager as -s, which overrides build.yaml. The
-	@# guard in the deb target then compares the produced version against
-	@# EXPECTED_VERSION, so a packager too old to accept -s fails the build
-	@# instead of letting a development string be tagged as a release.
-	@$(MAKE) --no-print-directory deb EXPECTED_VERSION=$(RELEASE_VERSION) VERSION_SCHEME=semver-release
+	@# Build the package with the release version. The release target is the only
+	@# place that supplies a release scheme and a release expectation, and it does
+	@# so through the private _RELEASE_* channel, because the public
+	@# VERSION_SCHEME and EXPECTED_VERSION are locked to the development values.
+	@# The deb recipe forwards the scheme to the packager as -s, which overrides
+	@# build.yaml, and then compares the produced version against the release
+	@# expectation, so a packager that cannot produce a release version fails the
+	@# build instead of letting a development string be tagged as a release.
+	@$(MAKE) --no-print-directory deb _RELEASE_SCHEME=semver-release _RELEASE_EXPECTED=$(RELEASE_VERSION)
 	@# image depends on deb, so it rebuilds the package. It must carry the same
 	@# expected version, or it replaces the release deb with a development one
 	@# and the image is tagged from the wrong string.
-	@$(MAKE) --no-print-directory image EXPECTED_VERSION=$(RELEASE_VERSION) VERSION_SCHEME=semver-release
+	@$(MAKE) --no-print-directory image _RELEASE_SCHEME=semver-release _RELEASE_EXPECTED=$(RELEASE_VERSION)
 	@# A release publishes the immutable sha-<commit> tag and moves latest. The
 	@# tag string is the release version, never a development string.
 	@docker tag $(DOCKER_TAG) topsailai:sha-$(PKG_COMMIT_SHORT)

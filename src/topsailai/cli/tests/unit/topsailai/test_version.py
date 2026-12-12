@@ -106,13 +106,38 @@ class SingleSourceOfTruthTest(unittest.TestCase):
         self.assertEqual(len(parts), 3, f"VERSION is not 0.x.y: {content!r}")
         self.assertTrue(all(part.isdigit() for part in parts), content)
 
-    def test_pyproject_version_matches_version_file(self):
-        """The second copy cannot drift from the single source of truth."""
+    def test_pyproject_declares_a_dynamic_version(self):
+        """The packaging metadata must not carry a second copy of the version.
+
+        A literal ``version`` in ``pyproject.toml`` is a second answer to the
+        same question, and the two answers drift the moment one is edited. The
+        declaration is asserted instead of a value, so the guard fails if a
+        literal is ever reintroduced.
+        """
         import tomllib
 
         with open(os.path.join(PROJECT_ROOT, "pyproject.toml"), "rb") as handle:
-            declared = tomllib.load(handle)["project"]["version"]
-        self.assertEqual(declared, _read_project_file("VERSION"))
+            document = tomllib.load(handle)
+        project = document["project"]
+        self.assertNotIn(
+            "version",
+            project,
+            "pyproject.toml carries a literal version; declare it dynamic instead",
+        )
+        self.assertIn(
+            "version",
+            project.get("dynamic", []),
+            "pyproject.toml must declare 'version' in its dynamic list",
+        )
+        # A dynamic declaration without a source is worse than a literal: the
+        # build still succeeds and silently stamps 0.0.0, so the artifact lies
+        # about its version while every exit code reports success.
+        source = document.get("tool", {}).get("setuptools", {}).get("dynamic", {})
+        self.assertEqual(
+            source.get("version"),
+            {"file": "VERSION"},
+            "pyproject.toml must read the dynamic version from the VERSION file",
+        )
 
     def test_build_yaml_carries_no_version_number(self):
         """A version in the build configuration is a second answer to one question."""
@@ -377,7 +402,7 @@ class VersionRequestScanTest(unittest.TestCase):
         """``--read-doc -v`` names a file, not a version request."""
         self.assertEqual(
             version_module.parse_version_request(
-                ["--read-doc", "-v"], core._VALUE_CONSUMING_OPTIONS
+                ["--read-doc", "-v"], core.value_consuming_options()
             ),
             (False, False),
         )
@@ -385,8 +410,23 @@ class VersionRequestScanTest(unittest.TestCase):
     def test_optional_value_option_does_not_swallow_the_request(self):
         """``-m`` declares ``nargs="?"``, so ``-m -v`` is still a request."""
         self.assertEqual(
-            version_module.parse_version_request(["-m", "-v"], core._VALUE_CONSUMING_OPTIONS),
+            version_module.parse_version_request(["-m", "-v"], core.value_consuming_options()),
             (True, False),
+        )
+
+    def test_format_option_is_derived_from_the_parser(self):
+        """``-f/--format`` consumes a value, so ``-f -v`` is not a request.
+
+        The set is derived from the parser rather than restated in a second
+        list, so a newly declared value-consuming option is covered without a
+        second edit. ``-f`` was missing from the hand-maintained list.
+        """
+        consuming = core.value_consuming_options()
+        self.assertIn("-f", consuming)
+        self.assertIn("--format", consuming)
+        self.assertEqual(
+            version_module.parse_version_request(["-f", "-v"], consuming),
+            (False, False),
         )
 
     def test_json_is_parsed_from_the_raw_arguments(self):
