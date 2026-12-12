@@ -9,7 +9,9 @@
 #
 # Workflow (see topsailai_data note: topsailai-deb-docker-build-guide,
 # Appendix B "Verified Hot-Update Without Rebuilding Image"):
-#   1. make build-deb  ->  $OUTPUT_DIR/topsailai-<ts>.deb (+ topsailai-data-<ts>.deb)
+#   1. make build-deb  ->  $OUTPUT_DIR/topsailai-<ts>.deb
+#                          (+ $DATA_DEB_DIR/topsailai-data-<ts>.deb, built by
+#                          the TopsailAI-Data repository)
 #   2. copy the debs into the container's host shared-folder mount
 #      (host folder auto-syncs into the container, e.g. /data)
 #   3. docker exec <container> dpkg -i /data/<deb> ...
@@ -29,6 +31,7 @@
 #   PROJECT_HOME  - TopsailAI project root            (default: /TopsailAI)
 #   CONTAINER     - target container name             (default: topsailai-1)
 #   OUTPUT_DIR    - deb output directory              (default: $PROJECT_HOME/build/output)
+#   DATA_DEB_DIR  - topsailai-data deb directory      (default: $PROJECT_HOME/src/topsailai_data/build/output)
 #   HOST_MOUNT    - host folder bind-mounted into the container
 #                   (default: auto-detected via docker inspect)
 #   REQUIRE_NEW_SO- force recompilation when set to 1 (default: 0)
@@ -47,6 +50,10 @@ set -euo pipefail
 PROJECT_HOME="${PROJECT_HOME:-/TopsailAI}"
 CONTAINER="${CONTAINER:-topsailai-1}"
 OUTPUT_DIR="${OUTPUT_DIR:-${PROJECT_HOME}/build/output}"
+# topsailai-data packages itself, so its artifacts live in its own build output.
+# They cannot be read from OUTPUT_DIR: `make build-deb` clears that directory
+# before packaging, so a data package placed there never survives the build.
+DATA_DEB_DIR="${DATA_DEB_DIR:-${PROJECT_HOME}/src/topsailai_data/build/output}"
 REQUIRE_NEW_SO="${REQUIRE_NEW_SO:-0}"
 HOST_MOUNT="${HOST_MOUNT:-}"
 
@@ -174,8 +181,9 @@ fi
 # ---------------------------------------------------------------------------
 DEB_CORE=$(ls -t "${OUTPUT_DIR}"/topsailai-[0-9]*.deb 2>/dev/null | head -1 || true)
 # topsailai-data is packaged by its own repository (TopsailAI-Data), so a data
-# deb is optional here: use one when it is present, skip it when it is not.
-DEB_DATA=$(ls -t "${OUTPUT_DIR}"/topsailai-data-[0-9]*.deb 2>/dev/null | head -1 || true)
+# deb is optional here: use one when it is present, skip it when it is not. Only
+# the client package is used; the server package carries no executable.
+DEB_DATA=$(ls -t "${DATA_DEB_DIR}"/topsailai-data-[0-9]*.deb 2>/dev/null | head -1 || true)
 
 [ -n "${DEB_CORE}" ]  || die "no topsailai deb found in ${OUTPUT_DIR}"
 
@@ -184,7 +192,7 @@ log "  ${DEB_CORE}"
 if [ -n "${DEB_DATA}" ]; then
   log "  ${DEB_DATA}"
 else
-  warn "no topsailai-data deb in ${OUTPUT_DIR}; installing the core package only"
+  warn "no topsailai-data deb in ${DATA_DEB_DIR}; installing the core package only"
 fi
 
 # ---------------------------------------------------------------------------
@@ -227,7 +235,12 @@ fi
 # ---------------------------------------------------------------------------
 if [ "${DO_VERIFY}" -eq 1 ]; then
   log "Verifying installed versions ..."
-  CORE_TS=$(basename "${DEB_CORE}" | sed -E 's/^topsailai-([0-9][^.]*)\.deb$/\1/')
+  # The expected version is read from the package itself, not parsed out of the
+  # filename. A filename regex has to encode the version scheme, and it silently
+  # stops matching when the scheme changes: the previous expression only
+  # understood the legacy bare-timestamp name, so every 0.x.y package compared
+  # unequal and the check reported a mismatch that did not exist.
+  CORE_TS=$(dpkg-deb -f "${DEB_CORE}" Version)
 
   INSTALLED_CORE=$(docker exec "${CONTAINER}" dpkg-query -W -f='${Version}' topsailai 2>/dev/null || true)
 
@@ -240,7 +253,7 @@ if [ "${DO_VERIFY}" -eq 1 ]; then
   fi
 
   if [ -n "${DATA_NAME}" ]; then
-    DATA_TS=$(basename "${DEB_DATA}" | sed -E 's/^topsailai-data-([0-9][^.]*)\.deb$/\1/')
+    DATA_TS=$(dpkg-deb -f "${DEB_DATA}" Version)
     INSTALLED_DATA=$(docker exec "${CONTAINER}" dpkg-query -W -f='${Version}' topsailai-data 2>/dev/null || true)
     log "  topsailai-data built=${DATA_TS} installed=${INSTALLED_DATA}"
     if [ "${INSTALLED_DATA}" != "${DATA_TS}" ]; then

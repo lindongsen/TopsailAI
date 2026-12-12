@@ -24,6 +24,14 @@ PROJECT_HOME := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # which lets you inspect the packaged folder structure before install.
 # Example: tree $(OUTPUT_DIR)/.deb/topsailai/TopsailAI/src | head
 OUTPUT_DIR   ?= $(PROJECT_HOME)/build/output
+# Where the topsailai-data packages are read from when staging the image. That
+# project packages itself, so its artifacts live in its own build output, which
+# is a different directory from OUTPUT_DIR. It is a separate variable because
+# `deb` clears OUTPUT_DIR before packaging, so a data package cannot be kept
+# there; pointing the staging step at this directory is what makes the optional
+# data package reachable at all. Override it when the sibling project builds
+# somewhere else.
+DATA_DEB_DIR ?= $(PROJECT_HOME)/src/topsailai_data/build/output
 # The image tag is the deb version, read from the artifact that was just built
 # rather than recomputed. One build gets one string, so an operator can match a
 # running container to an installed package without a lookup table. The
@@ -140,16 +148,21 @@ image: deb
 	@# name. The real version travels as a build argument and an image label, so
 	@# the fixed name never hides which build the image carries.
 	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1) docker/deb-output/topsailai-1.0.deb
-	@# topsailai-data is packaged by its own repository (TopsailAI-Data). Stage its
-	@# deb when one is present; otherwise write an empty placeholder, because the
-	@# Dockerfile COPY fails when the source path is missing. The Dockerfile treats
-	@# an empty file as "not staged" and skips the install.
-	@if ls $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb >/dev/null 2>&1; then \
-		cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb; \
-		echo "==> Staged topsailai-data deb from $(OUTPUT_DIR)"; \
+	@# topsailai-data is packaged by its own repository (TopsailAI-Data), which
+	@# writes its packages to its own build output. Read them from there, never
+	@# from OUTPUT_DIR: `deb` clears OUTPUT_DIR before packaging, so a data
+	@# package placed in OUTPUT_DIR could not survive to this point.
+	@# Only the client package is staged. The glob cannot match the server package
+	@# because "server" is not a digit, and that is deliberate: the server package
+	@# carries no executable, only the skill that documents `serve`, and this image
+	@# runs no server. It depends on the client, so an operator who wants it can
+	@# install it inside the container.
+	@if ls $(DATA_DEB_DIR)/topsailai-data-[0-9]*.deb >/dev/null 2>&1; then \
+		cp -f $$(ls -t $(DATA_DEB_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb; \
+		echo "==> Staged topsailai-data client deb from $(DATA_DEB_DIR)"; \
 	else \
 		: > docker/deb-output/topsailai-data-1.0.deb; \
-		echo "==> No topsailai-data deb in $(OUTPUT_DIR); staged an empty placeholder"; \
+		echo "==> No topsailai-data deb in $(DATA_DEB_DIR); staged an empty placeholder"; \
 	fi
 	@# Resolve the repo-root .env.local symlink to its real file so Docker can COPY it
 	@# (Docker cannot follow symlinks that point outside the build context).

@@ -22,6 +22,13 @@ RUN pip install uv
 # (TopsailAI-Data). COPY fails when a source file is missing, so the Makefile
 # always stages this path, writing an empty placeholder when no data deb exists.
 # An empty file is not a valid package, so the install below is guarded by -s.
+#
+# Only the client package is staged. It installs the binary at
+# /topsailai/bin/topsailai-data, its PATH entry, and the client skill, and its
+# postinst links that skill into the user skill directory and repoints the
+# skill's internal bin link at the installed binary. The server package is not
+# staged: it carries no executable, only the skill that documents `serve`, and
+# this image runs no server.
 COPY docker/deb-output/topsailai-1.0.deb /tmp/topsailai-1.0.deb
 COPY docker/deb-output/topsailai-data-1.0.deb /tmp/topsailai-data-1.0.deb
 
@@ -42,10 +49,13 @@ COPY uv.lock /TopsailAI/uv.lock
 RUN cd /TopsailAI && uv pip install --system -e .
 
 # Set up environment.
-# The topsailai_data bin directory is listed unconditionally: a PATH entry that
-# does not exist is harmless, and it becomes live as soon as the optional data
-# deb is installed.
-ENV PATH="/TopsailAI/src/topsailai/bin:/TopsailAI/src/topsailai_data/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+# /topsailai/bin is the product's own executable directory and is where the
+# topsailai-data client package installs its binary. It is listed
+# unconditionally: a PATH entry that does not exist is harmless, and it becomes
+# live as soon as the optional data package is installed. The package also ships
+# /etc/profile.d/topsailai-data.sh for login shells; this entry is what makes the
+# command visible to the non-login processes the agent actually spawns.
+ENV PATH="/TopsailAI/src/topsailai/bin:/topsailai/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV UV_NO_DEV=1
 ENV PYTHONPATH="/TopsailAI/src/topsailai/cli"
 
@@ -68,13 +78,22 @@ COPY docker/.env.local /root/.topsailai/.env.local
 COPY docker/pause /pause
 RUN chmod +x /pause
 
-# Fix skill internal bin symlink to point to the actual binary location.
-# Guarded because the parent directory only exists when the optional data
-# package is installed; ln fails when its target directory is missing.
+# Verify the data skill's internal bin link resolves.
+# The link itself is owned by the topsailai-data package: its postinst points it
+# at the installed binary. This step only checks the result, because a second
+# copy of the link here is what drifted from the package layout once already. It
+# named a source-tree path that the package no longer installs into, and
+# `ln -sf` would have replaced the correct link with a dangling one while the
+# build still reported success. Guarded because the skill directory only exists
+# when the optional data package is installed.
 RUN if [ -d /TopsailAI/src/topsailai_data/skills/topsailai-data/bin ]; then \
-      ln -sf /TopsailAI/src/topsailai_data/bin/topsailai-data /TopsailAI/src/topsailai_data/skills/topsailai-data/bin/topsailai-data; \
+      test -x /topsailai/bin/topsailai-data \
+        || { echo "ERROR: topsailai-data skill is installed but /topsailai/bin/topsailai-data is missing" >&2; exit 1; }; \
+      test -e /TopsailAI/src/topsailai_data/skills/topsailai-data/bin/topsailai-data \
+        || { echo "ERROR: the data skill bin link does not resolve" >&2; exit 1; }; \
+      echo "topsailai-data skill bin link resolves to /topsailai/bin/topsailai-data"; \
     else \
-      echo "topsailai-data skill bin directory absent; skipping internal symlink"; \
+      echo "topsailai-data skill bin directory absent; skipping the link check"; \
     fi
 
 ENTRYPOINT ["/pause"]
