@@ -18,3 +18,4 @@ docker/deb-output/
 docker/.env.local
 build/output/
 .worktrees/
+*.egg-info/
