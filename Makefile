@@ -245,8 +245,20 @@ release:
 	@$(MAKE) --no-print-directory image _RELEASE_SCHEME=semver-release _RELEASE_EXPECTED=$(RELEASE_VERSION)
 	@# A release publishes the immutable sha-<commit> tag and moves latest. The
 	@# tag string is the release version, never a development string.
-	@docker tag $(DOCKER_TAG) topsailai:sha-$(PKG_COMMIT_SHORT)
-	@docker tag $(DOCKER_TAG) topsailai:latest
+	@# The source is RELEASE_VERSION, not $(DOCKER_TAG). $(DOCKER_TAG) depends on
+	@# PKG_VERSION, which reads the newest deb in OUTPUT_DIR, and a recipe expands
+	@# every $(...) once before its first line runs. Inside this recipe that
+	@# lookup therefore sees OUTPUT_DIR as it was before `deb` wrote anything:
+	@# after `make clean` the tag expanded to the empty string and `docker tag`
+	@# failed with "invalid reference format", and with a stale package present it
+	@# silently tagged a development version. RELEASE_VERSION is derived from
+	@# VERSION and REVISION, so it is known at parse time and cannot be empty.
+	@if ! docker image inspect "topsailai:$(RELEASE_VERSION)" >/dev/null 2>&1; then \
+		echo "ERROR: image topsailai:$(RELEASE_VERSION) was not built; cannot tag it" >&2; \
+		exit 1; \
+	fi
+	@docker tag "topsailai:$(RELEASE_VERSION)" topsailai:sha-$(PKG_COMMIT_SHORT)
+	@docker tag "topsailai:$(RELEASE_VERSION)" topsailai:latest
 	@echo "==> Tagged topsailai:sha-$(PKG_COMMIT_SHORT) and topsailai:latest"
 	@# Annotated, not lightweight: the release record then survives independently
 	@# of the commit.
