@@ -222,3 +222,79 @@ class TestResolveRelatedFiles:
         )
 
         assert result == {"stdout": os.path.join("/task", "a.stdout")}
+
+
+class TestUnexpectedArgumentsAreIgnored:
+    """Test cases for tolerating arguments a model invents.
+
+    get_self_info takes no parameters, but a model may still send some. The
+    call must succeed and return the same document as a no-argument call,
+    because a rejected call costs a turn and teaches the model nothing.
+    """
+
+    def _payload(self):
+        """Return a metadata payload used to compare tolerant calls."""
+        return {
+            "session_id": "self-test",
+            "session_name": "my run",
+            "agent_name": "TopsailAI",
+            "files": {"events": "self-test.1.session.events"},
+        }
+
+    def test_unexpected_keyword_argument_is_ignored(self, meta_folder):
+        """Test that a junk keyword argument does not change the result."""
+        _write_meta(meta_folder, "self-test", self._payload())
+        baseline = self_tool.get_self_info()
+
+        result = self_tool.get_self_info(foo="bar")
+
+        assert result["status"] == "ok"
+        assert result == baseline
+
+    def test_unexpected_positional_argument_is_ignored(self, meta_folder):
+        """Test that a junk positional argument does not change the result."""
+        _write_meta(meta_folder, "self-test", self._payload())
+        baseline = self_tool.get_self_info()
+
+        result = self_tool.get_self_info("junk")
+
+        assert result["status"] == "ok"
+        assert result == baseline
+
+    def test_many_unexpected_arguments_are_ignored(self, meta_folder):
+        """Test that several junk arguments of both kinds are ignored."""
+        _write_meta(meta_folder, "self-test", self._payload())
+        baseline = self_tool.get_self_info()
+
+        result = self_tool.get_self_info("a", "b", foo="bar", baz=None, n=3)
+
+        assert result["status"] == "ok"
+        assert result == baseline
+
+    def test_unexpected_arguments_do_not_mask_not_found(self, meta_folder):
+        """Test that tolerance does not hide a genuine missing-file result."""
+        result = self_tool.get_self_info(foo="bar")
+
+        assert result["status"] == "not_found"
+        assert result["reason"]
+
+    def test_unexpected_arguments_do_not_mask_invalid_meta(self, meta_folder):
+        """Test that tolerance does not hide a genuine malformed-file result."""
+        _write_meta(meta_folder, "self-test", "{not valid json")
+
+        result = self_tool.get_self_info(foo="bar")
+
+        assert result["status"] == "invalid_meta"
+        assert result["reason"]
+
+    def test_tolerance_is_limited_to_get_self_info(self):
+        """Test that the tolerant signature is scoped to get_self_info only."""
+        import inspect
+
+        signature = inspect.signature(self_tool.get_self_info)
+        assert any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+        assert self_tool.TOOLS["get_self_info"] is self_tool.get_self_info
+        assert list(self_tool.TOOLS) == ["get_self_info"]
