@@ -17,3 +17,4 @@ __pycache__/
 docker/deb-output/
 docker/.env.local
 build/output/
+.worktrees/
