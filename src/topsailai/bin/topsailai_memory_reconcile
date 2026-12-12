@@ -16,6 +16,50 @@ sandbox_reexec "${CWD}/$(basename "$0")" "$@"
 run_cli() {
   local target="cli/$1"
   shift
+  # Answer a version request before the subcommand runs. argparse stops at the
+  # first positional argument, so `list -v` would otherwise be dispatched as a
+  # subcommand invocation. No sibling CLI defines -v/--version, and argparse
+  # never accepts an option-looking token as an option value, so this scan
+  # matches argparse everywhere except inputs argparse already rejected: `-s -v`
+  # used to be an error and now reports the version. `--` ends option parsing,
+  # so a positional argument named -v stays a positional argument.
+  #
+  # The version flags are forwarded rather than replaced by a bare `--version`,
+  # because `--json` selects the machine-readable layout and the CLI parses it
+  # from the same raw arguments. Dropping it here made `--version --json` print
+  # the human-readable block, so the documented JSON contract was unreachable
+  # through the user-visible entry point. Only the version flags are forwarded:
+  # passing every argument would run the subcommand instead.
+  local version_args=()
+  local scan_args=("$@")
+  local arg
+  for arg in "${scan_args[@]}"; do
+    case "${arg}" in
+      --)
+        break
+        ;;
+      -v|--version|--json|--json=*)
+        version_args+=("${arg}")
+        ;;
+    esac
+  done
+  if [ ${#version_args[@]} -gt 0 ]; then
+    local has_version=0
+    for arg in "${version_args[@]}"; do
+      case "${arg}" in
+        -v|--version) has_version=1 ;;
+      esac
+    done
+    if [ "${has_version}" = "1" ]; then
+      if [ -x "cli/topsailai_cli" ]; then
+        exec cli/topsailai_cli "${version_args[@]}"
+      else
+        local vrunner="uv run"
+        [ "${UV_NO_DEV}" == "1" ] && vrunner="python"
+        exec ${vrunner} cli/topsailai_cli.py "${version_args[@]}"
+      fi
+    fi
+  fi
   if [ -x "${target}" ]; then
     exec "${target}" "$@"
   else

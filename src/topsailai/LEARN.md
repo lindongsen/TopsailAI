@@ -1724,3 +1724,29 @@ a red manual invocation means the manual invocation is the one with the bad
 environment; and this is the second time in this task that a basetemp property decided
 the result, the first being the foreign-owned ancestry, so the basetemp is a variable
 to state explicitly in every recorded result rather than an incidental detail.
+
+## A build must never modify a tracked file to select its own behaviour
+
+The first attempt at selecting a version scheme rewrote `build/build.yaml` for the
+packager run and restored it from a trap on `EXIT`, `INT`, and `TERM`. It was rejected
+outright, and the rejection is the lesson: a build that edits a tracked file to choose
+its own behaviour is wrong even when the restore is correct, because the file is
+momentarily wrong for every concurrent reader, the correctness of the build now depends
+on a signal handler, and the next person to read the Makefile has to reason about file
+mutation to understand what a build does. A trap makes the corruption unlikely, not
+impossible, and "unlikely" is the wrong standard for a file that decides what version an
+artifact claims.
+
+The correct response to a tool that cannot express a required input is to change the
+tool, not to work around it. That is what happened: the packager gained
+`-s/--version_scheme`, whose value takes precedence over `build.yaml`, and the `deb`
+recipe now passes `-s $(VERSION_SCHEME)` on one line. The workaround was deleted rather
+than kept as a fallback, so there is exactly one way a build selects its scheme.
+
+Two details remain true and worth keeping. The scheme must reach the image sub-make as
+well as the deb sub-make, because `image` depends on `deb` and would otherwise rebuild
+the package with the default scheme, overwriting the release deb and tagging the image
+from the wrong string. And the version guard must compare the produced artifact against
+the derived value, because the packager is a shared tool from another repository and an
+older copy that ignores `-s` silently falls back to its legacy bare-timestamp scheme
+while still exiting 0.

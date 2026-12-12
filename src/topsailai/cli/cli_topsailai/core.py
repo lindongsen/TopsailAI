@@ -54,11 +54,31 @@ from cli_topsailai.projects import (
     print_project_table,
 )
 from cli_topsailai.version import (
-    get_version_string,
+    emit_version,
+    handle_version_request,
+    parse_version_request,
 )
 
 # The build identity comes from the packaging-generated ``version`` record, so
 # this module never hardcodes a version. See ``cli_topsailai.version``.
+
+# Option spellings are declared once and used by both the parser and the
+# raw-argv scans, so a spelling cannot be covered by one and missed by the
+# other.
+_TAIL_LINES_OPTIONS = ("-n", "--tail-lines")
+_READ_DOC_OPTIONS = ("--read-doc",)
+_AGENT_MODE_OPTIONS = ("-m", "--agent-mode")
+
+# Options that consume the following argument. A ``-v`` in that position is
+# another option's value, not a version request, so the version scan must skip
+# it. ``-m/--agent-mode`` is deliberately absent: it declares ``nargs="?"`` and
+# argparse never consumes an option-looking token as a value, so ``-m -v`` is a
+# version request.
+_VALUE_CONSUMING_OPTIONS = _TAIL_LINES_OPTIONS + _READ_DOC_OPTIONS
+
+# The positional scan additionally skips ``-m``, because ``-m raw`` does consume
+# a non-option token and ``raw`` must not be mistaken for a subcommand.
+_POSITIONAL_SKIP_OPTIONS = _VALUE_CONSUMING_OPTIONS + _AGENT_MODE_OPTIONS
 
 # Tracks whether the project scope is showing session-based projects
 # ("sessions") or the managed project list ("managed").
@@ -1753,6 +1773,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     if argv is None:
         argv = []
 
+    # Answer a version request before any dispatch or configuration work, so a
+    # binary with no configuration still reports its version and a version
+    # request never becomes a configuration error. The scan reads the raw
+    # arguments because argparse stops at the first positional argument, so
+    # ``workspace -v`` never reaches the top-level flag set.
+    handle_version_request("topsailai.py", argv, _VALUE_CONSUMING_OPTIONS)
+
     if argv and argv[0] == "runtime":
         from cli_topsailai.runtime_cli import run_runtime_cli
 
@@ -1821,7 +1848,7 @@ def main(argv: Optional[List[str]] = None) -> None:
             skip_next = False
             continue
         if arg.startswith("-"):
-            if arg in ("--read-doc", "-n", "--tail-lines", "-m", "--agent-mode"):
+            if arg in _POSITIONAL_SKIP_OPTIONS:
                 skip_next = True
             continue
         first_positional = arg
@@ -2269,8 +2296,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         parser.print_help()
         sys.exit(0)
     if args.version:
-        print(f"{parser.prog} {get_version_string()}")
-        sys.exit(0)
+        # The raw-argv scan above already answered every version request, so
+        # this branch is unreachable in practice. It stays as a fallback for a
+        # caller that builds a namespace directly, and it emits the same
+        # document so the two paths cannot diverge.
+        emit_version("topsailai.py", as_json=parse_version_request(argv)[1])
 
     # Backward-compatible deprecated options.
     if args.workspace:
