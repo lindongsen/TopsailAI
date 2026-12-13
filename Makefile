@@ -155,7 +155,7 @@ deb:
 #
 # ARCHIVE_DIR has no default, so this target refuses to run without one.
 archive:
-	@bash $(PROJECT_HOME)/scripts/archive-artifacts.sh \
+	@bash $(PROJECT_HOME)/build/archive-artifacts.sh \
 		--deb-dir $(OUTPUT_DIR) \
 		--archive-root "$(ARCHIVE_DIR)" \
 		--project topsailai
@@ -294,7 +294,7 @@ release:
 	@# appearance of a record. Deliberately not written as $(MAKE), because make
 	@# executes a recipe line containing $(MAKE) even under -n, so a dry run would
 	@# really archive.
-	@bash $(PROJECT_HOME)/scripts/archive-artifacts.sh \
+	@bash $(PROJECT_HOME)/build/archive-artifacts.sh \
 		--deb-dir $(OUTPUT_DIR) \
 		--archive-root $(RELEASE_ARCHIVE_ROOT) \
 		--project topsailai || exit 1
