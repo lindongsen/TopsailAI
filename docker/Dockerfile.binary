@@ -60,14 +60,21 @@ ENV UV_NO_DEV=1
 ENV PYTHONPATH="/TopsailAI/src/topsailai/cli"
 
 # Set up TopsailAI home: .env symlink + .env.local copy + skill symlink.
-# The data skill symlink is created only when the optional data package is
-# installed, so the image never carries a dangling skill link.
+# The data skill symlink is created by the topsailai-data package's own postinst,
+# which resolves the same product home this image uses. It is repeated here as an
+# idempotent assertion so the image fails loudly when the package reported a
+# successful install but left no skill link. The guard keys on dpkg's record, not
+# on the skill directory: the data package is optional, so an absent directory is
+# a legitimate state, while a package that claims to be installed but has no
+# skill is a broken build.
 RUN mkdir -p /root/.topsailai/skill && \
     ln -sf /TopsailAI/src/topsailai/env_template /root/.topsailai/.env && \
-    if [ -d /TopsailAI/src/topsailai_data/skills/topsailai-data ]; then \
-      ln -sf /TopsailAI/src/topsailai_data/skills/topsailai-data /root/.topsailai/skill/topsailai-data; \
+    if dpkg-query -s topsailai-data 2>/dev/null | grep -q '^Status: install ok installed'; then \
+      test -d /topsailai/skills/topsailai-data \
+        || { echo "ERROR: topsailai-data is installed but /topsailai/skills/topsailai-data is missing" >&2; exit 1; }; \
+      ln -sfn /topsailai/skills/topsailai-data /root/.topsailai/skill/topsailai-data; \
     else \
-      echo "topsailai-data skill not installed; skipping its skill symlink"; \
+      echo "topsailai-data package not installed; skipping its skill symlink"; \
     fi
 
 # Copy local .env.local into the container (staged by Makefile build-docker,
@@ -84,16 +91,23 @@ RUN chmod +x /pause
 # copy of the link here is what drifted from the package layout once already. It
 # named a source-tree path that the package no longer installs into, and
 # `ln -sf` would have replaced the correct link with a dangling one while the
-# build still reported success. Guarded because the skill directory only exists
-# when the optional data package is installed.
-RUN if [ -d /TopsailAI/src/topsailai_data/skills/topsailai-data/bin ]; then \
+# build still reported success. Guarded on dpkg's record because the data package
+# is optional; when it is installed, every link in the chain must resolve or the
+# build fails instead of shipping an image whose skill cannot run.
+RUN if dpkg-query -s topsailai-data 2>/dev/null | grep -q '^Status: install ok installed'; then \
       test -x /topsailai/bin/topsailai-data \
-        || { echo "ERROR: topsailai-data skill is installed but /topsailai/bin/topsailai-data is missing" >&2; exit 1; }; \
-      test -e /TopsailAI/src/topsailai_data/skills/topsailai-data/bin/topsailai-data \
+        || { echo "ERROR: topsailai-data is installed but /topsailai/bin/topsailai-data is missing" >&2; exit 1; }; \
+      test -L /topsailai/skills/topsailai-data/bin/topsailai-data \
+        || { echo "ERROR: the data skill bin entry is not a symlink" >&2; exit 1; }; \
+      test -e /topsailai/skills/topsailai-data/bin/topsailai-data \
         || { echo "ERROR: the data skill bin link does not resolve" >&2; exit 1; }; \
+      test -L /root/.topsailai/skill/topsailai-data \
+        || { echo "ERROR: the data skill is not linked into /root/.topsailai/skill" >&2; exit 1; }; \
+      /topsailai/skills/topsailai-data/bin/topsailai-data --version >/dev/null \
+        || { echo "ERROR: the data skill bin link does not execute" >&2; exit 1; }; \
       echo "topsailai-data skill bin link resolves to /topsailai/bin/topsailai-data"; \
     else \
-      echo "topsailai-data skill bin directory absent; skipping the link check"; \
+      echo "topsailai-data package not installed; skipping the link check"; \
     fi
 
 ENTRYPOINT ["/pause"]
