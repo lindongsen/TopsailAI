@@ -21,6 +21,7 @@ description: |
   - "one session runs several agents, how do I tell them apart"
   - "where is the usage data broken down by model" / "per-model token totals"
   - "add, update, or remove a model in the model registry" (`topsailai models`)
+  - "is this session still alive" / "is that agent still running" (control-channel probe)
 ---
 
 # TopsailAI Agent Worker
@@ -91,6 +92,7 @@ Use this skill when the user wants to:
 - Read one session's runtime record, or one specific agent's record by PID when a
   session runs several agents concurrently.
 - Find usage statistics broken down by model.
+- Check whether a session is still alive, or prove it can still do work.
 
 ## Launch workflow
 
@@ -437,11 +439,101 @@ Use the right command for the question:
 | What is this one agent doing? | `topsailai runtime info -s SESSION_ID -p PID` |
 | Which PIDs belong to this session? | `topsailai workspace list --json` |
 | What did this agent print? | `topsailai runtime logs -s SESSION_ID -p PID` |
+| Is this session alive? | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"agent.models"}' --json` — see "Answering \"is this session alive?\"" |
 
 `session info --include-runtime` always queries the session process, so its own
 `runtime` never carries a worker's data. Reaching a worker's runtime requires
 `runtime info -s SESSION_ID -p <worker-pid>`. Do not read the per-model or
 per-agent counters out of `session info`: it reports conversation totals only.
+
+## Answering "is this session alive?"
+
+Answer this question with one control-channel round trip, before any process,
+namespace, container, or log inspection. The control channel is answered by the
+agent process itself, so a successful reply proves the agent is running and
+serving; nothing else you can read proves that.
+
+```bash
+topsailai runtime control call_instruction -s SESSION_ID -p PID \
+  -a '{"instruction":"agent.models"}' --json
+```
+
+Read `delivery_state` and `response.status`:
+
+- `control_acknowledged` with `response.status: ok` — alive. Report it and stop.
+- `timeout`, `unavailable`, `endpoint_missing`, or `control_rejected` — the
+  process is gone or predates the instruction. Only now investigate why.
+
+`agent.models` is the cheapest instruction that returns real content, so a
+reply also proves the agent can still execute work rather than merely hold a
+socket open. `ctx.history` and `get_session_messages` work too but return much
+more data.
+
+### What is not liveness evidence
+
+- `status: running` / `is_running: true` in `topsailai workspace list --json`
+  and `topsailai session info` come from stored metadata. A session that
+  finished its turn and is waiting for input keeps reporting `running`
+  indefinitely, so this field cannot distinguish "working" from "idle" from
+  "died without cleanup".
+- A stale `stdout` or `events` mtime means only that nothing was written. An
+  agent waiting at `>>> Your Turn` writes nothing for days and is perfectly
+  healthy.
+- A live PID proves a process exists, not that it is the agent, not that it
+  serves, and not that it can do work.
+
+### When the PID is a sandbox PID
+
+The `pid` in the session record is the PID **inside the agent's own PID
+namespace**, which is what the control channel is keyed by. On the host that
+number belongs to an unrelated kernel thread, so `ps -p PID` and `/proc/PID`
+describe the wrong process and appear to prove the session is dead. Never
+conclude anything from a host lookup of a sandbox PID.
+
+If you genuinely need the host process, map it instead of guessing:
+
+```bash
+grep '^NSpid' /proc/<host-pid>/status   # NSpid: <host-pid> <sandbox-pid>
+```
+
+Find the host PID by matching the session id in the process command line, then
+confirm the second `NSpid` value equals the reported `pid`. Do this only when
+the question is about host resources; it is never needed to answer liveness.
+
+### Escalation order
+
+Cheapest and most decisive first, and stop as soon as the question is answered:
+
+1. Control-channel round trip (above).
+2. `topsailai runtime info -s SESSION_ID -p PID` for the runtime record.
+3. `topsailai runtime logs -s SESSION_ID -p PID -n 50` for recent output.
+4. Process, namespace, container, or cgroup inspection — only when the first
+   three are unavailable, or when the question has become "which host process
+   is this and what does it own".
+
+A liveness question answered by step 1 must not reach step 4. Reaching step 4
+first is the failure this section exists to prevent: it costs many tool calls,
+produces evidence that contradicts the truth, and ends at the same answer step 1
+gives in one call.
+
+### Proving it can still do work
+
+Liveness and capability are separate claims. If the user needs proof the agent
+can still act, not merely answer, send one probe and confirm a new turn ran:
+
+```bash
+topsailai runtime send -s SESSION_ID -p PID -m 'probe'
+```
+
+Then confirm the turn actually happened: `turn_total_count` and
+`llm_request_count` increase, and `stdout` gains a new `>>> Your Turn` block.
+`delivery_state: injection_queued` alone means the message was accepted, not
+that the agent consumed it.
+
+A `channel_reason: pipe_not_held` result means the session FIFO is missing or
+was replaced, so delivery fell back to the injection file. The agent recreates
+its FIFO on the next turn; this is not a fault, but it explains a `send` that
+appears to do nothing.
 
 ## Environment variables
 
