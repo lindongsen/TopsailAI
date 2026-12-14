@@ -67,12 +67,12 @@ ENV PYTHONPATH="/TopsailAI/src/topsailai/cli"
 # on the skill directory: the data package is optional, so an absent directory is
 # a legitimate state, while a package that claims to be installed but has no
 # skill is a broken build.
-RUN mkdir -p /root/.topsailai/skill && \
+RUN mkdir -p /root/.topsailai/skills && \
     ln -sf /TopsailAI/src/topsailai/env_template /root/.topsailai/.env && \
     if dpkg-query -s topsailai-data 2>/dev/null | grep -q '^Status: install ok installed'; then \
       test -d /topsailai/skills/topsailai-data \
         || { echo "ERROR: topsailai-data is installed but /topsailai/skills/topsailai-data is missing" >&2; exit 1; }; \
-      ln -sfn /topsailai/skills/topsailai-data /root/.topsailai/skill/topsailai-data; \
+      ln -sfn /topsailai/skills/topsailai-data /root/.topsailai/skills/topsailai-data; \
     else \
       echo "topsailai-data package not installed; skipping its skill symlink"; \
     fi
@@ -101,8 +101,8 @@ RUN if dpkg-query -s topsailai-data 2>/dev/null | grep -q '^Status: install ok i
         || { echo "ERROR: the data skill bin entry is not a symlink" >&2; exit 1; }; \
       test -e /topsailai/skills/topsailai-data/bin/topsailai-data \
         || { echo "ERROR: the data skill bin link does not resolve" >&2; exit 1; }; \
-      test -L /root/.topsailai/skill/topsailai-data \
-        || { echo "ERROR: the data skill is not linked into /root/.topsailai/skill" >&2; exit 1; }; \
+      test -L /root/.topsailai/skills/topsailai-data \
+        || { echo "ERROR: the data skill is not linked into /root/.topsailai/skills" >&2; exit 1; }; \
       /topsailai/skills/topsailai-data/bin/topsailai-data --version >/dev/null \
         || { echo "ERROR: the data skill bin link does not execute" >&2; exit 1; }; \
       echo "topsailai-data skill bin link resolves to /topsailai/bin/topsailai-data"; \
