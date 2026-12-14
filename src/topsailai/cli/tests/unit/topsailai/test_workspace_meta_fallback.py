@@ -235,3 +235,73 @@ def test_completed_filter_and_json_fields_are_unchanged(tmp_path, monkeypatch):
         "completed", "driver", "created_at", "project_workspace", "hostname",
         "metafile", "last_stats", "runtime", "session_status",
     }
+
+
+def test_namespace_local_pid_resolves_through_control_socket(tmp_path, monkeypatch):
+    """A sandboxed session mints a generation from its host PID.
+
+    The recorded PID is namespace-local, so the direct ``/proc`` relation probe
+    names an unrelated process. The control socket is addressed by filename and
+    only the owning process answers it, so it resolves the host PID instead.
+    """
+    write_meta(tmp_path, pid=11)
+    rows = make_rows(tmp_path, ["sample.11.session.stdout"])
+    evidence = rows[0]["path"]
+    # The recorded PID resolves to a kernel thread that does not hold the file,
+    # while the host PID does.
+    relation = Mock(side_effect=lambda pid, path: pid == 4242)
+    identity = Mock(side_effect=lambda pid: (pid, 555000 + pid))
+    monkeypatch.setattr(log_files, "is_process_holding_file", relation)
+    monkeypatch.setattr(agent_launch_process, "_process_identity", identity)
+    monkeypatch.setattr(core, "_namespace_pid_candidates", Mock(return_value=[11, 4242]))
+    monkeypatch.setattr(
+        "cli_topsailai.process_liveness.socket_heartbeat_alive",
+        Mock(return_value=True),
+    )
+
+    formatting.enrich_workspace_rows(rows, str(tmp_path))
+    item = core._workspace_json_item(rows[0], 1)
+
+    assert item["process_generation"] == 559242
+    identity.assert_called_once_with(4242)
+
+
+def test_ambiguous_namespace_pid_without_socket_answers_no_generation(
+        tmp_path, monkeypatch):
+    """A bare ``NSpid`` match never mints a generation on its own.
+
+    A kernel thread and the real agent can both report the same inner value, so
+    the heartbeat is what decides. When the socket does not answer, the row stays
+    unverifiable instead of borrowing an unrelated process.
+    """
+    write_meta(tmp_path, pid=11)
+    rows = make_rows(tmp_path, ["sample.11.session.stdout"])
+    relation = Mock(side_effect=lambda pid, path: pid == 4242)
+    identity = Mock(return_value=(4242, 5554242))
+    monkeypatch.setattr(log_files, "is_process_holding_file", relation)
+    monkeypatch.setattr(agent_launch_process, "_process_identity", identity)
+    monkeypatch.setattr(core, "_namespace_pid_candidates", Mock(return_value=[11, 4242]))
+    monkeypatch.setattr(
+        "cli_topsailai.process_liveness.socket_heartbeat_alive",
+        Mock(return_value=False),
+    )
+
+    formatting.enrich_workspace_rows(rows, str(tmp_path))
+    item = core._workspace_json_item(rows[0], 1)
+
+    assert item["process_generation"] is None
+    identity.assert_not_called()
+
+
+def test_namespace_resolution_requires_a_session_identity(monkeypatch):
+    """Without a session identity the resolver refuses instead of guessing.
+
+    The candidates include the recorded PID itself, which on this host is an
+    unrelated kernel thread, so a bare match must not be accepted.
+    """
+    candidates = Mock(return_value=[11, 4242])
+    monkeypatch.setattr(core, "_namespace_pid_candidates", candidates)
+
+    assert core._resolve_namespace_host_pid(11, "", "/tmp/x") is None
+    assert core._resolve_namespace_host_pid(11, None, "/tmp/x") is None
+    candidates.assert_not_called()

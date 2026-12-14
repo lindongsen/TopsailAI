@@ -1522,6 +1522,72 @@ def _print_workspace_table(
         print(f"  {task_dir}")
 
 
+def _resolve_namespace_host_pid(
+        namespace_pid: int, session_id: Optional[str], evidence_path: str,
+) -> Optional[int]:
+    """Resolve a namespace-local PID to the host PID that owns this session.
+
+    An agent confined by a PID namespace records its own namespace-local PID in
+    its metadata and in its stdout filename, so resolving that number in this
+    namespace can name an unrelated process. This helper scans the process table
+    for processes whose ``NSpid`` chain ends at *namespace_pid* and returns the
+    one that is provably this session's writer.
+
+    A candidate is accepted only when it both holds *evidence_path* and answers
+    the session control socket heartbeat. The heartbeat is the namespace-agnostic
+    authority: the socket is addressed by filename and only the owning process
+    answers it, so an unrelated process that merely shares the recorded number
+    cannot be mistaken for the writer. Without a usable session identity the
+    answer is ``None``, because a bare ``NSpid`` match is ambiguous: a kernel
+    thread and the real agent can both report the same inner value.
+    """
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    if type(namespace_pid) is not int or namespace_pid <= 0:
+        return None
+    from cli_topsailai.log_files import is_process_holding_file
+    from cli_topsailai.process_liveness import socket_heartbeat_alive
+
+    candidates = _namespace_pid_candidates(namespace_pid)
+    for candidate in candidates:
+        if not is_process_holding_file(candidate, evidence_path):
+            continue
+        if socket_heartbeat_alive(session_id, namespace_pid) is True:
+            return candidate
+    return None
+
+
+def _namespace_pid_candidates(namespace_pid: int) -> List[int]:
+    """Return host PIDs whose ``NSpid`` chain ends at *namespace_pid*.
+
+    ``NSpid`` lists the PID as seen from each namespace level, outermost first,
+    so the last field is the innermost value. A process outside any nested
+    namespace reports a single field and is therefore only a candidate when it
+    equals the recorded number itself.
+    """
+    candidates: List[int] = []
+    try:
+        entries = os.listdir(os.sep + "proc")
+    except OSError:
+        return candidates
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(os.path.join(os.sep, "proc", entry, "status"),
+                      encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.startswith("NSpid:"):
+                        continue
+                    fields = line.split()
+                    if len(fields) > 1 and fields[-1] == str(namespace_pid):
+                        candidates.append(int(entry))
+                    break
+        except OSError:
+            continue
+    return candidates
+
+
 def _workspace_json_item(file_info: dict, index: int,
                          runtime: Optional[dict] = None,
                          session_status: Optional[dict] = None) -> dict:
@@ -1562,6 +1628,23 @@ def _workspace_json_item(file_info: dict, index: int,
         identity = _process_identity(evidence_pid)
         if identity is not None:
             generation = identity[1]
+    elif (_row_owns_filename(file_info) and type(evidence_pid) is int
+            and isinstance(evidence_path, str)):
+        # The recorded PID is the writer's own, which is namespace-local when the
+        # agent runs inside a PID namespace, so resolving it in this namespace can
+        # name an unrelated process. The session control socket is the authority
+        # that survives that boundary: it is addressed by filename, answered only
+        # by the process that owns the session, and it never depends on a PID
+        # meaning the same thing on both sides. A candidate host PID is therefore
+        # accepted only when it both holds this row's evidence file and answers
+        # the heartbeat, so an unrelated process that merely shares the recorded
+        # number cannot mint a generation.
+        host_pid = _resolve_namespace_host_pid(
+            evidence_pid, file_info.get("session_id"), evidence_path)
+        if host_pid is not None:
+            identity = _process_identity(host_pid)
+            if identity is not None:
+                generation = identity[1]
     observation = file_info.get("driver_observation")
     driver = None
     if observation is not None:

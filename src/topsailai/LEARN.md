@@ -1750,3 +1750,32 @@ from the wrong string. And the version guard must compare the produced artifact 
 the derived value, because the packager is a shared tool from another repository and an
 older copy that ignores `-s` silently falls back to its legacy bare-timestamp scheme
 while still exiting 0.
+## A namespace-local PID resolved in the host namespace names an unrelated process, and a portable existence check makes it worse
+
+Trigger: a sandboxed agent (`pnut` with `[namespaces] pid = true`) reported `unknown`
+through the cluster while demonstrably alive. The agent writes `os.getpid()` into its own
+metadata and stdout filename, which is namespace-local (`NSpid: 3522043 11`), and the
+consumer resolved that number in the host namespace, where `/proc/11` is `rcu_tasks_trace`,
+a kernel thread that never exits.
+
+The proposed repair was to drop the `/proc` descriptor check and use a portable "does this
+PID exist" probe instead. Measured, that is strictly worse: `pid_state(11)` returns `alive`
+and `os.kill(11, 0)` succeeds, so the honest `unknown` becomes a false `alive` that can
+never expire, because the kernel thread sharing the number never dies. The check was never
+"does this PID exist"; it was "does this exact process hold this exact file", which is the
+ownership proof behind `process_generation`.
+
+Action: keep the ownership check and add a namespace-agnostic authority beside it. The
+session control socket is addressed by filename and only the owning process answers it, so
+`socket_heartbeat_alive()` already answered `True` for the broken session before any change.
+Resolve the host PID by scanning `NSpid` chains, but accept a candidate only when it both
+holds the row's evidence file and the heartbeat succeeds; without a session identity, refuse.
+
+Why this prevents recurrence: a bare `NSpid` match is ambiguous by construction — measured,
+inner value 11 matched both the kernel thread and the real agent — so any resolver that
+trusts the match alone can mint a generation for the wrong process. The disambiguation must
+come from a channel that does not depend on the PID meaning the same thing on both sides.
+Two traps made this hard to see: the failure reads as a liveness defect rather than an
+identity defect, and the portable probe that "fixes" it returns a confident wrong answer
+instead of an error, so no test that only asserts "the session is reported alive" can
+distinguish the two.
