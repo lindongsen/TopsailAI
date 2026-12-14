@@ -393,7 +393,12 @@ def test_install_mounts_are_dropped_when_the_workspace_provides_them(
     """
     repo = tmp_path / "ws"
     repo.mkdir()
-    (repo / ".git").mkdir()
+    # A real repository, not an empty ".git" directory: git does not treat an
+    # empty directory as a repository boundary, so it walks up and reports the
+    # checkout that happens to contain the temporary tree. The workspace would
+    # then resolve to that outer repository and this test would assert about a
+    # path the fixture never created.
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
     bin_dir = _make_install_tree(repo)
     template = tmp_path / "pnut.toml"
     template.write_text(
