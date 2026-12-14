@@ -11,6 +11,7 @@ from pathlib import Path
 import stat
 from typing import Callable, Literal
 
+from cli_topsailai import process_liveness
 from cli_topsailai.log_files import parse_stdout_filename
 
 
@@ -101,21 +102,38 @@ def _check_directory(task_dir: Path, *, missing_code: str) -> None:
 
 
 def probe_process(pid: int) -> ProcessState:
-    """Use signal zero only on POSIX; fail closed on unsupported platforms."""
+    """Delegate liveness to the declared authority; classify denial separately.
+
+    ``process_liveness.pid_state()`` is this project's single authority for
+    "does this process exist". It reads ``/proc/<pid>/stat`` so an exited but
+    unreaped child is reported DEAD instead of ALIVE, and it rejects
+    non-positive PIDs instead of signalling a process group. This module used
+    to call ``os.kill(pid, 0)`` directly, which is the very probe that module
+    was written to retire.
+
+    ``os.kill`` is still consulted, but only to classify a result that is
+    already UNKNOWN as a permission denial rather than a silent unknown. It
+    never decides aliveness, so the zombie and process-group defects cannot
+    return through this path.
+    """
     if os.name != "posix":
         # Windows os.kill(pid, 0) is not a portable harmless liveness probe.
         return ProcessState.UNKNOWN
+    state = process_liveness.pid_state(pid)
+    if state is process_liveness.ProcessState.ALIVE:
+        return ProcessState.ALIVE
+    if state is process_liveness.ProcessState.DEAD:
+        return ProcessState.DEAD
+    # pid_state() reports UNKNOWN when the process cannot be inspected.
+    # Distinguish that from "cannot tell" so _observe() keeps raising
+    # permission_denied instead of degrading to unsupported_transport.
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return ProcessState.DEAD
     except PermissionError as exc:
         raise RuntimeTargetError("permission_denied", "Process inspection denied") from exc
-    except (OverflowError, ValueError, NotImplementedError):
-        return ProcessState.UNKNOWN
-    except OSError:
-        return ProcessState.UNKNOWN
-    return ProcessState.ALIVE
+    except (OSError, ValueError, OverflowError, NotImplementedError):
+        pass
+    return ProcessState.UNKNOWN
 
 
 def _observe(pid: int, process_probe: Callable[[int], ProcessState]) -> ProcessState:
@@ -127,6 +145,27 @@ def _observe(pid: int, process_probe: Callable[[int], ProcessState]) -> ProcessS
     if state not in (ProcessState.ALIVE, ProcessState.DEAD):
         raise RuntimeTargetError("unsupported_transport", "Process state cannot be verified")
     return state
+
+
+def _probe_pid(record: RuntimeTarget, pid_resolver) -> int:
+    """Resolve the caller-visible PID without changing the probe contract.
+
+    The record keeps its namespace-local PID because that value owns the file
+    names. A runtime caller may provide a resolver for the process identity it
+    must inspect. Failure to prove that identity is stale-target evidence, not
+    permission to probe an unrelated process with the same numeric PID.
+    """
+    if pid_resolver is None:
+        return record.pid
+    try:
+        resolved = pid_resolver(record.pid, record.session_id, str(record.stdout_path))
+    except Exception as exc:
+        raise RuntimeTargetError(
+            "stale_target", "Session process identity cannot be verified") from exc
+    if type(resolved) is not int or resolved <= 0:
+        raise RuntimeTargetError(
+            "stale_target", "Session process identity cannot be verified")
+    return resolved
 
 
 _STDOUT_SUFFIXES = {".session.stdout": False, ".task.stdout": True}
@@ -173,6 +212,7 @@ def resolve_runtime_target(
     pid: int | None = None,
     process_probe: Callable[[int], ProcessState] = probe_process,
     is_task: bool = False,
+    pid_resolver=None,
 ) -> RuntimeTarget:
     """Resolve exactly one living session, never by age or endpoint presence.
 
@@ -181,7 +221,8 @@ def resolve_runtime_target(
     and a task agent is reachable only when the caller asks for that kind
     explicitly. The two kinds are never mixed in one resolution, because a
     session and its task child can both be alive under the same session ID and
-    the same PID would then be ambiguous.
+    the same PID would then be ambiguous. ``pid_resolver`` may translate that
+    recorded PID only for process inspection; file identity remains unchanged.
     """
     if session_id is None and pid is None:
         raise RuntimeTargetError("usage_error", "A session or PID selector is required")
@@ -208,7 +249,8 @@ def resolve_runtime_target(
         code = "target_mismatch" if mismatch else "target_not_found"
         raise RuntimeTargetError(code, "No exact session/PID target matches")
     alive = [record for record in matches
-             if _observe(record.pid, process_probe) is ProcessState.ALIVE]
+             if _observe(_probe_pid(record, pid_resolver), process_probe)
+             is ProcessState.ALIVE]
     if not alive:
         raise RuntimeTargetError("stale_target", "Matching session processes have exited")
     if len(alive) != 1:
@@ -220,8 +262,9 @@ def revalidate_runtime_target(
     target: RuntimeTarget,
     *,
     process_probe: Callable[[int], ProcessState] = probe_process,
+    pid_resolver=None,
 ) -> None:
-    """Recheck original evidence and the same PID without target rediscovery."""
+    """Recheck original evidence and its proven process without rediscovery."""
     task_dir = _absolute_path(target.task_dir)
     stdout_path = _absolute_path(target.stdout_path)
     if stdout_path.parent != task_dir:
@@ -230,7 +273,7 @@ def revalidate_runtime_target(
     record = _session_record(stdout_path, task_dir, is_task=target.is_task)
     if record is None or (record.session_id, record.pid) != (target.session_id, target.pid):
         raise RuntimeTargetError("stale_target", "Original session evidence has changed")
-    if _observe(target.pid, process_probe) is ProcessState.DEAD:
+    if _observe(_probe_pid(record, pid_resolver), process_probe) is ProcessState.DEAD:
         raise RuntimeTargetError("stale_target", "Original session process has exited")
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import errno
 import os
+from dataclasses import dataclass
 from enum import Enum
 from typing import List, Optional
 
@@ -158,48 +159,57 @@ def _connection_refused(error: Exception) -> bool:
     cause = error.__cause__
     return getattr(cause, "errno", None) == errno.ECONNREFUSED
 
-def socket_heartbeat_alive(
+@dataclass(frozen=True)
+class HeartbeatObservation:
+    """One control-channel liveness answer and its kernel peer PID."""
+
+    alive: Optional[bool]
+    peer_pid: Optional[int] = None
+
+
+def observe_socket_heartbeat(
     session_id: str, pid: object, *, home: Optional[str] = None,
     timeout: float = HEARTBEAT_TIMEOUT_SECONDS,
-) -> Optional[bool]:
-    """Probe one session control socket with a bounded heartbeat.
-
-    This is the first-priority liveness method: a live control channel answers
-    for the process that owns it, which is stronger and far cheaper than
-    scanning the process table or every open descriptor.
-
-    A successful heartbeat means the session is alive. The answering identity is
-    deliberately not compared with the PID embedded in the socket filename: the
-    channel is what proves the session is in use, and a session that answers is
-    never a deletable leftover even when its recorded PID differs.
-
-    Returns:
-        ``True`` when the endpoint answered, ``False`` when the endpoint is
-        provably gone, and ``None`` when the socket is absent or the answer
-        cannot be trusted. ``None`` means the caller must fall back to the
-        process-table probe instead of treating an unanswerable question as
-        absence.
-    """
+) -> HeartbeatObservation:
+    """Probe one session control socket and retain its kernel peer identity."""
     if not session_id or not _valid_pid(pid):
-        return None
+        return HeartbeatObservation(None)
     base = home or get_topsailai_home()
     socket_path = os.path.join(
         base, "workspace", "task", f"{session_id}.{pid}.session.sock"
     )
     if not os.path.exists(socket_path):
-        return None
+        return HeartbeatObservation(None)
     from cli_topsailai.runtime_control import ControlDeliveryError, send_to_control
 
     try:
-        send_to_control(socket_path, "heartbeat", {}, timeout=timeout)
+        result = send_to_control(socket_path, "heartbeat", {}, timeout=timeout)
     except ControlDeliveryError as error:
         # A refused connection proves the listener is gone. The transport
         # classifies by errno, so this check never depends on locale text.
         if _connection_refused(error):
-            return False
-        return None
-    # A correlated ok response is proof that a live process owns this channel.
-    return True
+            return HeartbeatObservation(False)
+        return HeartbeatObservation(None)
+    # A correlated ok response proves liveness. ``peer_pid`` is kernel-reported
+    # when supported and already mapped into this caller's PID namespace.
+    peer_pid = getattr(result, "peer_pid", None)
+    if type(peer_pid) is not int or peer_pid <= 0:
+        peer_pid = None
+    return HeartbeatObservation(True, peer_pid)
+
+
+def socket_heartbeat_alive(
+    session_id: str, pid: object, *, home: Optional[str] = None,
+    timeout: float = HEARTBEAT_TIMEOUT_SECONDS,
+) -> Optional[bool]:
+    """Return the established three-state heartbeat liveness answer.
+
+    The structured peer identity stays available through
+    :func:`observe_socket_heartbeat`; this compatibility wrapper preserves the
+    boolean contract used by cleanup and status callers.
+    """
+    return observe_socket_heartbeat(
+        session_id, pid, home=home, timeout=timeout).alive
 
 
 def _candidate_liveness(session_id: str, pid: Optional[int], base: str) -> str:

@@ -10,8 +10,8 @@ from pathlib import Path
 import time
 
 from cli_topsailai import (
-    log_files, runtime_channel, runtime_control, runtime_logs, runtime_pipe,
-    runtime_target,
+    log_files, pid_namespace, runtime_channel, runtime_control, runtime_logs,
+    runtime_pipe, runtime_target,
 )
 
 MESSAGE_LIMIT = 1024 * 1024
@@ -178,6 +178,25 @@ def _pipe_path(target) -> str:
     return log_files._build_pipe_path(str(target.task_dir), target.session_id, target.pid)
 
 
+def _request_pid_resolver(namespace_resolver):
+    """Re-prove one identity and expose only the latest verified PID.
+
+    Initial selection and revalidation must make independent observations so a
+    PID reused between them cannot inherit the first answer. The channel choice
+    then consumes the result of the immediately preceding revalidation instead
+    of starting a third identity race.
+    """
+    latest = {"pid": None}
+
+    def resolve(pid, session_id, evidence_path):
+        """Resolve afresh and retain the result for the channel decision."""
+        latest["pid"] = namespace_resolver(pid, session_id, evidence_path)
+        return latest["pid"]
+
+    resolve.latest = latest
+    return resolve
+
+
 def _channel_response(decision) -> dict:
     """Publish the transport decision and the facts behind it.
 
@@ -275,6 +294,7 @@ def execute_runtime_request(
     socket_path_builder=None,
     pipe_probe=None,
     lock_query=None,
+    namespace_resolver=None,
 ) -> RuntimeResult:
     """Validate, select, revalidate and deliver once; host interrupts propagate.
 
@@ -287,6 +307,10 @@ def execute_runtime_request(
     """
     target = None
     action = request.action if isinstance(request, RuntimeRequest) and isinstance(request.action, str) else ""
+    resolver = namespace_resolver
+    if resolver is None and process_probe is runtime_target.probe_process:
+        resolver = pid_namespace.resolve_namespace_host_pid
+    request_pid_resolver = _request_pid_resolver(resolver) if resolver is not None else None
     try:
         payload = _validate(request, control_actions or runtime_control.get_control_actions)
         if request.action == "logs":
@@ -297,21 +321,25 @@ def execute_runtime_request(
                                  "log_read", response=tail.response())
         target = runtime_target.resolve_runtime_target(
             task_dir, session_id=session_id, pid=pid, process_probe=process_probe,
-            is_task=request.is_task)
+            is_task=request.is_task, pid_resolver=request_pid_resolver)
         if request.action == "control" and request.control_action == "get_session_messages":
             payload.setdefault("session_id", target.session_id)
-        runtime_target.revalidate_runtime_target(target, process_probe=process_probe)
+        runtime_target.revalidate_runtime_target(
+            target, process_probe=process_probe, pid_resolver=request_pid_resolver)
         if request.action == "send":
             # The transport is chosen from the observed target, not assumed. A
             # busy agent holds no descriptor on its own input pipe, so writing
             # to that pipe would leave the message with no reader; the durable
             # injection queue is the transport it will actually read.
+            probe_pid = (
+                request_pid_resolver.latest["pid"]
+                if request_pid_resolver is not None else target.pid)
             decision = (
                 runtime_channel.ChannelDecision(runtime_channel.CHANNEL_PIPE,
                                                 runtime_channel.REASON_FORCED_PIPE)
                 if request.channel == runtime_channel.CHANNEL_PIPE
                 else runtime_channel.select_channel(
-                    pid=target.pid, pipe_path=_pipe_path(target),
+                    pid=probe_pid, pipe_path=_pipe_path(target),
                     session_id=target.session_id,
                     pipe_probe=pipe_probe or log_files.is_process_holding_file,
                     lock_query=lock_query))

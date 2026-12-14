@@ -2,13 +2,21 @@
 
 from dataclasses import FrozenInstanceError
 import errno
+import os
 from pathlib import Path
 import socket
 from types import SimpleNamespace
+import time
 
 import pytest
 
+from cli_topsailai import process_liveness as pl
 from cli_topsailai import runtime_target as rt
+
+# A PID at or above kernel.pid_max can never be allocated, so it is an absent
+# process on every host. The suite previously used 123, which is a live kernel
+# worker on this host and made the expectation host-dependent.
+ABSENT_PID = 4194304
 
 
 def alive(_pid):
@@ -158,24 +166,86 @@ def test_permissions_and_unexpected_io(monkeypatch, tmp_path):
 @pytest.mark.parametrize("failure", [ProcessLookupError(), PermissionError(),
     OSError(errno.EIO, "io"), OverflowError(), ValueError(), NotImplementedError(), None])
 def test_default_probe(monkeypatch, failure):
-    """Use an isolated os stand-in, checking only signal zero."""
+    """Liveness comes from the authority; os.kill only classifies denial.
+
+    The probe used to let ``os.kill(pid, 0)`` decide aliveness, which reported
+    an exited but unreaped child as ALIVE and let a non-positive PID signal a
+    process group. It now delegates to ``process_liveness.pid_state()`` and
+    consults ``os.kill`` only to tell a permission denial apart from an
+    uninspectable process.
+    """
     calls = []
     def kill(pid, sig):
-        """Record the safe probe and inject an observation result."""
+        """Record the denial-classification probe and inject a result."""
         calls.append((pid, sig))
         if failure is not None:
             raise failure
     monkeypatch.setattr(rt, "os", SimpleNamespace(name="posix", kill=kill))
-    if isinstance(failure, PermissionError):
-        expect_error("permission_denied", 4, rt.probe_process, 123)
-    else:
-        expected = rt.ProcessState.ALIVE if failure is None else rt.ProcessState.UNKNOWN
-        if isinstance(failure, ProcessLookupError):
-            expected = rt.ProcessState.DEAD
-        assert rt.probe_process(123) is expected
-    assert calls == [(123, 0)]
+    # ABSENT_PID cannot exist, so the authority reports DEAD and os.kill is
+    # never consulted: aliveness is no longer decided by the signal probe.
+    assert rt.probe_process(ABSENT_PID) is rt.ProcessState.DEAD
+    assert calls == []
+    # A live process is reported ALIVE by the authority, also without os.kill.
+    assert rt.probe_process(os.getpid()) is rt.ProcessState.ALIVE
+    assert calls == []
+    # Non-POSIX still fails closed before either probe runs.
     monkeypatch.setattr(rt, "os", SimpleNamespace(name="nt"))
-    assert rt.probe_process(123) is rt.ProcessState.UNKNOWN
+    assert rt.probe_process(ABSENT_PID) is rt.ProcessState.UNKNOWN
+    assert calls == []
+
+
+def test_default_probe_classifies_permission_denial(monkeypatch):
+    """An uninspectable process is reported as a denial, not a silent unknown."""
+    def kill(pid, sig):
+        """Record the denial-classification probe."""
+        calls.append((pid, sig))
+        raise PermissionError(errno.EPERM, "denied")
+    calls = []
+    monkeypatch.setattr(rt, "os", SimpleNamespace(name="posix", kill=kill))
+    # ABSENT_PID cannot exist, so the authority returns DEAD and no denial is raised.
+    assert rt.probe_process(ABSENT_PID) is rt.ProcessState.DEAD
+    assert calls == []
+    # Force the UNKNOWN branch: the authority cannot inspect, and os.kill
+    # reports EPERM, which must surface as permission_denied.
+    monkeypatch.setattr(rt.process_liveness, "pid_state", lambda pid: pl.ProcessState.UNKNOWN)
+    expect_error("permission_denied", 4, rt.probe_process, ABSENT_PID)
+    assert calls == [(ABSENT_PID, 0)]
+
+
+def test_default_probe_keeps_unknown_when_denial_is_not_provable(monkeypatch):
+    """A non-denial failure stays UNKNOWN instead of being read as death."""
+    def kill(pid, sig):
+        """Record the probe and inject a non-denial failure."""
+        calls.append((pid, sig))
+        raise OSError(errno.EIO, "io")
+    calls = []
+    monkeypatch.setattr(rt, "os", SimpleNamespace(name="posix", kill=kill))
+    monkeypatch.setattr(rt.process_liveness, "pid_state", lambda pid: pl.ProcessState.UNKNOWN)
+    assert rt.probe_process(ABSENT_PID) is rt.ProcessState.UNKNOWN
+    assert calls == [(ABSENT_PID, 0)]
+
+
+def test_default_probe_reports_zombie_as_dead():
+    """An exited but unreaped child is DEAD, which os.kill(pid, 0) cannot see."""
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().split(") ", 1)[1].split()[0]
+            except OSError:
+                state = ""
+            if state == "Z":
+                break
+            time.sleep(0.01)
+        assert state == "Z", "expected an unreaped zombie for the negative control"
+        # The old probe answered ALIVE here; the authority answers DEAD.
+        assert rt.probe_process(pid) is rt.ProcessState.DEAD
+    finally:
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
 
 
 def test_revalidate(tmp_path):
@@ -199,6 +269,48 @@ def test_revalidate(tmp_path):
     outside = rt.RuntimeTarget("a", 1, tmp_path.parent / "a.1.session.stdout", tmp_path)
     expect_error("stale_target", 3, rt.revalidate_runtime_target,
                  outside, process_probe=alive)
+
+
+def test_target_liveness_uses_resolved_pid_without_widening_probe(tmp_path):
+    """Selection and revalidation probe the proven caller-visible process."""
+    stdout = record(tmp_path, "sandbox", 11)
+    observed = []
+
+    def process_probe(pid):
+        """Retain the established one-argument probe contract."""
+        observed.append(pid)
+        return rt.ProcessState.ALIVE
+
+    def resolver(pid, session_id, evidence_path):
+        """Map the recorded namespace PID while preserving file identity."""
+        assert (pid, session_id, evidence_path) == (
+            11, "sandbox", str(stdout))
+        return 3522043
+
+    target = rt.resolve_runtime_target(
+        tmp_path, session_id="sandbox", process_probe=process_probe,
+        pid_resolver=resolver)
+    rt.revalidate_runtime_target(
+        target, process_probe=process_probe, pid_resolver=resolver)
+    assert target.pid == 11
+    assert observed == [3522043, 3522043]
+
+
+def test_target_liveness_fails_closed_when_pid_cannot_be_proved(tmp_path):
+    """An unresolved namespace identity never falls back to a colliding PID."""
+    record(tmp_path, "sandbox", 11)
+    called = []
+
+    def process_probe(pid):
+        """A failed identity proof must stop before liveness probing."""
+        called.append(pid)
+        return rt.ProcessState.ALIVE
+
+    expect_error(
+        "stale_target", 3, rt.resolve_runtime_target,
+        tmp_path, session_id="sandbox", process_probe=process_probe,
+        pid_resolver=lambda *args: None)
+    assert called == []
 
 
 def test_endpoint_validation(tmp_path):

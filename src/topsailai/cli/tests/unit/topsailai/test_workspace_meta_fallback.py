@@ -14,6 +14,7 @@ from cli_topsailai import (
     core,
     formatting,
     log_files,
+    pid_namespace,
     session_driver,
     session_info,
     session_meta,
@@ -253,10 +254,10 @@ def test_namespace_local_pid_resolves_through_control_socket(tmp_path, monkeypat
     identity = Mock(side_effect=lambda pid: (pid, 555000 + pid))
     monkeypatch.setattr(log_files, "is_process_holding_file", relation)
     monkeypatch.setattr(agent_launch_process, "_process_identity", identity)
-    monkeypatch.setattr(core, "_namespace_pid_candidates", Mock(return_value=[11, 4242]))
+    monkeypatch.setattr(pid_namespace, "namespace_pid_candidates", Mock(return_value=[11, 4242]))
     monkeypatch.setattr(
-        "cli_topsailai.process_liveness.socket_heartbeat_alive",
-        Mock(return_value=True),
+        "cli_topsailai.process_liveness.observe_socket_heartbeat",
+        Mock(return_value=Mock(alive=True, peer_pid=None)),
     )
 
     formatting.enrich_workspace_rows(rows, str(tmp_path))
@@ -280,10 +281,10 @@ def test_ambiguous_namespace_pid_without_socket_answers_no_generation(
     identity = Mock(return_value=(4242, 5554242))
     monkeypatch.setattr(log_files, "is_process_holding_file", relation)
     monkeypatch.setattr(agent_launch_process, "_process_identity", identity)
-    monkeypatch.setattr(core, "_namespace_pid_candidates", Mock(return_value=[11, 4242]))
+    monkeypatch.setattr(pid_namespace, "namespace_pid_candidates", Mock(return_value=[11, 4242]))
     monkeypatch.setattr(
-        "cli_topsailai.process_liveness.socket_heartbeat_alive",
-        Mock(return_value=False),
+        "cli_topsailai.process_liveness.observe_socket_heartbeat",
+        Mock(return_value=Mock(alive=False, peer_pid=None)),
     )
 
     formatting.enrich_workspace_rows(rows, str(tmp_path))
@@ -300,7 +301,7 @@ def test_namespace_resolution_requires_a_session_identity(monkeypatch):
     unrelated kernel thread, so a bare match must not be accepted.
     """
     candidates = Mock(return_value=[11, 4242])
-    monkeypatch.setattr(core, "_namespace_pid_candidates", candidates)
+    monkeypatch.setattr(pid_namespace, "namespace_pid_candidates", candidates)
 
     assert core._resolve_namespace_host_pid(11, "", "/tmp/x") is None
     assert core._resolve_namespace_host_pid(11, None, "/tmp/x") is None

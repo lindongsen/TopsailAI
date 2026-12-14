@@ -8,6 +8,7 @@ import json
 import math
 import socket
 import stat
+import struct
 import time
 import uuid
 from dataclasses import dataclass
@@ -36,11 +37,12 @@ def build_socket_path(task_folder: str, session_id: str, pid: str) -> str:
 
 @dataclass(frozen=True)
 class ControlDeliveryResult:
-    """A correlated acknowledgement, not proof of final business completion."""
+    """A correlated acknowledgement plus optional kernel peer identity."""
 
     request_id: str
     response: dict
     delivery_unknown: bool = False
+    peer_pid: int | None = None
 
 
 class ControlDeliveryError(Exception):
@@ -60,6 +62,25 @@ class ControlDeliveryError(Exception):
 def _new_socket():
     """Create one socket through a module-local testing seam."""
     return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+
+def _peer_pid(sock) -> int | None:
+    """Return the kernel-reported server PID visible to this caller.
+
+    Linux maps ``SO_PEERCRED`` through the caller's PID namespace, so the value
+    is directly usable whether this client runs on the host or beside the agent
+    inside one container. Unsupported platforms and test doubles return
+    ``None`` without affecting control delivery.
+    """
+    if not hasattr(socket, "SO_PEERCRED") or not hasattr(sock, "getsockopt"):
+        return None
+    try:
+        raw = sock.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        pid, _uid, _gid = struct.unpack("3i", raw)
+    except (OSError, struct.error, TypeError, ValueError):
+        return None
+    return pid if type(pid) is int and pid > 0 else None
 
 
 def _lstat(path):
@@ -120,7 +141,7 @@ def _invalid(message, request_id, response=None):
                                 True, response)
 
 
-def _decode(frame, request_id):
+def _decode(frame, request_id, peer_pid=None):
     """Validate a complete UTF-8 object response and exact correlation."""
     try:
         response = json.loads(frame.decode("utf-8"))
@@ -135,10 +156,10 @@ def _decode(frame, request_id):
     if response["status"] == "error":
         raise ControlDeliveryError("control request rejected", "control_rejected",
                                    6, request_id, False, response)
-    return ControlDeliveryResult(request_id, response)
+    return ControlDeliveryResult(request_id, response, peer_pid=peer_pid)
 
 
-def _receive(sock, deadline, request_id):
+def _receive(sock, deadline, request_id, peer_pid=None):
     """Read a bounded complete JSONL frame, counting even skipped blank lines."""
     buffer = bytearray()
     total = 0
@@ -158,7 +179,7 @@ def _receive(sock, deadline, request_id):
             frame, _, tail = buffer.partition(b"\n")
             buffer = bytearray(tail)
             if frame.strip():
-                return _decode(frame, request_id)
+                return _decode(frame, request_id, peer_pid)
 
 
 def _validate(socket_path, action, payload, timeout):
@@ -220,13 +241,14 @@ def send_to_control(socket_path, action, payload, *, timeout=5.0):
         _operation(lambda: sock.settimeout(_remaining(deadline, request_id, False)),
                    deadline, request_id, False)
         _operation(lambda: sock.connect(str(path)), deadline, request_id, False)
+        peer_pid = _peer_pid(sock)
         _operation(lambda: sock.settimeout(_remaining(deadline, request_id, False)),
                    deadline, request_id, False)
         # Arm uncertainty only after the final pre-send budget check.
         _remaining(deadline, request_id, False)
         sent = True
         _operation(lambda: sock.sendall(data), deadline, request_id, sent)
-        return _receive(sock, deadline, request_id)
+        return _receive(sock, deadline, request_id, peer_pid)
     except BaseException as exc:
         primary = exc
         raise

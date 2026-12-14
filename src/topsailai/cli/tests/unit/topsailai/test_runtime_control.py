@@ -2,6 +2,7 @@
 
 import errno
 import json
+import os
 import socket
 import stat
 import threading
@@ -297,7 +298,10 @@ def test_real_fixture_socket(tmp_path, monkeypatch, status):
     thread.start()
     try:
         if status == 'ok':
-            assert transport.send_to_control(path, 'plugin', {}).response['status'] == 'ok'
+            result = transport.send_to_control(path, 'plugin', {})
+            assert result.response['status'] == 'ok'
+            if hasattr(socket, 'SO_PEERCRED'):
+                assert result.peer_pid == os.getpid()
         else:
             with pytest.raises(transport.ControlDeliveryError) as caught:
                 transport.send_to_control(path, 'plugin', {})

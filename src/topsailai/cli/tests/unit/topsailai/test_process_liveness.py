@@ -161,6 +161,49 @@ class TestPortableFallback(unittest.TestCase):
             self.assertIs(pid_state(4242), ProcessState.UNKNOWN)
 
 
+
+class TestHeartbeatObservation(unittest.TestCase):
+    """Pin structured peer identity without changing the legacy bool API."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="heartbeat-")
+        self.task_dir = os.path.join(self.home, "workspace", "task")
+        os.makedirs(self.task_dir)
+        self.session_id = "session"
+        self.pid = 11
+        self.socket_path = os.path.join(
+            self.task_dir, f"{self.session_id}.{self.pid}.session.sock")
+        Path(self.socket_path).touch()
+
+    def tearDown(self):
+        os.unlink(self.socket_path)
+        os.rmdir(self.task_dir)
+        os.rmdir(os.path.join(self.home, "workspace"))
+        os.rmdir(self.home)
+
+    def test_observation_keeps_kernel_peer_pid(self):
+        """A successful transport exposes its caller-visible server PID."""
+        result = type("Result", (), {"peer_pid": 3522043})()
+        with patch("cli_topsailai.runtime_control.send_to_control",
+                   return_value=result):
+            observed = process_liveness.observe_socket_heartbeat(
+                self.session_id, self.pid, home=self.home)
+            legacy = process_liveness.socket_heartbeat_alive(
+                self.session_id, self.pid, home=self.home)
+        self.assertTrue(observed.alive)
+        self.assertEqual(observed.peer_pid, 3522043)
+        self.assertIs(legacy, True)
+
+    def test_invalid_peer_pid_is_not_published(self):
+        """A malformed transport identity never reaches target resolution."""
+        result = type("Result", (), {"peer_pid": True})()
+        with patch("cli_topsailai.runtime_control.send_to_control",
+                   return_value=result):
+            observed = process_liveness.observe_socket_heartbeat(
+                self.session_id, self.pid, home=self.home)
+        self.assertTrue(observed.alive)
+        self.assertIsNone(observed.peer_pid)
+
 class TestSessionLiveness(unittest.TestCase):
     """Pin the per-session answer derived from every stdout candidate."""
 
