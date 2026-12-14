@@ -127,6 +127,13 @@ make clean
 `DOCKER_TAG` sets the image tag and defaults to the version of the package that
 was just built, so one build produces one string.
 
+`DATA_DEB_DIR` sets where the optional `topsailai-data` package is read from and
+defaults to `src/topsailai_data/build/output`. It is a separate directory because
+that project packages itself, and because `deb` clears `OUTPUT_DIR` before
+packaging, so a data package placed there could not survive the build. Only the
+client package is staged into the image; the server package carries no
+executable, only the skill that documents `serve`, and the image runs no server.
+
 ## Version
 
 The project-root `VERSION` file is the single source of truth for the product

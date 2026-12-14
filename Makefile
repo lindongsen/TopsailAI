@@ -24,6 +24,29 @@ PROJECT_HOME := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # which lets you inspect the packaged folder structure before install.
 # Example: tree $(OUTPUT_DIR)/.deb/topsailai/TopsailAI/src | head
 OUTPUT_DIR   ?= $(PROJECT_HOME)/build/output
+
+# Archive root. Deliberately no default: a silent default turns "forgot to pass
+# it" into "archived somewhere nobody knows", which is the same as not
+# archiving. An empty value fails instead.
+#
+# The archive lives outside every checkout, because a build directory is scratch
+# space and `git clean -xdf` deletes untracked files. The script refuses a path
+# inside a worktree, so this cannot be pointed at one by accident.
+ARCHIVE_DIR   ?=
+# The root a release archives into. /opt rather than /srv: / is the system disk
+# (92G, 15G free) and filling it breaks apt, journald and /tmp, while /opt is
+# the data disk (377G, 38G free) where a full disk only stops builds. The
+# archive also sits on the same filesystem as the source, so one rsync migrates
+# both and the archive cannot be left behind on an old machine.
+RELEASE_ARCHIVE_ROOT ?= /opt/artifacts
+# Where the topsailai-data packages are read from when staging the image. That
+# project packages itself, so its artifacts live in its own build output, which
+# is a different directory from OUTPUT_DIR. It is a separate variable because
+# `deb` clears OUTPUT_DIR before packaging, so a data package cannot be kept
+# there; pointing the staging step at this directory is what makes the optional
+# data package reachable at all. Override it when the sibling project builds
+# somewhere else.
+DATA_DEB_DIR ?= $(PROJECT_HOME)/src/topsailai_data/build/output
 # The image tag is the deb version, read from the artifact that was just built
 # rather than recomputed. One build gets one string, so an operator can match a
 # running container to an installed package without a lookup table. The
@@ -81,7 +104,7 @@ REQUIRE_NEW_SO ?= 0
 # the tool lives elsewhere.
 DEV_TOOLS ?= $(shell command -v dev-tools 2>/dev/null || echo /usr/local/sbin/dev-tools)
 
-.PHONY: deb image release build-deb build-docker clean help
+.PHONY: deb image release build-deb build-docker clean help archive deb-archive
 
 ## Build the TopsailAI core-agent binary deb package (development build)
 deb:
@@ -124,6 +147,22 @@ deb:
 	@echo "==> Done. deb packages are in $(OUTPUT_DIR)/"
 	@ls -lh $(OUTPUT_DIR)/*.deb
 
+## Archive the packages already in OUTPUT_DIR
+# Separate from `deb` on purpose: a development build carries a timestamped
+# version, so archiving every one of them would accumulate a directory per
+# build. A release archives, and an operator who wants a development build kept
+# can ask for it.
+#
+# ARCHIVE_DIR has no default, so this target refuses to run without one.
+archive:
+	@bash $(PROJECT_HOME)/build/archive-artifacts.sh \
+		--deb-dir $(OUTPUT_DIR) \
+		--archive-root "$(ARCHIVE_DIR)" \
+		--project topsailai
+
+## Build the package and archive it in one step
+deb-archive: deb archive
+
 ## Compatibility alias: existing callers invoke build-deb
 build-deb: deb
 
@@ -140,16 +179,21 @@ image: deb
 	@# name. The real version travels as a build argument and an image label, so
 	@# the fixed name never hides which build the image carries.
 	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1) docker/deb-output/topsailai-1.0.deb
-	@# topsailai-data is packaged by its own repository (TopsailAI-Data). Stage its
-	@# deb when one is present; otherwise write an empty placeholder, because the
-	@# Dockerfile COPY fails when the source path is missing. The Dockerfile treats
-	@# an empty file as "not staged" and skips the install.
-	@if ls $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb >/dev/null 2>&1; then \
-		cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb; \
-		echo "==> Staged topsailai-data deb from $(OUTPUT_DIR)"; \
+	@# topsailai-data is packaged by its own repository (TopsailAI-Data), which
+	@# writes its packages to its own build output. Read them from there, never
+	@# from OUTPUT_DIR: `deb` clears OUTPUT_DIR before packaging, so a data
+	@# package placed in OUTPUT_DIR could not survive to this point.
+	@# Only the client package is staged. The glob cannot match the server package
+	@# because "server" is not a digit, and that is deliberate: the server package
+	@# carries no executable, only the skill that documents `serve`, and this image
+	@# runs no server. It depends on the client, so an operator who wants it can
+	@# install it inside the container.
+	@if ls $(DATA_DEB_DIR)/topsailai-data-[0-9]*.deb >/dev/null 2>&1; then \
+		cp -f $$(ls -t $(DATA_DEB_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/deb-output/topsailai-data-1.0.deb; \
+		echo "==> Staged topsailai-data client deb from $(DATA_DEB_DIR)"; \
 	else \
 		: > docker/deb-output/topsailai-data-1.0.deb; \
-		echo "==> No topsailai-data deb in $(OUTPUT_DIR); staged an empty placeholder"; \
+		echo "==> No topsailai-data deb in $(DATA_DEB_DIR); staged an empty placeholder"; \
 	fi
 	@# Resolve the repo-root .env.local symlink to its real file so Docker can COPY it
 	@# (Docker cannot follow symlinks that point outside the build context).
@@ -232,8 +276,30 @@ release:
 	@$(MAKE) --no-print-directory image _RELEASE_SCHEME=semver-release _RELEASE_EXPECTED=$(RELEASE_VERSION)
 	@# A release publishes the immutable sha-<commit> tag and moves latest. The
 	@# tag string is the release version, never a development string.
-	@docker tag $(DOCKER_TAG) topsailai:sha-$(PKG_COMMIT_SHORT)
-	@docker tag $(DOCKER_TAG) topsailai:latest
+	@# The source is RELEASE_VERSION, not $(DOCKER_TAG). $(DOCKER_TAG) depends on
+	@# PKG_VERSION, which reads the newest deb in OUTPUT_DIR, and a recipe expands
+	@# every $(...) once before its first line runs. Inside this recipe that
+	@# lookup therefore sees OUTPUT_DIR as it was before `deb` wrote anything:
+	@# after `make clean` the tag expanded to the empty string and `docker tag`
+	@# failed with "invalid reference format", and with a stale package present it
+	@# silently tagged a development version. RELEASE_VERSION is derived from
+	@# VERSION and REVISION, so it is known at parse time and cannot be empty.
+	@if ! docker image inspect "topsailai:$(RELEASE_VERSION)" >/dev/null 2>&1; then \
+		echo "ERROR: image topsailai:$(RELEASE_VERSION) was not built; cannot tag it" >&2; \
+		exit 1; \
+	fi
+	@# Archive after the image-existence check and before the first irreversible
+	@# step, which is tagging the image and then the git tag. Archiving an
+	@# unverified artifact is worse than not archiving: it gives a bad package the
+	@# appearance of a record. Deliberately not written as $(MAKE), because make
+	@# executes a recipe line containing $(MAKE) even under -n, so a dry run would
+	@# really archive.
+	@bash $(PROJECT_HOME)/build/archive-artifacts.sh \
+		--deb-dir $(OUTPUT_DIR) \
+		--archive-root $(RELEASE_ARCHIVE_ROOT) \
+		--project topsailai || exit 1
+	@docker tag "topsailai:$(RELEASE_VERSION)" topsailai:sha-$(PKG_COMMIT_SHORT)
+	@docker tag "topsailai:$(RELEASE_VERSION)" topsailai:latest
 	@echo "==> Tagged topsailai:sha-$(PKG_COMMIT_SHORT) and topsailai:latest"
 	@# Annotated, not lightweight: the release record then survives independently
 	@# of the commit.

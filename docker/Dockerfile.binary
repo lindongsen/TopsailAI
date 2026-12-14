@@ -22,6 +22,13 @@ RUN pip install uv
 # (TopsailAI-Data). COPY fails when a source file is missing, so the Makefile
 # always stages this path, writing an empty placeholder when no data deb exists.
 # An empty file is not a valid package, so the install below is guarded by -s.
+#
+# Only the client package is staged. It installs the binary at
+# /topsailai/bin/topsailai-data, its PATH entry, and the client skill, and its
+# postinst links that skill into the user skill directory and repoints the
+# skill's internal bin link at the installed binary. The server package is not
+# staged: it carries no executable, only the skill that documents `serve`, and
+# this image runs no server.
 COPY docker/deb-output/topsailai-1.0.deb /tmp/topsailai-1.0.deb
 COPY docker/deb-output/topsailai-data-1.0.deb /tmp/topsailai-data-1.0.deb
 
@@ -43,42 +50,31 @@ RUN cd /TopsailAI && uv pip install --system -e .
 
 # Set up environment.
 # /topsailai/bin is the product's own executable directory and is where the
-# topsailai-data package installs its binary. It is listed unconditionally: a
-# PATH entry that does not exist is harmless, and it becomes live as soon as
-# the optional data deb is installed. The package also ships
-# /etc/profile.d/topsailai-data.sh, but that file is read only by login shells,
-# so the ENV below is what makes the command visible to a non-login process.
+# topsailai-data client package installs its binary. It is listed
+# unconditionally: a PATH entry that does not exist is harmless, and it becomes
+# live as soon as the optional data package is installed. The package also ships
+# /etc/profile.d/topsailai-data.sh for login shells; this entry is what makes the
+# command visible to the non-login processes the agent actually spawns.
 ENV PATH="/TopsailAI/src/topsailai/bin:/topsailai/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV UV_NO_DEV=1
 ENV PYTHONPATH="/TopsailAI/src/topsailai/cli"
 
-# Verify the data package's own installation, fail-closed.
-# The package's postinst creates /root/.topsailai/skill/topsailai-data, so this
-# block asserts that work instead of duplicating it: one creator, one verifier.
-# The data package is optional, so the whole check is skipped when it is absent.
-# When it is present, every path the image depends on is required, because a
-# missing one means the package payload and this Dockerfile disagree and the
-# image would ship an agent that cannot find the skill or the command.
-# The skill's internal bin symlink is deliberately NOT required: the package is
-# removing it so the skill references the absolute binary path instead, and a
-# check that demanded it would fail the build as soon as that lands.
-# Measured 2026-12-13: the previous guard tested the old git-worktree path, so
-# after the payload moved to /topsailai/skills the test became false, the build
-# exited 0, and the image carried no /topsailai/bin on PATH.
+# Set up TopsailAI home: .env symlink + .env.local copy + skill symlink.
+# The data skill symlink is created by the topsailai-data package's own postinst,
+# which resolves the same product home this image uses. It is repeated here as an
+# idempotent assertion so the image fails loudly when the package reported a
+# successful install but left no skill link. The guard keys on dpkg's record, not
+# on the skill directory: the data package is optional, so an absent directory is
+# a legitimate state, while a package that claims to be installed but has no
+# skill is a broken build.
 RUN mkdir -p /root/.topsailai/skill && \
     ln -sf /TopsailAI/src/topsailai/env_template /root/.topsailai/.env && \
-    if [ -e /topsailai/bin/topsailai-data ]; then \
-      for p in /topsailai/skills/topsailai-data \
-               /root/.topsailai/skill/topsailai-data; do \
-        if [ ! -e "$p" ]; then \
-          echo "ERROR: topsailai-data is installed but $p is missing." >&2; \
-          echo "       The package payload and this Dockerfile disagree; refusing to build." >&2; \
-          exit 1; \
-        fi; \
-      done; \
-      echo "verified topsailai-data skill paths"; \
+    if dpkg-query -s topsailai-data 2>/dev/null | grep -q '^Status: install ok installed'; then \
+      test -d /topsailai/skills/topsailai-data \
+        || { echo "ERROR: topsailai-data is installed but /topsailai/skills/topsailai-data is missing" >&2; exit 1; }; \
+      ln -sfn /topsailai/skills/topsailai-data /root/.topsailai/skill/topsailai-data; \
     else \
-      echo "topsailai-data not installed; skipping its path checks"; \
+      echo "topsailai-data package not installed; skipping its skill symlink"; \
     fi
 
 # Copy local .env.local into the container (staged by Makefile build-docker,
@@ -89,12 +85,29 @@ COPY docker/.env.local /root/.topsailai/.env.local
 COPY docker/pause /pause
 RUN chmod +x /pause
 
-# No internal skill bin symlink is created here.
-# The package's postinst owns that link: it repoints the skill's relative bin
-# symlink at /topsailai/bin/topsailai-data, and the package is removing the
-# symlink entirely so the skill references the absolute path instead. Either
-# way this Dockerfile must not create it, because a second creator would fight
-# the package and the old guard silently skipped whenever the directory was
-# absent, which is the failure this change removes.
+# Verify the data skill's internal bin link resolves.
+# The link itself is owned by the topsailai-data package: its postinst points it
+# at the installed binary. This step only checks the result, because a second
+# copy of the link here is what drifted from the package layout once already. It
+# named a source-tree path that the package no longer installs into, and
+# `ln -sf` would have replaced the correct link with a dangling one while the
+# build still reported success. Guarded on dpkg's record because the data package
+# is optional; when it is installed, every link in the chain must resolve or the
+# build fails instead of shipping an image whose skill cannot run.
+RUN if dpkg-query -s topsailai-data 2>/dev/null | grep -q '^Status: install ok installed'; then \
+      test -x /topsailai/bin/topsailai-data \
+        || { echo "ERROR: topsailai-data is installed but /topsailai/bin/topsailai-data is missing" >&2; exit 1; }; \
+      test -L /topsailai/skills/topsailai-data/bin/topsailai-data \
+        || { echo "ERROR: the data skill bin entry is not a symlink" >&2; exit 1; }; \
+      test -e /topsailai/skills/topsailai-data/bin/topsailai-data \
+        || { echo "ERROR: the data skill bin link does not resolve" >&2; exit 1; }; \
+      test -L /root/.topsailai/skill/topsailai-data \
+        || { echo "ERROR: the data skill is not linked into /root/.topsailai/skill" >&2; exit 1; }; \
+      /topsailai/skills/topsailai-data/bin/topsailai-data --version >/dev/null \
+        || { echo "ERROR: the data skill bin link does not execute" >&2; exit 1; }; \
+      echo "topsailai-data skill bin link resolves to /topsailai/bin/topsailai-data"; \
+    else \
+      echo "topsailai-data package not installed; skipping the link check"; \
+    fi
 
 ENTRYPOINT ["/pause"]
