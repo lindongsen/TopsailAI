@@ -3,7 +3,10 @@
 case "$1" in
     configure)
         # Keep bundled skills available through the standard user skill location.
-        SKILL_HOME="${HOME:-/root}/.topsailai/skill"
+        # The directory is the plural `skills`, which is the name the loader and
+        # the rest of the skill tooling use; the singular `skill` is only a
+        # legacy fallback root.
+        SKILL_HOME="${HOME:-/root}/.topsailai/skills"
         mkdir -p "$SKILL_HOME"
         ln -sfn '${lib_home}/topsailai/skills' "$SKILL_HOME/topsailai-skills"
     ;;
