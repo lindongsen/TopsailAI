@@ -715,7 +715,7 @@ class TaskWaitOperator:
     # to the loop's injection step, which runs at the top of the next iteration; a
     # wait that cleared the file would delete the message before the model saw it.
     #
-    # max_wait_seconds is an optional diagnostic bound, not a production timeout.
+    # timeout_seconds is an optional diagnostic bound, not a production timeout.
     # The contract keeps the wait unbounded by default (C5) because a member task
     # may legitimately run for minutes; the bound exists so a caller can prove the
     # wake path in a test without waiting for a real completion. Omitting it
@@ -726,10 +726,10 @@ class TaskWaitOperator:
     # The wake condition stays the inject file, because that is the one transport
     # a task result and an operator /ctx.btw share.
 
-    ALLOWED_KEYS = frozenset({"max_wait_seconds", "task_ids"})
+    ALLOWED_KEYS = frozenset({"timeout_seconds", "task_ids"})
 
     def __init__(self, **kwargs: Any):
-        self._max_wait_seconds = kwargs.get("max_wait_seconds")
+        self._timeout_seconds = kwargs.get("timeout_seconds")
 
     def run(self) -> dict[str, Any]:
         """Poll until a wake condition is observed."""
@@ -737,8 +737,8 @@ class TaskWaitOperator:
         path = _resolve_inject_path()
         slice_seconds = _get_wait_poll_seconds()
         deadline = None
-        if self._max_wait_seconds is not None:
-            deadline = time.monotonic() + float(self._max_wait_seconds)
+        if self._timeout_seconds is not None:
+            deadline = time.monotonic() + float(self._timeout_seconds)
 
         while True:
             _check_hard_interrupt()

@@ -755,13 +755,14 @@ def operate_task_pool(action: str, **kwargs) -> dict[str, Any]:
         requests (list|str): submit only. A list, or a JSON array string, of
             objects. Each object needs member_id and task, and may set
             timeout_seconds. A single object is rejected; wrap it in a list.
-        timeout_seconds (int|str): submit only. Default timeout in seconds for
+        timeout_seconds (int|float|str): submit and wait. For submit, default timeout in seconds for
             every request that does not set its own. Zero or positive. A
             positive value below 86400 is raised to 86400, matching call_agent,
             because a member agent routinely needs longer than a few minutes;
             zero waits indefinitely.
-        max_wait_seconds (int|str): wait only. Optional bound in seconds. Omit
-            it for the normal unbounded wait.
+        For wait, timeout_seconds is an optional bound in seconds. Omit it
+            for the normal unbounded wait; fractional seconds are accepted.
+            The submit minimum does not apply to wait.
         task_ids (list|str|int): status, cancel, and wait. A list, a JSON array
             string, or one id. Each id may be the full task_id returned by
             submit, or its short_id, written either as a number or as a numeric
@@ -796,7 +797,7 @@ def operate_task_pool(action: str, **kwargs) -> dict[str, Any]:
         wait -> {"status": "woke", "reason": R, "note": S}. R is "message"
             when a new message is waiting, "delivery_failed" when a task
             result could not be delivered, or "deadline" when
-            max_wait_seconds elapsed. On "message" read the injected message
+            timeout_seconds elapsed. On "message" read the injected message
             next turn. On "delivery_failed" call status then detail.
         status -> {"status": "ok", "count": N, "tasks": [{"task_id",
             "short_id", "state", "member_name", "result_preview", "error",

@@ -244,7 +244,7 @@ The tool has seven actions:
 | Action | Blocks | Parameters | Purpose |
 |---|---|---|---|
 | `submit` | no | `requests`, `timeout_seconds` (optional) | Submit one or many tasks, return their ids immediately |
-| `wait` | yes | `max_wait_seconds` (optional), `task_ids` (tolerated, ignored) | Block until a new message arrives or a hard interrupt is requested |
+| `wait` | yes | `timeout_seconds` (optional), `task_ids` (tolerated, ignored) | Block until a new message arrives or a hard interrupt is requested |
 | `status` | no | `task_ids` (omit or empty to list every retained task) | Cheap poll: state plus a short result preview |
 | `detail` | no | `task_id` | One bounded full record: original task, result, error, timestamps, member identity |
 | `cancel` | no | `task_ids` (required) | Stop the member process group of one or many tasks |
@@ -281,7 +281,7 @@ Both timeouts are tool arguments, not environment variables, and both default to
 
 The pool applies the same `call_agent` minimum: any positive timeout below 86400 seconds is raised to 86400, so `timeout_seconds=600` really means one day. The floor exists because a member agent routinely needs longer than a few minutes, and a short bound would stop a healthy run and report a timeout the operator never intended. Zero and negative values are untouched, so an unbounded task stays unbounded. The batch default and a per-request override both pass through the same floor, so a caller cannot get a different timeout by choosing a different entry point.
 
-`wait` blocks until a wake condition is observed and has no deadline by default, because a member task may legitimately run for minutes. `max_wait_seconds` is an optional diagnostic bound, not a production timeout: when it elapses the call returns `{"status": "woke", "reason": "deadline"}` without consuming the inject file, and omitting the argument restores the unbounded wait.
+`wait` blocks until a wake condition is observed and has no deadline by default, because a member task may legitimately run for minutes. `timeout_seconds` is an optional diagnostic bound, not a production timeout: when it elapses the call returns `{"status": "woke", "reason": "deadline"}` without consuming the inject file, and omitting the argument restores the unbounded wait.
 
 `wait` also accepts `task_ids` and ignores it. A caller naturally passes the ids it just submitted, and rejecting them would fail a reasonable call for no benefit. The ids never become a wake condition: the inject file is the one transport a task result and an operator `/ctx.btw` share, so honouring the ids would either duplicate that signal or narrow it and go deaf to a human message.
 

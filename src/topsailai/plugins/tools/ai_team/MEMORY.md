@@ -20,3 +20,7 @@ call boundary, so it is the wrong transport for a live instruction.
 ### Applies to
 
 Any future feature that needs to reach a running member agent, not only `btw`.
+
+## Reuse one parameter name for the same meaning
+
+When actions expose the same timeout concept, use `timeout_seconds` consistently rather than adding another spelling or compatibility alias. Reuse an existing parameter for equivalent meanings unless a distinct parameter is necessary; this prevents avoidable tool-call errors.

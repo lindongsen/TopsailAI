@@ -233,7 +233,7 @@ def test_executor_receives_the_token_not_the_full_pool_id(pool, monkeypatch, inj
     _stub_member(pool, monkeypatch, execute)
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     assert received == [pool._task_id_token(task_id)]
@@ -268,7 +268,7 @@ def test_submit_raises_a_short_batch_timeout_to_the_shared_floor(pool, monkeypat
         timeout_seconds=30,
     )
     task_ids = [task["task_id"] for task in submitted["tasks"]]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(
         lambda: all(pool._get_registry().get(i)["state"] == "succeeded" for i in task_ids)
     )
@@ -293,7 +293,7 @@ def test_submit_raises_a_short_per_request_timeout_to_the_shared_floor(pool, mon
         timeout_seconds=0,
     )
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     assert received == [86400]
@@ -305,7 +305,7 @@ def test_wait_returns_when_a_task_completes(pool, monkeypatch, inject_file):
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
     task_id = submitted["tasks"][0]["task_id"]
 
-    response = pool.operate_task_pool("wait", max_wait_seconds=5)
+    response = pool.operate_task_pool("wait", timeout_seconds=5)
 
     assert response["status"] == "woke"
     assert response["reason"] == "message"
@@ -320,7 +320,7 @@ def test_wait_returns_when_an_external_message_arrives(pool, inject_file):
 
     threading.Thread(target=write_later, daemon=True).start()
 
-    response = pool.operate_task_pool("wait", max_wait_seconds=5)
+    response = pool.operate_task_pool("wait", timeout_seconds=5)
 
     assert response["status"] == "woke"
     assert response["reason"] == "message"
@@ -331,7 +331,7 @@ def test_wait_does_not_consume_the_message(pool, inject_file):
     payload = '{"role": "user", "content": "keep me"}\n'
     inject_file.write_text(payload, encoding="utf-8")
 
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
 
     assert inject_file.read_text(encoding="utf-8") == payload
 
@@ -344,7 +344,7 @@ def test_wait_does_not_break_on_a_truncated_empty_file(pool, inject_file):
     """
     inject_file.write_text("", encoding="utf-8")
 
-    response = pool.operate_task_pool("wait", max_wait_seconds=0.3)
+    response = pool.operate_task_pool("wait", timeout_seconds=0.3)
 
     assert response["reason"] == "deadline"
 
@@ -369,7 +369,7 @@ def test_wait_does_not_wake_on_a_settled_task(pool, monkeypatch, inject_file):
     assert _wait_for(lambda: inject_file.exists() and inject_file.stat().st_size > 0)
     inject_file.write_text("", encoding="utf-8")
 
-    response = pool.operate_task_pool("wait", task_ids=[task_id], max_wait_seconds=0.3)
+    response = pool.operate_task_pool("wait", task_ids=[task_id], timeout_seconds=0.3)
 
     assert response["status"] == "woke"
     assert response["reason"] == "deadline"
@@ -392,7 +392,7 @@ def test_wait_with_task_ids_still_wakes_on_a_message(pool, monkeypatch, inject_f
 
     # The named task is still running, so the completion wake cannot fire; only
     # the message can. This is the case a human btw produces.
-    response = pool.operate_task_pool("wait", task_ids=[task_id], max_wait_seconds=5)
+    response = pool.operate_task_pool("wait", task_ids=[task_id], timeout_seconds=5)
 
     assert response["status"] == "woke"
     assert response["reason"] == "message"
@@ -410,7 +410,7 @@ def test_wait_ignores_task_ids_and_keeps_the_message_wake(pool, inject_file):
     inject_file.write_text("", encoding="utf-8")
 
     response = pool.operate_task_pool(
-        "wait", task_ids=["evicted-id", "  "], max_wait_seconds=0.3
+        "wait", task_ids=["evicted-id", "  "], timeout_seconds=0.3
     )
 
     assert response["status"] == "woke"
@@ -422,7 +422,7 @@ def test_wait_accepts_task_ids_as_a_json_array_string(pool, inject_file):
     """A JSON array string is tolerated, matching the status and cancel actions."""
     inject_file.write_text("", encoding="utf-8")
 
-    response = pool.operate_task_pool("wait", task_ids='["evicted-id"]', max_wait_seconds=0.3)
+    response = pool.operate_task_pool("wait", task_ids='["evicted-id"]', timeout_seconds=0.3)
 
     assert response["status"] == "woke"
     assert response["reason"] == "deadline"
@@ -439,14 +439,14 @@ def test_wait_raises_hard_interrupt(pool, monkeypatch, inject_file):
     monkeypatch.setattr(pool, "get_agent_object", lambda: Agent())
 
     with pytest.raises(RuntimeError, match="HardInterruptError"):
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
 
 
 def test_wait_tolerates_absent_agent_object(pool, monkeypatch, inject_file):
     """No agent object means no control channel, so the wait keeps polling."""
     monkeypatch.setattr(pool, "get_agent_object", lambda: None)
 
-    response = pool.operate_task_pool("wait", max_wait_seconds=0.2)
+    response = pool.operate_task_pool("wait", timeout_seconds=0.2)
 
     assert response["reason"] == "deadline"
 
@@ -457,7 +457,7 @@ def test_wait_breaks_on_delivery_failure(pool, monkeypatch, inject_file):
     monkeypatch.setattr(pool, "_deliver_result", lambda *args, **kwargs: False)
 
     pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
-    response = pool.operate_task_pool("wait", max_wait_seconds=5)
+    response = pool.operate_task_pool("wait", timeout_seconds=5)
 
     assert response["status"] == "woke"
     assert response["reason"] == "delivery_failed"
@@ -470,7 +470,7 @@ def test_delivery_failure_marks_the_record(pool, monkeypatch, inject_file):
 
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
 
     record = pool._get_registry().get(task_id)
     assert record["state"] == "delivery_failed"
@@ -486,7 +486,7 @@ def test_completion_message_carries_the_task_id(pool, monkeypatch, inject_file):
         requests=[{"member_id": "one", "task": "same"}, {"member_id": "one", "task": "same"}],
     )
     expected = {task["task_id"] for task in submitted["tasks"]}
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
 
     def both_delivered():
         if not inject_file.exists():
@@ -630,7 +630,7 @@ def test_status_never_returns_full_task_text(pool, registry, monkeypatch, inject
     _stub_member(pool, monkeypatch, execute)
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "secret task"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     response = pool.operate_task_pool("status", task_ids=[task_id])
@@ -645,7 +645,7 @@ def test_detail_returns_original_task_and_result(pool, monkeypatch, inject_file)
     _stub_member(pool, monkeypatch)
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "original task"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
     inject_file.unlink()
 
@@ -670,7 +670,7 @@ def test_detail_truncates_oversized_fields(pool, monkeypatch, inject_file):
     _stub_member(pool, monkeypatch, execute)
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "z" * 5000}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     response = pool.operate_task_pool("detail", task_id=task_id)
@@ -822,7 +822,7 @@ def test_worker_never_appends_to_agent_messages(pool, monkeypatch, inject_file):
 
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     assert agent.messages == []
@@ -1167,7 +1167,7 @@ def test_cancel_reports_unknown_and_already_finished(pool, monkeypatch, inject_f
 
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     assert _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     response = pool.operate_task_pool("cancel", task_ids=[task_id, "never-submitted"])
@@ -1237,7 +1237,7 @@ def test_cancel_delivers_a_completion_message_so_wait_wakes(pool, monkeypatch, i
     assert started.wait(5)
 
     pool.operate_task_pool("cancel", task_ids=[task_id])
-    response = pool.operate_task_pool("wait", max_wait_seconds=5)
+    response = pool.operate_task_pool("wait", timeout_seconds=5)
 
     assert response["status"] == "woke"
     assert response["reason"] == "message"
@@ -1537,7 +1537,7 @@ def test_btw_refuses_a_queued_task(pool, monkeypatch):
         assert calls == []
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(first["tasks"][0]["task_id"])["state"] == "succeeded")
 
 
@@ -1550,7 +1550,7 @@ def test_btw_refuses_a_finished_task(pool, monkeypatch):
 
     submitted = pool.operate_task_pool("submit", requests=[{"member_id": "one", "task": "work"}])
     task_id = submitted["tasks"][0]["task_id"]
-    pool.operate_task_pool("wait", max_wait_seconds=5)
+    pool.operate_task_pool("wait", timeout_seconds=5)
     assert _wait_for(lambda: pool._get_registry().get(task_id)["state"] == "succeeded")
 
     response = pool.operate_task_pool("btw", task_id=task_id, message="hello")
@@ -1584,7 +1584,7 @@ def test_btw_refuses_a_running_task_without_a_control_socket(pool, monkeypatch):
         assert calls == []
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1616,7 +1616,7 @@ def test_btw_sends_ctx_btw_over_the_control_channel(pool, monkeypatch):
         }
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1643,7 +1643,7 @@ def test_btw_delivers_a_multi_word_message_verbatim(pool, monkeypatch):
         assert calls[0]["payload"]["args"] == [text]
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1667,7 +1667,7 @@ def test_btw_reports_a_missing_endpoint_as_not_running(pool, monkeypatch):
         assert "already exited" in response["note"]
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1693,7 +1693,7 @@ def test_btw_reports_a_rejected_request_as_failed(pool, monkeypatch):
         assert "unknown instruction" in response["reason"]
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1716,7 +1716,7 @@ def test_btw_reports_a_timeout_as_uncertain(pool, monkeypatch):
         assert "uncertain" in response["reason"]
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1746,7 +1746,7 @@ def test_btw_reports_a_soft_instruction_failure_as_failed(pool, monkeypatch):
         assert "did not add the message" in response["reason"]
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1769,7 +1769,7 @@ def test_btw_does_not_touch_the_manager_inject_file(pool, monkeypatch, inject_fi
         assert not inject_file.exists() or inject_file.read_text(encoding="utf-8") == ""
     finally:
         release.set()
-        pool.operate_task_pool("wait", max_wait_seconds=5)
+        pool.operate_task_pool("wait", timeout_seconds=5)
         _wait_for(lambda: pool._get_registry().get(task_id)["state"] in ("succeeded", "failed"))
 
 
@@ -1784,3 +1784,28 @@ def test_btw_is_documented_in_the_tool_docstring(pool):
     # the rejected file design.
     assert "control channel" in docstring
     assert "sequence" not in docstring
+
+
+@pytest.mark.parametrize("timeout", [86400, "86400", "0.3"])
+def test_wait_accepts_the_shared_timeout_name(pool, inject_file, timeout):
+    """The same timeout spelling works for wait, including string LLM arguments."""
+    inject_file.write_text('{"role": "user", "content": "ready"}\n', encoding="utf-8")
+    result = pool.operate_task_pool("wait", timeout_seconds=timeout)
+    assert result["status"] == "woke"
+    assert result["reason"] == "message"
+
+
+def test_wait_rejects_the_removed_timeout_name(pool):
+    """Do not retain a second public spelling as a compatibility alias."""
+    result = pool.operate_task_pool("wait", max_wait_seconds=1)
+    assert result["status"] == "invalid_request"
+    assert "timeout_seconds" in result["reason"]
+    assert pool.TaskWaitOperator.ALLOWED_KEYS == {"timeout_seconds", "task_ids"}
+
+
+def test_docstring_has_one_shared_timeout_parameter():
+    """The model sees one timeout argument for both submit and wait."""
+    doc = _pool_docstring()
+    assert "max_wait_seconds" not in doc
+    assert doc.count("timeout_seconds (") == 1
+    assert "submit and wait" in doc
