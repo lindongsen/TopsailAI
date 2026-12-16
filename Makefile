@@ -244,10 +244,16 @@ release:
 		exit 1; \
 	fi
 	@if git -C $(PROJECT_HOME) rev-parse -q --verify "refs/tags/v$$(cat $(PROJECT_HOME)/VERSION)" >/dev/null; then \
-		echo "ERROR: tag v$$(cat $(PROJECT_HOME)/VERSION) already exists; a tag is never moved or duplicated" >&2; \
-		echo "       To repackage the same upstream version, use REVISION=2 (or the next" >&2; \
-		echo "       unused revision); the tag stays v$$(cat $(PROJECT_HOME)/VERSION)." >&2; \
-		exit 1; \
+		tag_commit=$$(git -C $(PROJECT_HOME) rev-list -n1 "v$$(cat $(PROJECT_HOME)/VERSION)"); \
+		head_commit=$$(git -C $(PROJECT_HOME) rev-parse HEAD); \
+		if [ "$$tag_commit" = "$$head_commit" ]; then \
+			echo "==> tag v$$(cat $(PROJECT_HOME)/VERSION) already points at HEAD; nothing to release"; \
+			exit 0; \
+		else \
+			echo "ERROR: tag v$$(cat $(PROJECT_HOME)/VERSION) exists but points at $$tag_commit, not HEAD ($$head_commit)" >&2; \
+			echo "       A tag is never moved or duplicated; ship a new version instead." >&2; \
+			exit 1; \
+		fi; \
 	fi
 	@# Print the version before anything irreversible happens, so a wrong value
 	@# is visible while it is still reversible.
