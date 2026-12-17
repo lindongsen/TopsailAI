@@ -139,9 +139,10 @@ def build_parser(control_actions=None):
                         help=("select the task stdout kind instead of the session "
                               "stdout kind; a task agent writes only .task.stdout"))
     parser.add_argument("--graceful", action="store_true",
-                        help=("stop: deliver the /exit message instead of SIGTERM. "
-                              "Requires an idle session lock and an agent waiting "
-                              "on its own input pipe; otherwise nothing is delivered"))
+                        help=("stop: require the /exit path and never fall back "
+                              "to SIGTERM. Without this flag, stop tries /exit "
+                              "first and uses SIGTERM only when graceful shutdown "
+                              "is unavailable"))
     parser.add_argument("--all", dest="all_pids", action="store_true",
                         help=("stop: stop every verified instance of the session "
                               "instead of the one named by --pid. Mutually "

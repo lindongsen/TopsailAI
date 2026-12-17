@@ -99,8 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="topsailai workspace kill",
         description=(
-            "Send SIGTERM to one exact verified workspace process instance, or "
-            "ask that instance to exit gracefully with --graceful."
+            "Stop one exact verified workspace process instance. By default, "
+            "try a graceful /exit first and fall back to SIGTERM; --graceful "
+            "forbids the signal fallback."
         ),
         allow_abbrev=False,
     )
@@ -131,10 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--graceful",
         action="store_true",
         help=(
-            "try /exit first when the session lock is 'idle' and the agent is "
+            "require /exit when the session lock is 'idle' and the agent is "
             "waiting for input. If the gate refuses or FIFO delivery fails, "
-            "fall back to the verified SIGTERM action. A successful /exit write "
-            "does not confirm that the agent exited."
+            "return that failure without sending SIGTERM. Without this flag, "
+            "the command tries /exit first and falls back to verified SIGTERM. "
+            "A successful /exit write does not confirm that the agent exited."
         ),
     )
     parser.add_argument(
@@ -405,8 +407,9 @@ def run_workspace_kill_cli(
     The instance is selected by exactly one of two selectors: ``--generation``
     or ``--pid``. Both are matched against the same verified candidates, so the
     authorization evidence is identical and only the matching key differs. The
-    default action is SIGTERM. ``--graceful`` attempts ``/exit`` when both
-    preconditions hold and falls back to verified SIGTERM on failure.
+    default action attempts ``/exit`` when both preconditions hold and falls
+    back to verified SIGTERM on failure. ``--graceful`` requires the cooperative
+    path and returns its failure without sending a signal.
     """
     json_mode = json_requested(argv)
     try:
@@ -426,7 +429,6 @@ def run_workspace_kill_cli(
         return 2
 
     target = None
-    binding = None
     try:
         home = Path((home_resolver or get_topsailai_home)()).resolve()
         rows = discover(str(home / "workspace" / "task"))
@@ -451,17 +453,21 @@ def run_workspace_kill_cli(
                 relation_probe=relation_probe,
             )
         if args.graceful:
-            graceful_code, graceful_failure = _run_graceful(
+            return _run_graceful(
                 args, target, rows, str(home), json_mode,
                 enrich=graceful_enrich, collect=graceful_collect,
-                deliverer=graceful_deliverer, report_failure=False,
+                deliverer=graceful_deliverer,
             )
-            if graceful_code == 0:
-                return 0
-            return _run_signal_fallback(
-                args, target, bound_signal_sender, json_mode, graceful_failure,
-            )
-        binding = bound_signal_sender(target, signal.SIGTERM)
+        graceful_code, graceful_failure = _run_graceful(
+            args, target, rows, str(home), json_mode,
+            enrich=graceful_enrich, collect=graceful_collect,
+            deliverer=graceful_deliverer, report_failure=False,
+        )
+        if graceful_code == 0:
+            return 0
+        return _run_signal_fallback(
+            args, target, bound_signal_sender, json_mode, graceful_failure,
+        )
     except WorkspaceKillError as error:
         error_code = str(error)
         exit_code = _kill_failure_exit_code(error_code)
@@ -487,35 +493,6 @@ def run_workspace_kill_cli(
             )
         return 4
 
-    # A sender seam may return a non-string value; only a real binding name is
-    # reported, so the receipt never claims a guarantee it did not obtain.
-    binding_name = binding if isinstance(binding, str) else "unknown"
-    if binding_name == "pidfd":
-        message = ("SIGTERM submitted through a pidfd bound to the verified "
-                   "process instance; exit is not confirmed")
-    else:
-        message = ("SIGTERM submitted after re-verifying the process identity; "
-                   "a residual PID-reuse race remains and exit is not confirmed")
-    if json_mode:
-        receipt = new_receipt("kill", session_id=args.session_id, pid=target.pid)
-        receipt.update(
-            ok=True, exit_code=0, delivery_state="signal_sent",
-            message=message,
-            response={
-                "signal": "SIGTERM", "signal_number": int(signal.SIGTERM),
-                "generation": target.generation, "exit_confirmed": False,
-                "binding": binding_name,
-            },
-        )
-        emit_receipt(receipt)
-        return 0
-    print(
-        f"[INFO] SIGTERM sent to session={args.session_id}, PID={target.pid}, "
-        f"generation={target.generation}, binding={binding_name}; "
-        f"process exit is not confirmed."
-    )
-    return 0
-
 
 def _run_signal_fallback(args, target, sender, json_mode, graceful_failure):
     """Send SIGTERM after the graceful precondition or delivery failed."""
@@ -531,7 +508,14 @@ def _run_signal_fallback(args, target, sender, json_mode, graceful_failure):
             print(f"[ERROR] SIGTERM fallback failed: {message}", file=sys.stderr)
         return exit_code
     name = binding if isinstance(binding, str) else "unknown"
-    message = "SIGTERM submitted after graceful refusal or delivery failure; exit is not confirmed"
+    if name == "pidfd":
+        message = ("SIGTERM submitted through a pidfd bound to the verified "
+                   "process instance after graceful shutdown was unavailable; "
+                   "exit is not confirmed")
+    else:
+        message = ("SIGTERM submitted after graceful shutdown was unavailable "
+                   "and the process identity was re-verified; a residual "
+                   "PID-reuse race remains and exit is not confirmed")
     if json_mode:
         receipt = new_receipt("kill", session_id=args.session_id, pid=target.pid)
         receipt.update(ok=True, exit_code=0, delivery_state="signal_sent", message=message,
@@ -540,7 +524,8 @@ def _run_signal_fallback(args, target, sender, json_mode, graceful_failure):
                 "graceful_fallback": graceful_failure})
         emit_receipt(receipt)
     else:
-        print(f"[INFO] {message} (PID={target.pid}, binding={name})")
+        print(f"[INFO] {message} (PID={target.pid}, "
+              f"generation={target.generation}, binding={name})")
     return 0
 
 
