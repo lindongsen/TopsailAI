@@ -60,9 +60,8 @@ class RuntimeStopRequest:
     invocation. It is mutually exclusive with ``pid``, because a caller who named
     one process did not ask for the whole session.
 
-    ``graceful`` replaces the signal with the ``/exit`` message, which the agent
-    consumes on its own input channel. It is a request for cooperation, not a
-    termination, so it is refused unless both preconditions are observed.
+    ``graceful`` requests cooperative ``/exit`` delivery when both preconditions
+    hold, then falls back to verified SIGTERM if the gate or delivery fails.
     """
 
     session_id: str
@@ -130,9 +129,9 @@ def _execute_graceful(session_id: str, target, row: Optional[dict], home: str, *
                       enrich=None, collect=None, deliverer=None) -> dict:
     """Observe both preconditions, then deliver ``/exit`` through the pipe.
 
-    Nothing is delivered unless both states are observed to hold. A refusal is
-    the answer when either fails, because falling back to SIGTERM would perform
-    a destructive action the caller did not authorize.
+    Nothing is delivered unless both states are observed to hold. Refusals and
+    delivery failures are returned to ``run_stop``, which applies the verified
+    SIGTERM fallback only after target identity has been established.
 
     The gate and the delivery are the ones ``workspace kill --graceful`` uses, so
     the two commands cannot disagree about when a cooperative exit is safe.
@@ -223,7 +222,9 @@ def _emit_single(session_id: str, target, outcome: dict, json_mode: bool) -> int
             delivery_state=outcome["delivery_state"],
             error_code=outcome["error_code"], message=outcome["message"],
             bytes_written=outcome["bytes_written"],
-            response=outcome["response"],
+            response=({**(outcome["response"] or {}),
+                       **({"graceful_fallback": outcome["graceful_failure"]}
+                          if outcome.get("graceful_failure") else {})}),
         )
         emit_receipt(receipt)
     elif outcome["ok"]:
@@ -240,7 +241,10 @@ def _batch_delivery_state(outcomes: list, graceful: bool) -> str:
         return "not_delivered"
     if len(succeeded) != len(outcomes):
         return "partial"
-    return "pipe_written" if graceful else "signal_sent"
+    states = {item["delivery_state"] for item in succeeded}
+    if len(states) != 1:
+        return "partial"
+    return states.pop()
 
 
 def _batch_exit_code(outcomes: list) -> int:
@@ -300,7 +304,9 @@ def _emit_batch(session_id: str, targets: list, outcomes: list, *,
                         "error_code": outcome["error_code"],
                         "message": outcome["message"],
                         "bytes_written": outcome["bytes_written"],
-                        "response": outcome["response"],
+                        "response": ({**(outcome["response"] or {}),
+                                      **({"graceful_fallback": outcome["graceful_failure"]}
+                                         if outcome.get("graceful_failure") else {})}),
                     }
                     for target, outcome in zip(targets, outcomes)
                 ],
@@ -336,8 +342,8 @@ def run_stop(
 ) -> int:
     """Stop verified agent instances and return the command exit status.
 
-    The default action is SIGTERM. ``graceful`` replaces the signal with the
-    ``/exit`` message, and only after both preconditions are observed to hold.
+    The default action is SIGTERM. ``graceful`` attempts ``/exit`` only after
+    both preconditions are observed, then uses verified SIGTERM on failure.
     ``all_pids`` stops every verified instance of the session instead of the one
     named by ``pid``.
 
@@ -347,7 +353,7 @@ def run_stop(
             unless ``all_pids`` is set.
         home: Absolute ``TOPSAILAI_HOME`` directory.
         json_mode: Emit one JSON receipt instead of text lines.
-        graceful: Ask the agent to exit instead of signalling it.
+        graceful: Try cooperative ``/exit`` delivery before verified SIGTERM fallback.
         all_pids: Stop every verified instance of the session.
         discover: Discovery seam, defaulting to the shared log-file scan.
         identity_probe: Process start-token probe used to bind the instance.
@@ -434,6 +440,13 @@ def run_stop(
             session_id, target, row, resolved_home, enrich=graceful_enrich,
             collect=graceful_collect, deliverer=graceful_deliverer,
         )
+        if not outcome["ok"]:
+            graceful_error = {key: outcome[key] for key in
+                              ("error_code", "message", "exit_code")}
+            outcome = _execute_signal(target, bound_signal_sender)
+            outcome["graceful_failure"] = graceful_error
+            outcome["message"] = ("SIGTERM fallback after graceful attempt failed: "
+                                  f"{graceful_error['message']}; {outcome['message']}")
     else:
         outcome = _execute_signal(target, bound_signal_sender)
     return _emit_single(session_id, target, outcome, json_mode)
@@ -492,10 +505,20 @@ def _run_stop_all(session_id: str, rows: list, home: str, json_mode: bool, *,
     for target in ordered:
         row = by_filename.get(target.filename)
         if graceful:
-            outcomes.append(_execute_graceful(
+            outcome = _execute_graceful(
                 session_id, target, row, home, enrich=graceful_enrich,
                 collect=graceful_collect, deliverer=graceful_deliverer,
-            ))
+            )
+            if not outcome["ok"]:
+                graceful_error = {key: outcome[key] for key in
+                                  ("error_code", "message", "exit_code")}
+                outcome = _execute_signal(target, bound_signal_sender)
+                outcome["graceful_failure"] = graceful_error
+                outcome["message"] = (
+                    "SIGTERM fallback after graceful attempt failed: "
+                    f"{graceful_error['message']}; {outcome['message']}"
+                )
+            outcomes.append(outcome)
         else:
             outcomes.append(_execute_signal(target, bound_signal_sender))
     return _emit_batch(session_id, ordered, outcomes, graceful=graceful,

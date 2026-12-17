@@ -802,7 +802,7 @@ topsailai runtime stop -s SESSION --all --graceful
 topsailai runtime stop -s SESSION --all --graceful --json
 ```
 
-`stop` sends `SIGTERM` to verified agent processes of one session. It performs the same termination `topsailai workspace kill` performs, but selects the target with the two selectors the runtime scope already uses instead of a process generation, so a caller who already knows the PID does not have to look up the generation first.
+`stop` sends `SIGTERM` by default, or with `--graceful` first tries `/exit` and falls back to verified SIGTERM if the graceful gate or FIFO delivery fails. It performs the same termination `topsailai workspace kill` performs, but selects the target with the two selectors the runtime scope already uses instead of a process generation, so a caller who already knows the PID does not have to look up the generation first.
 
 Two selection modes exist and they are mutually exclusive. `-p PID` stops exactly one process and requires both selectors, because one session may run several agents, so a session identity alone does not name the process to stop, and a PID alone does not prove which session the caller meant. `--all` stops every verified process of the session and requires only the session identity. Passing `-p` together with `--all` is `usage_error` with exit `2`, because a caller who named one process did not ask for the whole session and silently widening the scope would signal processes that were never named. Omitting both is also `usage_error` with exit `2`.
 
@@ -829,12 +829,12 @@ A batch reports one receipt for the whole invocation. `delivery_state` is `signa
 
 #### Graceful stop
 
-`--graceful` replaces the signal with the `/exit` message, which the agent consumes on its own input channel. It is a request for cooperation, not a termination, so it is refused unless both preconditions are observed to hold at the same moment:
+`--graceful` first attempts the `/exit` message, which the agent consumes on its own input channel. It is a request for cooperation, not a termination, so the message is delivered only if both preconditions are observed to hold at the same moment:
 
 - the session lock is `idle`, so no task currently holds the session;
 - the agent state is `input`, so the process is alive and waiting on **its own** input pipe.
 
-The two facts come from different authorities and neither implies the other. A session can be `idle` while its process still runs, and a process can be waiting for input while a task holds the session. When either condition fails, or either cannot be observed, nothing is delivered and the command refuses; it never falls back to `SIGTERM`, because that would perform a destructive action the caller did not authorize.
+The two facts come from different authorities and neither implies the other. A session can be `idle` while its process still runs, and a process can be waiting for input while a task holds the session. When either condition fails, or either cannot be observed, no `/exit` message is delivered. The stop command records the graceful failure and falls back to the same verified, identity-bound `SIGTERM` path used by the default stop action. A failed or raised FIFO delivery follows the same fallback. The fallback is attempted only after the target has passed the existing process-identity checks; target-resolution and identity failures remain fail-closed.
 
 The agent state is judged on the row's own pipe, never on its parent's. A task row records its parent manager as its session PID, and the pipe probe falls back to that value, so a member would otherwise be judged by its manager's pipe and authorized for a delivery it cannot consume. The gate therefore probes the row's own PID only.
 
@@ -849,7 +849,7 @@ The gate and the delivery are the ones `topsailai workspace kill --graceful` use
 
 Success means the message reached the input pipe, not that the agent exited. The receipt reports `delivery_state: pipe_written` with `response.graceful: true`, `response.message: "/exit"`, `response.exit_confirmed: false`, and the two observed states as `response.session_status` and `response.agent_status`.
 
-A member agent only has its own pipe while it is blocked on input. A member that is mid-task has no pipe of its own, so `--graceful` refuses it with `graceful_agent_not_waiting`; use the default `SIGTERM` form for that case.
+A member agent only has its own pipe while it is blocked on input. A member that is mid-task has no pipe of its own, so the graceful attempt is not delivered and the verified `SIGTERM` fallback is used. For both refusal and delivery failure, the receipt records the graceful failure under `response.graceful_fallback`; the final success/failure reflects the signal attempt, not confirmation that the process exited.
 
 ### Event stream
 
@@ -937,7 +937,7 @@ Public result fields are `ok`, `exit_code`, `action`, `session_id`, `pid`, `deli
 | `runtime` | Execute one exact send, btw, control, logs, info or stop operation; see the contract above. |
 | `session <ACTION>` | Inspect or update one session without entering session scope: `info`, `list`, `status`, `history`, `search`, `add-msg`, `delete`. See [topsailai_session](topsailai_session.md). |
 | `workspace [-f json] [list [-s ID1,ID2] [--json]]` | Display the workspace task list and exit. The default is the human-readable table; `-f/--format json` sets the workspace-scope format, while `list --json` explicitly selects JSON and takes precedence. `list -s/--session ID1,ID2` restricts the output to the named comma-separated sessions, including their task rows, and is applied before any metadata read. |
-| `workspace kill <session_id> (-g GENERATION | -p PID) [--graceful] [--json]` | Send SIGTERM without confirmation only when one exact process instance of one row is still verified. Both ordinary session rows and task rows are eligible, so a member agent created by a team manager can be terminated individually even though it shares its parent's session identity. Exactly one selector is required: `-g/--generation` from `workspace list --json` or `workspace -f json`, or `-p/--pid` when several processes of the session started within the same clock tick and therefore share one generation. Success means the OS accepted the signal, not that process exit was confirmed. `--graceful` replaces the signal with the `/exit` message and delivers it only when the session lock is `idle` and the agent is waiting for input; see [Graceful shutdown](#graceful-shutdown-with---graceful). For PID-based selection the `runtime stop` subcommand is an equivalent entry point that additionally supports `--all` batch termination; see [Stop agents](#stop-agents). |
+| `workspace kill <session_id> (-g GENERATION | -p PID) [--graceful] [--json]` | By default, send SIGTERM to one exact process instance only when it is still verified. Both ordinary session rows and task rows are eligible, so a member agent created by a team manager can be terminated individually even though it shares its parent's session identity. Exactly one selector is required: `-g/--generation` from `workspace list --json` or `workspace -f json`, or `-p/--pid` when several processes of the session started within the same clock tick and therefore share one generation. Success means the OS accepted the signal, not that process exit was confirmed. `--graceful` first attempts `/exit` when the session lock is `idle` and the agent is waiting for input; if the gate or FIFO delivery fails, it falls back to verified SIGTERM. See [Graceful shutdown](#graceful-shutdown-with---graceful). For PID-based selection the `runtime stop` subcommand is an equivalent entry point that additionally supports `--all` batch termination; see [Stop agents](#stop-agents). |
 | `workspace agent [<folder>] [-m MODE] [-b/--background] [--task MESSAGE] [--non-interactive] [--driver DRIVER] [--session-id ID] [--env KEY=VALUE] [--json]` | Launch a configured agent in the foreground; the folder defaults to the caller's working directory. `--task` supplies the initial user task so a fresh agent starts without manual input. `--driver` runs the named agent driver instead of the settings.yaml `ai_agent_driver` while keeping settings.yaml context injection. `--session-id` fixes the launched session identity instead of minting one, and `--env` supplies a launch environment value that outranks settings.yaml. Background defaults to raw and honors an explicit `-m raw|tmux|dtach`, failing closed with exit code 4 when that mechanism is unavailable. `--non-interactive` suppresses launcher prompts for this launch only. |
 | `workspace resume -s SESSION [-d DRIVER] [-m MODE] [-b/--background] [--json]` | Resume one exact persisted idle session; success requires the resumed process to answer on its control channel within 7 seconds. |
 | `workspace driver <start/status/stop> -s SESSION [-p PID] [--json]` | Start, inspect or stop one exact session driver; see below. |
@@ -1217,7 +1217,7 @@ On supported Linux systems, the command opens a pidfd for the verified PID, reva
 topsailai workspace kill SESSION (-g GENERATION | -p PID) --graceful [--json]
 ```
 
-`--graceful` replaces the signal with the `/exit` message, so the agent leaves on its own instead of being terminated. It is opt-in because the default action stays SIGTERM.
+`--graceful` attempts the `/exit` message first, so a waiting agent can leave on its own. If the gate refuses or FIFO delivery fails, the command falls back to SIGTERM through the same verified target binding; the default action remains SIGTERM without the graceful attempt.
 
 `/exit` is not a new command. It is one member of the exit spellings the agent already understands, and the agent's own input path turns it into a normal exit. Delivery reuses the existing FIFO transport, so the framing, endpoint identity check and process-group-safe timeout are the ones already in use.
 
@@ -1230,7 +1230,7 @@ Two independently observed facts must hold at the same moment before anything is
 
 Neither fact implies the other. A session can be `idle` while its process is still running, and a process can be waiting for input while a task holds the session. Both are therefore read, and delivery happens only when both agree.
 
-If either condition does not hold, or either cannot be observed, nothing is delivered and the command refuses. It never falls back to SIGTERM, because that would perform a destructive action the caller did not authorize. An unknown state is never treated as satisfied: a `null` status, a missing record, or a collector error all refuse.
+If either condition does not hold, or either cannot be observed, no `/exit` message is delivered. The command then attempts the existing identity-bound SIGTERM fallback and reports the graceful failure alongside the fallback result. An unknown state is never treated as satisfied: a `null` status, a missing record, or a collector error all refuse graceful delivery and take the fallback path.
 
 Only the target row is queried, so one invocation runs at most one child process. Exactly one selector stays mandatory; the flag never relaxes the identity requirement, and a stale generation or an unknown PID is rejected before any state is observed.
 
@@ -1238,11 +1238,13 @@ JSON success reports `delivery_state="pipe_written"` with `response.graceful=tru
 
 | Exit | Meaning |
 |---|---|
-| `0` | Both preconditions held and the message was written to the input pipe |
+| `0` | `/exit` was written, or the SIGTERM fallback was submitted |
 | `2` | Invalid syntax or selector, including a missing selector or both selectors given |
-| `3` | Refused before delivery: `graceful_session_busy`, `graceful_agent_not_waiting`, or `graceful_status_unavailable` |
-| `4` | `graceful_delivery_failed`: the write failed or raised |
+| `3` | The verified SIGTERM fallback was refused or could not prove the target identity |
+| `4` | The SIGTERM fallback failed during delivery |
 | `5` | Environment capability gap that retrying the same command cannot resolve |
+
+When fallback occurs, its JSON receipt reports `delivery_state="signal_sent"` if SIGTERM was submitted and includes the original graceful `error_code`, `message` and `exit_code` in `response.graceful_fallback`. A successful signal submission does not confirm process exit. If the SIGTERM fallback itself fails, the command reports that failure rather than a success receipt.
 
 The interactive `/kill <number>` command accepts no flags, so it has no graceful variant.
 

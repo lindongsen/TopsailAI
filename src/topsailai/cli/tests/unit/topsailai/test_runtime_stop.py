@@ -340,7 +340,7 @@ def test_graceful_stop_addresses_the_session_stdout_kind(capsys):
     assert deliverer.call_args.kwargs["is_task"] is False
 
 
-def test_graceful_stop_refuses_a_busy_session(capsys):
+def test_graceful_stop_falls_back_on_busy_session(capsys):
     """A processing lock refuses, because a task currently holds the session."""
     from unittest.mock import Mock
 
@@ -353,14 +353,14 @@ def test_graceful_stop_refuses_a_busy_session(capsys):
                                                   "message": None}
                                for item in items},
     )
-    assert code == 3
-    assert sent == []
+    assert code == 0
+    assert sent == [(200, signal.SIGTERM)]
     deliverer.assert_not_called()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["error_code"] == "graceful_session_busy"
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_session_busy"
 
 
-def test_graceful_stop_refuses_an_agent_not_waiting(capsys):
+def test_graceful_stop_falls_back_when_agent_not_waiting(capsys):
     """A running agent refuses, because a delivered line would not be consumed."""
     from unittest.mock import Mock
 
@@ -372,26 +372,26 @@ def test_graceful_stop_refuses_an_agent_not_waiting(capsys):
             item["workspace_status"] = "running"
 
     code, sent = _run_graceful(rows, 200, enrich=enrich, deliverer=deliverer)
-    assert code == 3
-    assert sent == []
+    assert code == 0
+    assert sent == [(200, signal.SIGTERM)]
     deliverer.assert_not_called()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["error_code"] == "graceful_agent_not_waiting"
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_agent_not_waiting"
 
 
-def test_graceful_stop_reports_a_delivery_failure(capsys):
-    """A failed write is exit 4 and never a success receipt."""
+def test_graceful_stop_falls_back_on_delivery_failure(capsys):
+    """A failed write falls back and preserves its failure detail."""
     from unittest.mock import Mock
 
     deliverer = Mock(return_value=Mock(ok=False, error_code="endpoint_missing"))
     rows = [_row(200)]
     code, sent = _run_graceful(rows, 200, deliverer=deliverer)
-    assert code == 4
-    assert sent == []
+    assert code == 0
+    assert sent == [(200, signal.SIGTERM)]
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["ok"] is False
-    assert receipt["error_code"] == "graceful_delivery_failed"
-    assert "endpoint_missing" in receipt["message"]
+    assert receipt["ok"] is True
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_delivery_failed"
+    assert "endpoint_missing" in receipt["response"]["graceful_fallback"]["message"]
 
 
 def test_graceful_stop_rejects_an_unknown_pid_before_observation(capsys):
@@ -621,8 +621,8 @@ def test_all_graceful_addresses_each_rows_own_stdout_kind(capsys):
     assert kinds == {True, False}
 
 
-def test_all_graceful_refusal_does_not_fall_back_to_a_signal(capsys):
-    """A refused cooperative exit is never replaced by SIGTERM."""
+def test_all_graceful_refusal_falls_back_to_signal(capsys):
+    """A refused cooperative exit falls back to verified SIGTERM."""
     from unittest.mock import Mock
 
     deliverer = Mock(return_value=Mock(ok=True))
@@ -633,11 +633,28 @@ def test_all_graceful_refusal_does_not_fall_back_to_a_signal(capsys):
             item["workspace_status"] = "running"
 
     code, sent = _run_all(rows, graceful=True, enrich=enrich, deliverer=deliverer)
-    assert code == 3
-    assert sent == []
+    assert code == 0
+    assert sent == [(200, signal.SIGTERM)]
     deliverer.assert_not_called()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["error_code"] == "graceful_agent_not_waiting"
+    assert receipt["response"]["targets"][0]["response"]["graceful_fallback"]["error_code"] == "graceful_agent_not_waiting"
+
+
+def test_all_mixed_graceful_results_report_partial(capsys):
+    """Batch state is partial when one target gets /exit and another falls back."""
+    from unittest.mock import Mock
+
+    deliverer = Mock(side_effect=[Mock(ok=False, error_code="endpoint_missing"),
+                                  Mock(ok=True, bytes_written=6)])
+    rows = [_row(200), _row(300, is_task=True)]
+    code, sent = _run_all(rows, graceful=True, deliverer=deliverer)
+    assert code == 0
+    assert sent == [(300, signal.SIGTERM)]
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["delivery_state"] == "partial"
+    assert receipt["response"]["targets"][0]["delivery_state"] == "signal_sent"
+    assert receipt["response"]["targets"][1]["delivery_state"] == "pipe_written"
+    assert receipt["response"]["targets"][0]["response"]["graceful_fallback"]["error_code"] == "graceful_delivery_failed"
 
 
 def test_all_text_mode_prints_each_target_and_a_summary(capsys):

@@ -63,7 +63,7 @@ def _ok_result():
 
 
 def invoke(tmp_path, row, argv, *, enrich=None, collect=None, deliverer=None,
-           sender=None):
+           sender=None, identity_probe=None):
     """Run the command with isolated discovery, identity and action seams.
 
     The two state seams replace only the collectors. The gate itself always runs,
@@ -74,7 +74,7 @@ def invoke(tmp_path, row, argv, *, enrich=None, collect=None, deliverer=None,
     kwargs = {
         "home_resolver": lambda: str(tmp_path), "discover": discover,
         "bound_signal_sender": sender,
-        "identity_probe": lambda pid: (pid, 77),
+        "identity_probe": identity_probe or (lambda pid: (pid, 77)),
         "relation_probe": lambda pid, path: True,
         "absence_probe": lambda pid: False,
         "graceful_enrich": enrich or _enrich_with(AGENT_WAITING),
@@ -125,7 +125,7 @@ def test_graceful_receipt_reports_delivery_not_exit(tmp_path, row, capsys):
 
 
 def test_busy_session_lock_refuses_without_delivery(tmp_path, row, capsys):
-    """A processing lock refuses, because a task currently holds the session."""
+    """A processing lock blocks FIFO delivery and triggers SIGTERM fallback."""
     deliverer = Mock(return_value=_ok_result())
     code, sender = invoke(
         tmp_path, row, ["session-123", "-g", "77", "--graceful", "--json"],
@@ -133,30 +133,34 @@ def test_busy_session_lock_refuses_without_delivery(tmp_path, row, capsys):
                                "message": None}),
         deliverer=deliverer,
     )
-    assert code == 3
-    sender.assert_not_called()
+    assert code == 0
+    sender.assert_called_once()
     deliverer.assert_not_called()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["ok"] is False
-    assert receipt["error_code"] == "graceful_session_busy"
+    assert receipt["ok"] is True
+    assert receipt["delivery_state"] == "signal_sent"
+    assert receipt["response"]["graceful_fallback"]["exit_code"] == 3
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_session_busy"
 
 
 def test_agent_not_waiting_refuses_without_delivery(tmp_path, row, capsys):
-    """A running agent refuses, because a delivered line would not be consumed."""
+    """A running agent cannot consume /exit, so verified SIGTERM is used."""
     deliverer = Mock(return_value=_ok_result())
     code, sender = invoke(
         tmp_path, row, ["session-123", "-g", "77", "--graceful", "--json"],
         enrich=_enrich_with("running"), deliverer=deliverer,
     )
-    assert code == 3
-    sender.assert_not_called()
+    assert code == 0
+    sender.assert_called_once()
     deliverer.assert_not_called()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["error_code"] == "graceful_agent_not_waiting"
+    assert receipt["delivery_state"] == "signal_sent"
+    assert receipt["response"]["graceful_fallback"]["exit_code"] == 3
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_agent_not_waiting"
 
 
 def test_unobservable_state_refuses_without_delivery(tmp_path, row, capsys):
-    """An unknown state refuses, because unknown is not the same as satisfied."""
+    """Unknown state blocks /exit and triggers verified SIGTERM fallback."""
     deliverer = Mock(return_value=_ok_result())
     code, sender = invoke(
         tmp_path, row, ["session-123", "-g", "77", "--graceful", "--json"],
@@ -164,26 +168,45 @@ def test_unobservable_state_refuses_without_delivery(tmp_path, row, capsys):
                                "message": "no answer"}),
         deliverer=deliverer,
     )
-    assert code == 3
-    sender.assert_not_called()
+    assert code == 0
+    sender.assert_called_once()
     deliverer.assert_not_called()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["error_code"] == "graceful_status_unavailable"
+    assert receipt["delivery_state"] == "signal_sent"
+    assert receipt["response"]["graceful_fallback"]["exit_code"] == 3
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_status_unavailable"
+
+
+def test_identity_failure_does_not_attempt_graceful_or_signal(tmp_path, row, capsys):
+    """Fallback cannot bypass exact process identity validation."""
+    deliverer = Mock(return_value=_ok_result())
+    sender = Mock()
+    code, _ = invoke(
+        tmp_path, row, ["session-123", "-g", "77", "--graceful", "--json"],
+        deliverer=deliverer, sender=sender, identity_probe=lambda pid: None,
+    )
+    assert code == 3
+    deliverer.assert_not_called()
+    sender.assert_not_called()
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["error_code"] == "target_identity_unavailable"
 
 
 def test_delivery_failure_is_reported_as_failure(tmp_path, row, capsys):
-    """A failed write is exit 4 and never a success receipt."""
+    """A failed write falls back and retains its error in the receipt."""
     deliverer = Mock(return_value=Mock(ok=False, error_code="endpoint_missing"))
     code, sender = invoke(
         tmp_path, row, ["session-123", "-g", "77", "--graceful", "--json"],
         deliverer=deliverer,
     )
-    assert code == 4
-    sender.assert_not_called()
+    assert code == 0
+    sender.assert_called_once()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["ok"] is False
-    assert receipt["error_code"] == "graceful_delivery_failed"
-    assert "endpoint_missing" in receipt["message"]
+    assert receipt["ok"] is True
+    assert receipt["delivery_state"] == "signal_sent"
+    assert receipt["response"]["graceful_fallback"]["exit_code"] == 4
+    assert receipt["response"]["graceful_fallback"]["error_code"] == "graceful_delivery_failed"
+    assert "endpoint_missing" in receipt["response"]["graceful_fallback"]["message"]
 
 
 def test_delivery_exception_is_reported_as_failure(tmp_path, row, capsys):
@@ -193,10 +216,11 @@ def test_delivery_exception_is_reported_as_failure(tmp_path, row, capsys):
         tmp_path, row, ["session-123", "-g", "77", "--graceful", "--json"],
         deliverer=deliverer,
     )
-    assert code == 4
-    sender.assert_not_called()
+    assert code == 0
+    sender.assert_called_once()
     receipt = json.loads(capsys.readouterr().out)
-    assert receipt["error_code"] == "graceful_delivery_failed"
+    assert receipt["delivery_state"] == "signal_sent"
+    assert receipt["response"]["graceful_fallback"]["exit_code"] == 4
 
 
 def test_default_action_still_signals(tmp_path, row):

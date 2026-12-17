@@ -131,13 +131,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--graceful",
         action="store_true",
         help=(
-            "do not signal; deliver the /exit message so the agent leaves on its "
-            "own. Requires the session lock state to be 'idle' (no task holds the "
-            "session) and the agent state to be 'input' (the process is alive and "
-            "waiting for input) at the same moment. If either condition does not "
-            "hold, or either cannot be observed, nothing is delivered and the "
-            "command refuses. Success means the message reached the input pipe, "
-            "not that the agent exited."
+            "try /exit first when the session lock is 'idle' and the agent is "
+            "waiting for input. If the gate refuses or FIFO delivery fails, "
+            "fall back to the verified SIGTERM action. A successful /exit write "
+            "does not confirm that the agent exited."
         ),
     )
     parser.add_argument(
@@ -408,8 +405,8 @@ def run_workspace_kill_cli(
     The instance is selected by exactly one of two selectors: ``--generation``
     or ``--pid``. Both are matched against the same verified candidates, so the
     authorization evidence is identical and only the matching key differs. The
-    default action is SIGTERM. ``--graceful`` replaces the signal with the
-    ``/exit`` message, and only after both preconditions are observed to hold.
+    default action is SIGTERM. ``--graceful`` attempts ``/exit`` when both
+    preconditions hold and falls back to verified SIGTERM on failure.
     """
     json_mode = json_requested(argv)
     try:
@@ -454,10 +451,15 @@ def run_workspace_kill_cli(
                 relation_probe=relation_probe,
             )
         if args.graceful:
-            return _run_graceful(
+            graceful_code, graceful_failure = _run_graceful(
                 args, target, rows, str(home), json_mode,
                 enrich=graceful_enrich, collect=graceful_collect,
-                deliverer=graceful_deliverer,
+                deliverer=graceful_deliverer, report_failure=False,
+            )
+            if graceful_code == 0:
+                return 0
+            return _run_signal_fallback(
+                args, target, bound_signal_sender, json_mode, graceful_failure,
             )
         binding = bound_signal_sender(target, signal.SIGTERM)
     except WorkspaceKillError as error:
@@ -515,14 +517,41 @@ def run_workspace_kill_cli(
     return 0
 
 
+def _run_signal_fallback(args, target, sender, json_mode, graceful_failure):
+    """Send SIGTERM after the graceful precondition or delivery failed."""
+    try:
+        binding = sender(target, signal.SIGTERM)
+    except (WorkspaceKillError, OSError) as error:
+        code = str(error) if isinstance(error, WorkspaceKillError) else "signal_failed"
+        message = _kill_error_message(code) if isinstance(error, WorkspaceKillError) else f"{type(error).__name__}: {error}"
+        exit_code = _kill_failure_exit_code(code) if isinstance(error, WorkspaceKillError) else 4
+        if json_mode:
+            emit_failure("kill", exit_code, code, message, session_id=args.session_id, pid=target.pid)
+        else:
+            print(f"[ERROR] SIGTERM fallback failed: {message}", file=sys.stderr)
+        return exit_code
+    name = binding if isinstance(binding, str) else "unknown"
+    message = "SIGTERM submitted after graceful refusal or delivery failure; exit is not confirmed"
+    if json_mode:
+        receipt = new_receipt("kill", session_id=args.session_id, pid=target.pid)
+        receipt.update(ok=True, exit_code=0, delivery_state="signal_sent", message=message,
+            response={"signal": "SIGTERM", "signal_number": int(signal.SIGTERM),
+                "generation": target.generation, "exit_confirmed": False, "binding": name,
+                "graceful_fallback": graceful_failure})
+        emit_receipt(receipt)
+    else:
+        print(f"[INFO] {message} (PID={target.pid}, binding={name})")
+    return 0
+
+
 def _run_graceful(args, target: KillTarget, rows: list[dict], home: str,
                   json_mode: bool, *, enrich=None, collect=None,
-                  deliverer=None) -> int:
+                  deliverer=None, report_failure=True):
     """Observe both preconditions, then deliver ``/exit`` through the pipe.
 
-    Nothing is delivered unless both states are observed to hold. A refusal is
-    the answer when either fails, because falling back to SIGTERM would perform a
-    destructive action the caller did not authorize.
+    The ``/exit`` message is delivered only when both states are observed to
+    hold. The integrated stop flow captures refusals and delivery failures for
+    its verified SIGTERM fallback.
 
     The seams replace only the two collectors, never the gate itself. A seam that
     replaced the whole gate would let a test (or a future caller) skip the
@@ -540,14 +569,22 @@ def _run_graceful(args, target: KillTarget, rows: list[dict], home: str,
         row = _row_for_target(rows, target)
         states = observe_graceful_states(row, home, enrich=enrich, collect=collect)
     except GracefulRefusal as refusal:
-        return _graceful_failure(
-            refusal.error_code, refusal.message, target, json_mode, session_id,
-        )
+        failure = {
+            "error_code": refusal.error_code, "message": refusal.message,
+            "exit_code": _kill_failure_exit_code(refusal.error_code),
+        }
+        return (_graceful_failure(
+            failure["error_code"], failure["message"], target, json_mode, session_id,
+        ) if report_failure else (failure["exit_code"], failure))
     except WorkspaceKillError as error:
-        return _graceful_failure(
-            str(error), _kill_error_message(str(error)), target, json_mode,
+        failure = {
+            "error_code": str(error), "message": _kill_error_message(str(error)),
+            "exit_code": _kill_failure_exit_code(str(error)),
+        }
+        return (_graceful_failure(
+            failure["error_code"], failure["message"], target, json_mode,
             session_id,
-        )
+        ) if report_failure else (failure["exit_code"], failure))
 
     task_dir = str(Path(home) / "workspace" / "task")
     # The row that authorized the target also states which stdout kind names it,
@@ -560,17 +597,23 @@ def _run_graceful(args, target: KillTarget, rows: list[dict], home: str,
             task_dir, session_id, target.pid, is_task=is_task,
         )
     except Exception as error:
-        return _graceful_failure(
-            "graceful_delivery_failed",
-            f"{type(error).__name__}: {error}", target, json_mode, session_id,
-        )
+        failure = {
+            "error_code": "graceful_delivery_failed",
+            "message": f"{type(error).__name__}: {error}", "exit_code": 4,
+        }
+        return (_graceful_failure(
+            failure["error_code"], failure["message"], target, json_mode, session_id,
+        ) if report_failure else (failure["exit_code"], failure))
     if not getattr(result, "ok", False):
         detail = getattr(result, "error_code", None) or "delivery_failed"
-        return _graceful_failure(
-            "graceful_delivery_failed",
-            f"The exit message was not delivered ({detail})", target, json_mode,
+        failure = {
+            "error_code": "graceful_delivery_failed",
+            "message": f"The exit message was not delivered ({detail})", "exit_code": 4,
+        }
+        return (_graceful_failure(
+            failure["error_code"], failure["message"], target, json_mode,
             session_id,
-        )
+        ) if report_failure else (failure["exit_code"], failure))
 
     message = ("The /exit message was written to the agent input pipe after "
                "confirming an idle session lock and an agent waiting for input; "
@@ -589,11 +632,11 @@ def _run_graceful(args, target: KillTarget, rows: list[dict], home: str,
             },
         )
         emit_receipt(receipt)
-        return 0
+        return (0, None) if not report_failure else 0
     print(
         f"[INFO] /exit delivered to session={session_id}, PID={target.pid}, "
         f"generation={target.generation}, session_status="
         f"{states['session_status']}, agent_status={states['agent_status']}; "
         f"agent exit is not confirmed."
     )
-    return 0
+    return (0, None) if not report_failure else 0
