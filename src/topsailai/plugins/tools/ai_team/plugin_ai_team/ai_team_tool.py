@@ -32,6 +32,32 @@ from topsailai.ai_base.agent_types import (
 from topsailai.ai_team.role import (
     get_member_prompt,
 )
+from topsailai.plugins.tools.ai_team.plugin_ai_team.ai_team_utils.ai_team_task_registry import (
+    short_id_from_task_id,
+)
+
+# Declaration marker prepended to every member task so the member knows its
+# task number without the dispatcher hand-writing it. The marker is the exact
+# prefix; idempotency checks for this prefix to avoid double-prepending.
+_TASK_DECLARATION_MARKER = "你是本任务的执行者；你的任务号 = 你收到的 task_id 尾号（如 -"
+
+
+def _prepend_task_declaration(task: str, task_id: str | None) -> str:
+    """Prepend the task-number declaration to *task* when *task_id* carries a tail number.
+
+    The declaration tells the member its task number so it can report the same
+    identifier the pool recorded. Idempotent: when *task* already starts with
+    the declaration marker the text is returned unchanged.
+    """
+    if not task_id:
+        return task
+    short_id = short_id_from_task_id(task_id)
+    if short_id is None:
+        return task
+    if task.startswith(_TASK_DECLARATION_MARKER):
+        return task
+    declaration = f"{_TASK_DECLARATION_MARKER}{short_id}）\n\n"
+    return declaration + task
 
 def need_session_lock():
     # if manager is already has lock, member no need lock
@@ -484,6 +510,10 @@ def _execute_agent(member_id: str, task: str, timeout_seconds: float = 0, task_i
         return AgentExecutionResult(resolved_member_id, member_name, "invalid_member", None, error, time.monotonic() - started_at)
 
     prompt_content = (os.getenv("TOPSAILAI_TEAM_PROMPT_CONTENT") or "") + get_member_prompt(member_name)
+    # Prepend the task-number declaration so the member knows its task number
+    # without the dispatcher hand-writing it. Idempotent: already-declared text
+    # is returned unchanged.
+    task = _prepend_task_declaration(task, task_id)
     with (
         file_tool.ctxm_temp_file(prompt_content) as (sys_prompt_file_path, _),
         file_tool.ctxm_temp_file(task) as (task_file, _),
