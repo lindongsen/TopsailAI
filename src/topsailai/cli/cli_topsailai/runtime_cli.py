@@ -57,7 +57,7 @@ class UniqueValue(argparse.Action):
 
 _FALLBACK_CONTROL_ACTIONS = (
     "call_instruction", "clear_interrupt", "clear_pause",
-    "get_runtime_messages", "get_session_messages", "hard_interrupt",
+    "get_llm_request_stats", "get_runtime_messages", "get_session_messages", "hard_interrupt",
     "heartbeat", "llm_control", "pause", "soft_interrupt", "stop",
 )
 

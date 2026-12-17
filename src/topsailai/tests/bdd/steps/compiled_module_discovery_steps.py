@@ -42,6 +42,7 @@ CONTROL_MODULES = (
     "instruction",
     "interrupt",
     "llm_control",
+    "llm_request_stats",
     "message",
     "pause",
 )

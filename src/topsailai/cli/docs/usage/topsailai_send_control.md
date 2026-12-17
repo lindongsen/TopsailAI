@@ -34,7 +34,7 @@ A supplied `--socket-path` must be a non-blank path. An empty or whitespace-only
 | `-h`, `--help` | Show the help message and exit. |
 | `-s SESSION_ID`, `--session_id SESSION_ID` | Target only stdout files whose session ID matches this value. |
 | `-p PID`, `--pid PID` | Target only stdout files whose PID matches this value. |
-| `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`, `stop`. See [Control handlers](#control-handlers) for payloads, results and errors. |
+| `-c COMMAND`, `--command COMMAND` | Control action to send. Supported actions: `call_instruction`, `clear_interrupt`, `clear_pause`, `get_llm_request_stats`, `get_runtime_messages`, `get_session_messages`, `hard_interrupt`, `heartbeat`, `llm_control`, `pause`, `soft_interrupt`, `stop`. See [Control handlers](#control-handlers) for payloads, results and errors. |
 | `-a ARGS`, `--args ARGS` | JSON object with action-specific arguments. Defaults to `{}`. |
 | `--socket-path SOCKET_PATH` | Send the request directly to this socket path. Must be non-blank; an empty or whitespace-only value is refused with exit `1`. |
 | `--timeout TIMEOUT` | Set the socket connection timeout in seconds. Defaults to `5.0`. |
@@ -131,6 +131,7 @@ Handlers are discovered from the live registry, so the accepted action names can
 | `call_instruction` | `instruction` (required string), `args` (optional list), `kwargs` (optional object) | The instruction's own return value | `missing or invalid instruction`, `args must be a list`, `kwargs must be an object`, `unknown instruction: NAME`, `instruction failed: ...` |
 | `clear_interrupt` | none | `action`, `session_id`, `pid`, `flag_path`, `removed`, `message` | `missing session_id`, `missing pid`, `failed to clear interrupt flag: ...` |
 | `clear_pause` | none | `action`, `session_id`, `pid`, `flag_path`, `removed`, `message` | `missing session_id`, `missing pid`, `failed to clear pause marker: ...` |
+| `get_llm_request_stats` | must be empty | `state` (`available` or `unavailable`), plus the tracker snapshot fields: `total_requests`, `requests_per_minute`, `requests_per_minute_max`, `request_successes`, `request_failures`, `response_content_errors`, `request_duration_count`, `request_duration_min_sec`, `request_duration_avg_sec`, `request_duration_max_sec`, `request_duration_p95_sec`. When unavailable, `reason` is `no_active_agent`, `no_request_stat_tracker` or `invalid_stat_snapshot` | `invalid_payload` when any payload field is supplied |
 | `get_runtime_messages` | none | `count`, `messages` | `no active agent in control context or current thread`, `active agent has no messages attribute` |
 | `get_session_messages` | `session_id` (required string) | `count`, `messages` | `missing or empty session_id`, `session manager is not available`, `session not found: ID`, `failed to retrieve session messages: ...` |
 | `hard_interrupt` | none | `action`, `session_id`, `pid`, `flag_path`, `message` | `missing session_id`, `missing pid`, `failed to write interrupt flag: ...` |
@@ -226,7 +227,7 @@ This is not the same as `topsailai runtime stop`, which sends `SIGTERM` to a ver
 
 Confirmation and broadcast are separate decisions. `--yes` states *what* the action does; whether it reaches one target or every target is decided by the targeting options. Omitting `--session_id`, `--pid` and `--socket-path` makes discovery return every socket on the host, so a state-changing action with no target would reach every agent at once.
 
-The rule is keyed on the action's effect, not on its name. `heartbeat`, `get_runtime_messages` and `get_session_messages` only observe the target, so they keep working untargeted. Every other action changes state and requires `--all` when no target is named:
+The rule is keyed on the action's effect, not on its name. `heartbeat`, `get_llm_request_stats`, `get_runtime_messages` and `get_session_messages` only observe the target, so they keep working untargeted. Every other action changes state and requires `--all` when no target is named:
 
 ```bash
 # Refused: pause with no target would reach every agent on the host.

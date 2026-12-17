@@ -41,11 +41,12 @@ CONTROL_ACTIONS = get_control_actions()
 #: Actions that only observe the target and change no state.
 #:
 #: Broadcast authorization is a property of the action's effect, not of its
-#: name. These three actions are harmless when they reach every socket, so they
+#: name. These actions are harmless when they reach every socket, so they
 #: keep working untargeted. Every other registered action changes state and is
 #: therefore classified as mutating by exclusion, so a newly added action is
 #: guarded without anyone remembering to extend a second list.
 READ_ONLY_ACTIONS = (
+    "get_llm_request_stats",
     "get_runtime_messages",
     "get_session_messages",
     "heartbeat",

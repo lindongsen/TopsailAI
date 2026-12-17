@@ -22,6 +22,7 @@ EXPECTED_ACTIONS = {
     "call_instruction",
     "clear_interrupt",
     "clear_pause",
+    "get_llm_request_stats",
     "get_runtime_messages",
     "get_session_messages",
     "hard_interrupt",
