@@ -27,10 +27,10 @@ class TestPrependTaskDeclaration:
         result = _prepend_task_declaration(task, task_id)
 
         assert result.startswith(_TASK_DECLARATION_MARKER)
-        assert "-92）" in result
+        assert "-92)" in result
         assert "do something" in result
         # Declaration is followed by two newlines, then the original task
-        assert result == f"{_TASK_DECLARATION_MARKER}92）\n\ndo something"
+        assert result == f"{_TASK_DECLARATION_MARKER}92)\n\ndo something"
 
     def test_declaration_prepended_with_different_tail_number(self):
         """Declaration is prepended with the correct tail number for different task_ids."""
@@ -38,13 +38,13 @@ class TestPrependTaskDeclaration:
         task = "another task"
         result = _prepend_task_declaration(task, task_id)
 
-        assert "-42）" in result
+        assert "-42)" in result
         assert "another task" in result
 
     def test_idempotent_when_declaration_already_present(self):
         """Declaration is not prepended again when the task already starts with the marker."""
         task_id = "wa-b5d54f750878.2486046.20261217123727-92"
-        existing = f"{_TASK_DECLARATION_MARKER}92）\n\nactual task"
+        existing = f"{_TASK_DECLARATION_MARKER}92)\n\nactual task"
         result = _prepend_task_declaration(existing, task_id)
 
         # Should return unchanged, not prepend again
@@ -53,7 +53,7 @@ class TestPrependTaskDeclaration:
     def test_idempotent_with_different_number_in_existing_declaration(self):
         """Declaration is not prepended again even when the existing declaration has a different number."""
         task_id = "wa-b5d54f750878.2486046.20261217123727-92"
-        existing = f"{_TASK_DECLARATION_MARKER}99）\n\nactual task"
+        existing = f"{_TASK_DECLARATION_MARKER}99)\n\nactual task"
         result = _prepend_task_declaration(existing, task_id)
 
         # Should return unchanged, not prepend again

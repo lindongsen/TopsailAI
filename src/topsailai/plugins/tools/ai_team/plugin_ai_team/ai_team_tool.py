@@ -39,7 +39,7 @@ from topsailai.plugins.tools.ai_team.plugin_ai_team.ai_team_utils.ai_team_task_r
 # Declaration marker prepended to every member task so the member knows its
 # task number without the dispatcher hand-writing it. The marker is the exact
 # prefix; idempotency checks for this prefix to avoid double-prepending.
-_TASK_DECLARATION_MARKER = "你是本任务的执行者；你的任务号 = 你收到的 task_id 尾号（如 -"
+_TASK_DECLARATION_MARKER = "You are the executor of this task; your task number = the trailing number of the task_id you received (e.g. -"
 
 
 def _prepend_task_declaration(task: str, task_id: str | None) -> str:
@@ -56,7 +56,7 @@ def _prepend_task_declaration(task: str, task_id: str | None) -> str:
         return task
     if task.startswith(_TASK_DECLARATION_MARKER):
         return task
-    declaration = f"{_TASK_DECLARATION_MARKER}{short_id}）\n\n"
+    declaration = f"{_TASK_DECLARATION_MARKER}{short_id})\n\n"
     return declaration + task
 
 def need_session_lock():
