@@ -26,12 +26,14 @@ def workspace_llm_context(tmp_path, monkeypatch):
     snapshot = {
         "state": "available", "total_requests": 12,
         "requests_per_minute": 7, "request_duration_p95_sec": 1.25,
-        "pid": 901, "is_task": True,
+        "request_failures_5m": 2, "content_mistakes": 5,
+        "content_mistakes_5m": 4, "pid": 901, "is_task": True,
     }
     bundle = {
         "token_stat": {"state": "available", "total_usage_tokens": 1200,
                        "pid": 901, "is_task": True},
         "tool_stat": {"state": "available", "total_calls": 8,
+                      "tool_call_failures_5m": 3,
                       "pid": 901, "is_task": True},
         "llm_request_stat": snapshot,
         "turn_stat": {"state": "available", "total_count": 0,
@@ -78,7 +80,9 @@ def render_table(workspace_llm_context, capsys):
     }
     formatting.enrich_workspace_rows([row], str(workspace_llm_context["home"]))
     formatting.print_table(
-        [row], llm_stats_by_filename={row["filename"]: workspace_llm_context["snapshot"]})
+        [row], agent_stats_by_filename={
+            row["filename"]: workspace_llm_context["bundle"]
+        })
     workspace_llm_context["table"] = re.sub(
         r"\x1b\[[0-9;]*[a-zA-Z]", "", capsys.readouterr().out)
 
@@ -90,4 +94,4 @@ def table_values(workspace_llm_context):
     header = [cell.strip() for cell in lines[0].split("|")]
     row = [cell.strip() for cell in lines[2].split("|")]
     index = header.index("LLM")
-    assert row[index] == "7/m 1s"
+    assert row[index] == "7/m 1s ERR/5m:2,3,4"

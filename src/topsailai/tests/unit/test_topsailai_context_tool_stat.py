@@ -673,5 +673,50 @@ class TestToolStatThreadSafety(TestCase):
         self.assertEqual(metrics["execution_duration_sum_sec"], 750.0)
 
 
+
+
+class _MutableMonotonicClock:
+    """Provide a controllable monotonic timestamp for tool window tests."""
+
+    def __init__(self, value=0.0):
+        """Initialize the clock at ``value`` seconds."""
+        self.value = value
+
+    def __call__(self):
+        """Return the current test timestamp."""
+        return self.value
+
+
+class TestToolStatTrailingFailures(TestCase):
+    """Test the process-local trailing tool-failure metric."""
+
+    def test_window_boundary_and_success_exclusion(self):
+        """Only error calls newer than the exact cutoff remain live."""
+        clock = _MutableMonotonicClock(10.0)
+        stat = ToolStat(clock=clock)
+        stat.record("ok")
+        stat.record("bad", error="failed")
+        self.assertEqual(stat.get_tool_stat_info()["tool_call_failures_5m"], 1)
+        clock.value = 309.999
+        self.assertEqual(stat.get_tool_stat_info()["tool_call_failures_5m"], 1)
+        clock.value = 310.0
+        self.assertEqual(stat.get_tool_stat_info()["tool_call_failures_5m"], 0)
+        self.assertEqual(stat.get_tool_stat_info()["error_count"], 1)
+
+    def test_clear_and_reset_remove_window_events(self):
+        """Selected clear, full clear, and reset remove matching live events."""
+        clock = _MutableMonotonicClock(1.0)
+        stat = ToolStat(clock=clock)
+        stat.record("one", error="failed")
+        stat.record("two", error="failed")
+        stat.clear("one")
+        self.assertEqual(stat.get_tool_stat_info()["tool_call_failures_5m"], 1)
+        stat.clear()
+        self.assertEqual(stat.get_tool_stat_info()["tool_call_failures_5m"], 0)
+        stat.record("two", error="failed")
+        stat.reset()
+        self.assertEqual(stat.get_tool_stat_info()["tool_call_failures_5m"], 0)
+
+
 if __name__ == "__main__":
     main()

@@ -101,7 +101,10 @@ def test_projection_and_identity(monkeypatch):
     assert r['token_stat']['uncached_prompt_tokens'] is None
     assert r['token_stat']['first_byte_avg_sec'] is None
     assert r['availability']['token_stat']['pending'] is True
-    assert r['availability']['llm_request_stat']['not_computed'] == ['requests_per_minute', 'request_duration_p95_sec']
+    assert r['availability']['llm_request_stat']['not_computed'] == [
+        'requests_per_minute', 'request_duration_p95_sec',
+        'request_failures_5m', 'content_mistakes', 'content_mistakes_5m',
+    ]
     assert r['thread_id'] == threading.get_ident()
     token = a.llm_model.tokenStat
     token.first_byte_count, token.first_byte_sum_ms = 2, 500

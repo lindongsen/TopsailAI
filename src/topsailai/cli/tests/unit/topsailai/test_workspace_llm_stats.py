@@ -40,10 +40,13 @@ def available_bundle(rpm=7, p95=1.25):
     """Build the complete non-duplicated control response."""
     return Mock(response={"status": "ok", "result": {
         "token_stat": {"state": "available", "total_usage_tokens": 1200},
-        "tool_stat": {"state": "available", "total_calls": 8},
+        "tool_stat": {"state": "available", "total_calls": 8,
+                      "tool_call_failures_5m": 0},
         "llm_request_stat": {
             "state": "available", "total_requests": 12,
             "requests_per_minute": rpm, "request_duration_p95_sec": p95,
+            "request_failures_5m": 0, "content_mistakes": 0,
+            "content_mistakes_5m": 0,
         },
         "turn_stat": {"state": "available", "total_count": 0},
     }})
@@ -69,7 +72,8 @@ def test_member_agent_uses_its_own_control_channel(tmp_path):
     assert collected[item["filename"]] == {
         "state": "available", "total_requests": 12,
         "requests_per_minute": 7, "request_duration_p95_sec": 1.25,
-        "pid": 901, "is_task": True,
+        "request_failures_5m": 0, "content_mistakes": 0,
+        "content_mistakes_5m": 0, "pid": 901, "is_task": True,
     }
     complete = workspace_llm_stats.collect_workspace_agent_stats(
         [item], str(tmp_path), sender=send,
@@ -115,17 +119,56 @@ def test_transport_and_invalid_payload_fail_per_row(tmp_path):
     assert collected["invalid.2.session.stdout"]["reason"] == "invalid_payload"
 
 
-def test_llm_table_cell_shows_rpm_and_whole_second_p95():
-    """The compact table rounds request p95 to whole seconds."""
-    snapshot = {
-        "state": "available", "requests_per_minute": 9,
-        "request_duration_p95_sec": 2.75,
+def test_llm_table_cell_shows_rpm_p95_and_recent_failures():
+    """The plain formatter preserves p95 and appends all failure positions."""
+    bundle = {
+        "llm_request_stat": {
+            "state": "available", "requests_per_minute": 9,
+            "request_duration_p95_sec": 2.75,
+            "request_failures_5m": 0, "content_mistakes_5m": 0,
+        },
+        "tool_stat": {
+            "state": "available", "tool_call_failures_5m": 0,
+        },
     }
-    assert formatting._llm_stat_display(snapshot) == "9/m 3s"
-    snapshot["request_duration_p95_sec"] = None
-    assert formatting._llm_stat_display(snapshot) == "9/m -"
-    assert formatting._llm_stat_display({"state": "unavailable"}) == "-"
+    assert formatting._llm_stat_display(bundle) == "9/m 3s"
+    bundle["tool_stat"]["tool_call_failures_5m"] = 3
+    assert formatting._llm_stat_display(bundle) == "9/m 3s ERR/5m:0,3,0"
+    bundle["llm_request_stat"].update({
+        "request_failures_5m": 2, "content_mistakes_5m": 4,
+    })
+    assert formatting._llm_stat_display(bundle) == "9/m 3s ERR/5m:2,3,4"
+    assert "\x1b" not in formatting._llm_stat_display(bundle)
+    bundle["llm_request_stat"]["request_duration_p95_sec"] = None
+    assert formatting._llm_stat_display(bundle) == "9/m - ERR/5m:2,3,4"
+    assert formatting._llm_stat_display({
+        "llm_request_stat": {"state": "unavailable"}
+    }) == "-"
     assert formatting._llm_stat_display(None) == "-"
+
+
+def test_table_colors_only_complete_failure_segment(capsys):
+    """The failure segment is red and the row color resumes before padding."""
+    item = row()
+    item["ctime"] = 1
+    item["workspace_status"] = "running"
+    bundle = available_bundle().response["result"]
+    bundle["llm_request_stat"]["request_failures_5m"] = 2
+    bundle["llm_request_stat"]["content_mistakes_5m"] = 4
+    bundle["tool_stat"]["tool_call_failures_5m"] = 3
+
+    formatting.print_table(
+        [item], agent_stats_by_filename={item["filename"]: bundle}
+    )
+
+    data_line = next(
+        line for line in capsys.readouterr().out.splitlines()
+        if "ERR/5m:" in line
+    )
+    assert f"{formatting.Colors.RED}ERR/5m:2,3,4" in data_line
+    assert f"ERR/5m:2,3,4{formatting.Colors.GREEN}" in data_line
+    assert "9/m" not in data_line
+    assert f"{formatting.Colors.RED}7/m" not in data_line
 
 
 def test_same_process_is_queried_once_and_reused_for_two_rows(tmp_path):
@@ -171,3 +214,37 @@ def test_json_item_carries_the_live_snapshot_for_a_task_row():
     assert item["tool_stat"] == tool
     assert item["turn_stat"] == turn
     assert "agent_stats" not in item
+
+
+def test_workspace_list_no_color_and_redirected_output_strip_ansi(monkeypatch, capsys):
+    """Explicit no-color and redirected tables retain text without ANSI."""
+    from argparse import Namespace
+    from cli_topsailai import core
+
+    def table(**_kwargs):
+        print(f"{formatting.Colors.GREEN}3/m 18s "
+              f"{formatting.Colors.RED}ERR/5m:2,3,4"
+              f"{formatting.Colors.RESET}")
+
+    monkeypatch.setattr(core, "_print_workspace_table", table)
+    for no_color, is_tty in ((True, True), (False, False)):
+        monkeypatch.setattr(core.sys.stdout, "isatty", lambda: is_tty)
+        code = core._handle_workspace_subcommand(
+            Namespace(
+                workspace_command="list", format=None, json=False,
+                no_color=no_color, session=None,
+            )
+        )
+        output = capsys.readouterr().out
+        assert code == 0
+        assert output == "3/m 18s ERR/5m:2,3,4\n"
+        assert "\x1b" not in output
+
+
+def test_workspace_list_parser_accepts_no_color():
+    """The public workspace list parser exposes the explicit no-color flag."""
+    from cli_topsailai import core
+
+    args = core._build_parser().parse_args(["workspace", "list", "--no-color"])
+
+    assert args.no_color is True

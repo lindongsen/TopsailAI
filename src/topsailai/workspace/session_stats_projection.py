@@ -8,9 +8,15 @@ from datetime import datetime
 
 UINT = 2**64 - 1
 OMITTED = {
-    'tool_stat': ['retained_errors', 'success_rate', 'execution_duration_p95_sec', 'per_tool'],
+    'tool_stat': [
+        'retained_errors', 'success_rate', 'execution_duration_p95_sec',
+        'per_tool', 'tool_call_failures_5m',
+    ],
     'token_stat': [],
-    'llm_request_stat': ['requests_per_minute', 'request_duration_p95_sec'],
+    'llm_request_stat': [
+        'requests_per_minute', 'request_duration_p95_sec',
+        'request_failures_5m', 'content_mistakes', 'content_mistakes_5m',
+    ],
 }
 
 

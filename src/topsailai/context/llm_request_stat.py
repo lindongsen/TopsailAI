@@ -9,6 +9,7 @@ import time
 from collections import deque
 from typing import Callable, Optional
 
+from topsailai.context.trailing_window import TrailingWindow
 from topsailai.utils.print_tool import print_with_time
 from topsailai.utils.thread_local_tool import get_agent_object
 
@@ -73,6 +74,9 @@ class LLMRequestStat:
         self._total_requests = 0
         self._request_successes = 0
         self._request_failures = 0
+        self._request_failures_window = TrailingWindow(300.0)
+        self._content_mistakes = 0
+        self._content_mistakes_window = TrailingWindow(300.0)
         self._response_content_errors = 0
         self._request_duration_count = 0
         self._request_duration_sum_sec = 0.0
@@ -151,9 +155,19 @@ class LLMRequestStat:
 
     def record_request_failure(self) -> dict:
         """Record one request that failed to return meaningful response content."""
+        now = self._clock()
         with self._lock:
             self._request_failures += 1
-            return self._snapshot_locked()
+            self._request_failures_window.record(now)
+            return self._snapshot_locked(now)
+
+    def record_content_mistake(self) -> dict:
+        """Record one failed attempt caused by unusable LLM response content."""
+        now = self._clock()
+        with self._lock:
+            self._content_mistakes += 1
+            self._content_mistakes_window.record(now)
+            return self._snapshot_locked(now)
 
     def record_response_content_error(self) -> dict:
         """Record one action response whose tool execution produced an error."""
@@ -179,8 +193,10 @@ class LLMRequestStat:
         """Round a duration for stable human-facing snapshots."""
         return round(value, 3) if value is not None else None
 
-    def _snapshot_locked(self) -> dict:
+    def _snapshot_locked(self, now: Optional[float] = None) -> dict:
         """Build a snapshot while the caller holds ``_lock``."""
+        if now is None:
+            now = self._clock()
         duration_avg = None
         if self._request_duration_count:
             duration_avg = (
@@ -192,6 +208,9 @@ class LLMRequestStat:
             "requests_per_minute_max": self._requests_per_minute_max,
             "request_successes": self._request_successes,
             "request_failures": self._request_failures,
+            "request_failures_5m": self._request_failures_window.count(now),
+            "content_mistakes": self._content_mistakes,
+            "content_mistakes_5m": self._content_mistakes_window.count(now),
             "response_content_errors": self._response_content_errors,
             "request_duration_count": self._request_duration_count,
             "request_duration_min_sec": self._rounded_duration(
@@ -211,7 +230,30 @@ class LLMRequestStat:
         now = self._clock() if timestamp is None else float(timestamp)
         with self._lock:
             self._discard_expired(now)
-            return self._snapshot_locked()
+            return self._snapshot_locked(now)
+
+    def clear(self) -> None:
+        """Clear all counters, samples, and trailing windows."""
+        with self._lock:
+            self._last_logged_at = None
+            self._request_times.clear()
+            self._requests_per_minute_max = 0
+            self._total_requests = 0
+            self._request_successes = 0
+            self._request_failures = 0
+            self._request_failures_window.clear()
+            self._content_mistakes = 0
+            self._content_mistakes_window.clear()
+            self._response_content_errors = 0
+            self._request_duration_count = 0
+            self._request_duration_sum_sec = 0.0
+            self._request_duration_min_sec = None
+            self._request_duration_max_sec = None
+            self._request_duration_samples.clear()
+
+    def reset(self) -> None:
+        """Reset this tracker to its initial empty state."""
+        self.clear()
 
     def print_request_stat(self, snapshot: Optional[dict] = None) -> None:
         """Display each snapshot; persist the first and activity-spaced snapshots.

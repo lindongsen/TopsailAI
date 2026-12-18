@@ -8,6 +8,7 @@ command dispatch loop, and ``main()`` entry point.
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 from datetime import datetime
 import json
 import os
@@ -444,10 +445,26 @@ def _handle_workspace_subcommand(args: argparse.Namespace) -> int:
             include_session_status=include_session_status,
         )
     else:
-        _print_workspace_table(
-            include_completed=include_completed, session_ids=session_ids,
-            local_only=local_only,
+        color_enabled = (
+            not bool(getattr(args, "no_color", False))
+            and not bool(os.getenv("NO_COLOR"))
+            and sys.stdout.isatty()
         )
+        if color_enabled:
+            _print_workspace_table(
+                include_completed=include_completed, session_ids=session_ids,
+                local_only=local_only,
+            )
+        else:
+            import io
+
+            captured = io.StringIO()
+            with redirect_stdout(captured):
+                _print_workspace_table(
+                    include_completed=include_completed, session_ids=session_ids,
+                    local_only=local_only,
+                )
+            print(_ANSI_ESCAPE_RE.sub("", captured.getvalue()), end="")
     return 0
 
 
@@ -1502,10 +1519,10 @@ def _print_workspace_table(
         # hostname the table renders, never a partially populated row.
         log_files = filter_workspace_rows_by_hostname(log_files, socket.gethostname())
     if log_files:
-        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+        from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
-        llm_stats = collect_workspace_llm_request_stats(log_files, task_dir)
-        print_table(log_files, llm_stats_by_filename=llm_stats)
+        agent_stats = collect_workspace_agent_stats(log_files, task_dir)
+        print_table(log_files, agent_stats_by_filename=agent_stats)
     elif session_ids is not None:
         print(
             f"\n{Colors.YELLOW}[WARN] No log files found for the selected "
@@ -2218,10 +2235,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         enrich_files_with_session_names(log_files)
         enrich_running_unnamed_sessions(log_files)
         _enrich_driver_rows(log_files, topsailai_home, driver_authority)
-        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+        from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
-        llm_stats = collect_workspace_llm_request_stats(log_files, task_dir)
-        print_table(log_files, llm_stats_by_filename=llm_stats)
+        agent_stats = collect_workspace_agent_stats(log_files, task_dir)
+        print_table(log_files, agent_stats_by_filename=agent_stats)
 
     def _refresh_managed_projects() -> None:
         nonlocal managed_project_entries
@@ -2303,10 +2320,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         _refresh_doc()
     else:
         if log_files:
-            from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+            from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
-            llm_stats = collect_workspace_llm_request_stats(log_files, task_dir)
-            print_table(log_files, llm_stats_by_filename=llm_stats)
+            agent_stats = collect_workspace_agent_stats(log_files, task_dir)
+            print_table(log_files, agent_stats_by_filename=agent_stats)
         else:
             print(f"\n{Colors.YELLOW}[WARN] No .stdout log files found in:{Colors.RESET}")
             print(f"  {task_dir}")
@@ -2758,6 +2775,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     workspace_list_parser.add_argument(
         "--json", action="store_true", help="output the list as JSON, overriding the workspace format",
+    )
+    workspace_list_parser.add_argument(
+        "--no-color",
+        action="store_true",
+        dest="no_color",
+        help="disable ANSI colors in table output",
     )
     workspace_list_parser.add_argument(
         "-s", "--session",

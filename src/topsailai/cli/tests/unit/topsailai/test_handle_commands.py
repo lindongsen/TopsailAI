@@ -1995,7 +1995,7 @@ class TestPrintWorkspaceTable(unittest.TestCase):
         mock_header.assert_called_once_with("TopsailAI Task Watcher")
         mock_table.assert_called_once()
         self.assertEqual(mock_table.call_args.args, ([log_file],))
-        self.assertIn("llm_stats_by_filename", mock_table.call_args.kwargs)
+        self.assertIn("agent_stats_by_filename", mock_table.call_args.kwargs)
 
     @patch("builtins.print")
     @patch("cli_topsailai.formatting.print_table")

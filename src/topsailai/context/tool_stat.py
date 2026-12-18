@@ -19,6 +19,7 @@ import functools
 import logging
 import math
 import numbers
+import time
 
 from typing import Dict, List, Optional, Any, Callable
 from datetime import datetime
@@ -27,6 +28,7 @@ from contextlib import contextmanager
 import threading
 import json
 
+from topsailai.context.trailing_window import TrailingWindow
 from topsailai.utils import env_tool, print_tool, thread_local_tool
 
 
@@ -49,17 +51,23 @@ class ToolStat:
         >>> print(stat.errors)
         {'curl': [{'tool_call': 'curl', 'tool_args': {'url': 'bad'}, ...}]}
     """
-    def __init__(self, max_records: int = 10000):
+    def __init__(
+        self,
+        max_records: int = 10000,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         """
         Initialize the ToolStat tracker.
 
         Args:
             max_records: Maximum number of tool call records to keep (default: 10000)
                         Older records are pruned when limit is exceeded.
+            clock: Monotonic clock used by trailing-window metrics.
         """
         self._id = uuid4().hex
         self._tool_calls: List[Dict[str, Any]] = []
         self._max_records = max_records
+        self._clock = clock
         self._lock = threading.RLock()
         self._start_time = datetime.now()
         self._call_sequence = 0  # Unique sequence number for each call
@@ -67,6 +75,7 @@ class ToolStat:
         self._execution_duration_count = 0
         self._execution_duration_sum_sec = 0.0
         self._error_count = 0  # O(1) error counter, independent of record pruning
+        self._tool_call_failures_window = TrailingWindow(300.0)
         self._execution_duration_by_tool = defaultdict(
             lambda: {"count": 0, "sum_sec": 0.0}
         )
@@ -134,6 +143,7 @@ class ToolStat:
 
     def get_tool_stat_info(self) -> Dict[str, Any]:
         """Return one bounded aggregate snapshot without copying call records."""
+        now = self._clock()
         with self._lock:
             total_calls = self._call_sequence
             error_count = self._error_count
@@ -141,6 +151,7 @@ class ToolStat:
                 "total_calls": total_calls,
                 "success_count": max(0, total_calls - error_count),
                 "error_count": error_count,
+                "tool_call_failures_5m": self._tool_call_failures_window.count(now),
                 "retained_calls": len(self._tool_calls),
             }
             result.update(self._duration_snapshot_locked())
@@ -342,6 +353,7 @@ class ToolStat:
 
             if error:
                 self._error_count += 1
+                self._tool_call_failures_window.record(self._clock(), tool_call)
 
             valid_duration_sec = self._validate_duration_sec(duration_sec)
             if valid_duration_sec is not None:
@@ -539,8 +551,10 @@ class ToolStat:
                 self._execution_duration_count = 0
                 self._execution_duration_sum_sec = 0.0
                 self._error_count = 0
+                self._tool_call_failures_window.clear()
                 self._execution_duration_by_tool.clear()
             else:
+                now = self._clock()
                 removed_errors = sum(
                     1 for c in self._tool_calls
                     if c["tool_call"] == tool_call and c.get("error")
@@ -549,6 +563,7 @@ class ToolStat:
                     c for c in self._tool_calls if c["tool_call"] != tool_call
                 ]
                 self._error_count = max(0, self._error_count - removed_errors)
+                self._tool_call_failures_window.discard_key(tool_call, now)
                 duration_state = self._execution_duration_by_tool.pop(tool_call, None)
                 if duration_state:
                     self._execution_duration_count -= duration_state["count"]
@@ -564,6 +579,7 @@ class ToolStat:
             self._execution_duration_count = 0
             self._execution_duration_sum_sec = 0.0
             self._error_count = 0
+            self._tool_call_failures_window.clear()
             self._execution_duration_by_tool.clear()
 
     def export(self) -> Dict[str, Any]:

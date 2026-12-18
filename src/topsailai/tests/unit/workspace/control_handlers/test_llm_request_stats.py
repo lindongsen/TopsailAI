@@ -47,6 +47,9 @@ def test_available_snapshot_fields():
     assert result["requests_per_minute"] == 1
     assert result["request_successes"] == 0
     assert result["request_failures"] == 0
+    assert result["request_failures_5m"] == 0
+    assert result["content_mistakes"] == 0
+    assert result["content_mistakes_5m"] == 0
     assert result["request_duration_p95_sec"] == 2.0
     assert json.loads(encode_response(response))["result"] == result
 
@@ -111,8 +114,12 @@ def test_complete_action_has_four_nonduplicated_blocks():
     """One complete response publishes each statistic exactly once."""
     request_tracker = LLMRequestStat(clock=lambda: 100.0)
     request_tracker.record_request()
+    request_tracker.record_request_failure()
+    request_tracker.record_content_mistake()
     token = SimpleNamespace(get_token_stat_info=lambda: {"total_usage_tokens": 90})
-    tool = SimpleNamespace(get_tool_stat_info=lambda: {"total_calls": 3})
+    tool = SimpleNamespace(get_tool_stat_info=lambda: {
+        "total_calls": 3, "tool_call_failures_5m": 2,
+    })
     runtime = SimpleNamespace(token_stat=token, tool_stat=tool)
     agent = SimpleNamespace(runtime=runtime, llm_request_stat=request_tracker)
     binding = SimpleNamespace(turn_snapshot=lambda: {
@@ -131,7 +138,11 @@ def test_complete_action_has_four_nonduplicated_blocks():
     assert "agent_stats" not in response.result
     assert response.result["token_stat"]["total_usage_tokens"] == 90
     assert response.result["tool_stat"]["total_calls"] == 3
+    assert response.result["tool_stat"]["tool_call_failures_5m"] == 2
     assert response.result["llm_request_stat"]["total_requests"] == 1
+    assert response.result["llm_request_stat"]["request_failures_5m"] == 1
+    assert response.result["llm_request_stat"]["content_mistakes"] == 1
+    assert response.result["llm_request_stat"]["content_mistakes_5m"] == 1
     assert response.result["turn_stat"]["total_count"] == 1
 
 

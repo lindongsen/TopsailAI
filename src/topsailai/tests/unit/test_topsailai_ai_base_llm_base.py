@@ -13,11 +13,15 @@ from unittest.mock import MagicMock, call, patch, PropertyMock
 import openai
 
 from topsailai.ai_base.llm_control.exception import (
+    JsonError,
     LLMNullResponseError,
     LLMProviderBadRequestError,
     LLMProviderConnectionError,
     LLMProviderInternalServerError,
+    LLMProviderRateLimitError,
     LLMProviderTimeoutError,
+    LLMServiceSpecialResponseError,
+    LLMSevereRepetitionError,
 )
 from topsailai.ai_base.llm_control.llm_retry import LLMRetryInteractionPolicy
 
@@ -1435,6 +1439,50 @@ class TestLLMModelChat(unittest.TestCase):
         model.content_senders = []
         model.hooks = {}
         return model
+
+    @patch_llm_time
+    @patch("topsailai.ai_base.llm_base.LLMModelBase.__init__", return_value=None)
+    def test_content_failures_count_once_per_attempt(
+        self, mock_base_init, mock_sleep
+    ):
+        """Each approved failed-attempt class records one content mistake."""
+        for error_type in (
+            JsonError,
+            LLMNullResponseError,
+            LLMServiceSpecialResponseError,
+            LLMSevereRepetitionError,
+        ):
+            with self.subTest(error_type=error_type):
+                model = self._create_mock_model()
+                model.call_llm_model = MagicMock(
+                    side_effect=error_type("bad content")
+                )
+                model._record_llm_content_mistake = MagicMock()
+                with self.assertRaises(Exception):
+                    model.chat(self.messages)
+                self.assertEqual(
+                    model._record_llm_content_mistake.call_count,
+                    model.call_llm_model.call_count,
+                )
+
+    @patch_llm_time
+    @patch("topsailai.ai_base.llm_base.LLMModelBase.__init__", return_value=None)
+    def test_non_content_failures_do_not_count_as_content_mistakes(
+        self, mock_base_init, mock_sleep
+    ):
+        """Local and provider transport failures stay outside content metrics."""
+        for error in (
+            TypeError("local bug"),
+            LLMProviderRateLimitError("limited"),
+            LLMProviderInternalServerError("server"),
+            LLMProviderTimeoutError("timeout"),
+        ):
+            model = self._create_mock_model()
+            model.call_llm_model = MagicMock(side_effect=error)
+            model._record_llm_content_mistake = MagicMock()
+            with self.assertRaises(Exception):
+                model.chat(self.messages)
+            model._record_llm_content_mistake.assert_not_called()
 
     @patch("topsailai.ai_base.llm_base.format_response")
     @patch("topsailai.ai_base.llm_base.logger")

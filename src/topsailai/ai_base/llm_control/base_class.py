@@ -224,6 +224,10 @@ class LLMModelBase(object):
         """Record one failed provider request."""
         self._record_llm_request_stat("record_request_failure")
 
+    def _record_llm_content_mistake(self):
+        """Record one failed attempt caused by unusable LLM response content."""
+        self._record_llm_request_stat("record_content_mistake")
+
     def _record_llm_response_content_error(self):
         """Record one tool-response content error."""
         self._record_llm_request_stat("record_response_content_error")

@@ -264,8 +264,19 @@ def enrich_workspace_rows(files: List[dict], topsailai_home: str, *, driver_entr
         file_info["driver_observation"] = observations[session_id]
 
 
-def _llm_stat_display(snapshot: object) -> str:
-    """Format current RPM and whole-second request-duration p95 in one cell."""
+def _failure_metric(value: object) -> int:
+    """Return a safe non-negative failure count for workspace display."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def _llm_stat_display(agent_stats: object) -> str:
+    """Format one ANSI-free LLM cell from a complete live-stat bundle."""
+    if not isinstance(agent_stats, dict):
+        return "-"
+    snapshot = agent_stats.get("llm_request_stat")
+    tool_snapshot = agent_stats.get("tool_stat")
     if not isinstance(snapshot, dict) or snapshot.get("state") != "available":
         return "-"
     rpm = snapshot.get("requests_per_minute")
@@ -275,15 +286,44 @@ def _llm_stat_display(snapshot: object) -> str:
         return "-"
     rpm_text = f"{rpm:g}/m"
     if p95 is None:
-        return f"{rpm_text} -"
-    if (isinstance(p95, bool) or not isinstance(p95, (int, float))
+        base = f"{rpm_text} -"
+    elif (isinstance(p95, bool) or not isinstance(p95, (int, float))
             or not math.isfinite(p95) or p95 < 0):
         return "-"
-    return f"{rpm_text} {p95:.0f}s"
+    else:
+        base = f"{rpm_text} {p95:.0f}s"
+
+    request_failures = _failure_metric(snapshot.get("request_failures_5m"))
+    content_mistakes = _failure_metric(snapshot.get("content_mistakes_5m"))
+    tool_failures = 0
+    if isinstance(tool_snapshot, dict) and tool_snapshot.get("state") == "available":
+        tool_failures = _failure_metric(tool_snapshot.get("tool_call_failures_5m"))
+    if not any((request_failures, tool_failures, content_mistakes)):
+        return base
+    return (
+        f"{base} ERR/5m:{request_failures},{tool_failures},{content_mistakes}"
+    )
 
 
-def print_table(files: List[dict], *, llm_stats_by_filename=None) -> None:
-    """Print discovered logs with one optional live LLM snapshot per row."""
+def _render_llm_cell(value: str, width: int, row_color: str) -> str:
+    """Fit plain text first, then color only its complete failure segment."""
+    fitted = _fit_table_cell(value, width, "center")
+    marker = "ERR/5m:"
+    marker_index = fitted.find(marker)
+    if marker_index < 0:
+        return fitted
+    content_end = len(fitted.rstrip(" "))
+    return (
+        fitted[:marker_index]
+        + Colors.RED
+        + fitted[marker_index:content_end]
+        + row_color
+        + fitted[content_end:]
+    )
+
+
+def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
+    """Print discovered logs with one optional live-stat bundle per row."""
     if not files:
         print(f"{Colors.YELLOW}[WARN] No log files found.{Colors.RESET}")
         return
@@ -293,7 +333,7 @@ def print_table(files: List[dict], *, llm_stats_by_filename=None) -> None:
     w_project = 24
     w_name = 23
     rows = []
-    llm_stats_by_filename = llm_stats_by_filename or {}
+    agent_stats_by_filename = agent_stats_by_filename or {}
 
     for idx, file_info in enumerate(files, start=1):
         pid = file_info.get("workspace_display_pid", file_info.get("workspace_pid"))
@@ -319,7 +359,7 @@ def print_table(files: List[dict], *, llm_stats_by_filename=None) -> None:
                 "status": status_str,
                 "driver": _driver_display(observation),
                 "llm": _llm_stat_display(
-                    llm_stats_by_filename.get(file_info.get("filename"))
+                    agent_stats_by_filename.get(file_info.get("filename"))
                 ),
                 "created": format_timestamp(file_info["ctime"]),
                 "project_workspace": file_info.get("project_workspace") or "-",
@@ -376,6 +416,9 @@ def print_table(files: List[dict], *, llm_stats_by_filename=None) -> None:
     print(header)
     print(sep)
     for row_info in rows:
+        llm_cell = _render_llm_cell(
+            row_info["llm"], w_llm, row_info["color"]
+        )
         row = (
             f"{row_info['color']}"
             f" {_fit_table_cell(row_info['no'], w_no, 'center')} |"
@@ -385,7 +428,7 @@ def print_table(files: List[dict], *, llm_stats_by_filename=None) -> None:
             f" {_fit_table_cell(row_info['hostname'], w_hostname)} |"
             f" {_fit_table_cell(row_info['status'], w_status, 'center')} |"
             f" {_fit_table_cell(row_info['driver'], w_driver, 'center')} |"
-            f" {_fit_table_cell(row_info['llm'], w_llm, 'center')} |"
+            f" {llm_cell} |"
             f" {_fit_table_cell(row_info['created'], w_created, 'center')} |"
             f" {_fit_table_cell(row_info['project_workspace'], w_project, truncate_from='head')} "
             f"{Colors.RESET}"

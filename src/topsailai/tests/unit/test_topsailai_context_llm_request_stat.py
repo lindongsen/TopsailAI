@@ -65,6 +65,9 @@ def test_record_request_reports_total_and_rolling_minute():
         "requests_per_minute_max": 1,
         "request_successes": 0,
         "request_failures": 0,
+        "request_failures_5m": 0,
+        "content_mistakes": 0,
+        "content_mistakes_5m": 0,
         "response_content_errors": 0,
         **EMPTY_DURATION_METRICS,
     }
@@ -75,6 +78,9 @@ def test_record_request_reports_total_and_rolling_minute():
         "requests_per_minute_max": 2,
         "request_successes": 0,
         "request_failures": 0,
+        "request_failures_5m": 0,
+        "content_mistakes": 0,
+        "content_mistakes_5m": 0,
         "response_content_errors": 0,
         **EMPTY_DURATION_METRICS,
     }
@@ -94,6 +100,9 @@ def test_requests_at_sixty_seconds_expire_only_from_rpm():
         "requests_per_minute_max": 1,
         "request_successes": 0,
         "request_failures": 0,
+        "request_failures_5m": 0,
+        "content_mistakes": 0,
+        "content_mistakes_5m": 0,
         "response_content_errors": 0,
         **EMPTY_DURATION_METRICS,
     }
@@ -112,6 +121,9 @@ def test_concurrent_recording_loses_no_requests():
         "requests_per_minute_max": 200,
         "request_successes": 0,
         "request_failures": 0,
+        "request_failures_5m": 0,
+        "content_mistakes": 0,
+        "content_mistakes_5m": 0,
         "response_content_errors": 0,
         **EMPTY_DURATION_METRICS,
     }
@@ -132,10 +144,48 @@ def test_completed_requests_split_into_success_and_failure():
         "requests_per_minute_max": 2,
         "request_successes": 1,
         "request_failures": 1,
+        "request_failures_5m": 1,
+        "content_mistakes": 0,
+        "content_mistakes_5m": 0,
         "response_content_errors": 0,
         **EMPTY_DURATION_METRICS,
     }
     assert snapshot["request_successes"] + snapshot["request_failures"] == 2
+
+
+def test_failure_and_content_mistake_windows_prune_at_exact_cutoff():
+    """Trailing counters include newer events and exclude the exact cutoff."""
+    clock = MutableClock(10.0)
+    stat = LLMRequestStat(clock=clock)
+    stat.record_request_failure()
+    stat.record_content_mistake()
+
+    clock.value = 309.999
+    snapshot = stat.get_request_stat_info()
+    assert snapshot["request_failures_5m"] == 1
+    assert snapshot["content_mistakes"] == 1
+    assert snapshot["content_mistakes_5m"] == 1
+
+    clock.value = 310.0
+    snapshot = stat.get_request_stat_info()
+    assert snapshot["request_failures"] == 1
+    assert snapshot["request_failures_5m"] == 0
+    assert snapshot["content_mistakes"] == 1
+    assert snapshot["content_mistakes_5m"] == 0
+
+
+def test_clear_and_reset_remove_recent_failure_metrics():
+    """Clearing either lifecycle path removes cumulative and live state."""
+    stat = LLMRequestStat(clock=lambda: 1.0)
+    for operation in (stat.clear, stat.reset):
+        stat.record_request_failure()
+        stat.record_content_mistake()
+        operation()
+        snapshot = stat.get_request_stat_info()
+        assert snapshot["request_failures"] == 0
+        assert snapshot["request_failures_5m"] == 0
+        assert snapshot["content_mistakes"] == 0
+        assert snapshot["content_mistakes_5m"] == 0
 
 
 def test_response_content_error_overlaps_success():
@@ -152,6 +202,9 @@ def test_response_content_error_overlaps_success():
         "requests_per_minute_max": 1,
         "request_successes": 1,
         "request_failures": 0,
+        "request_failures_5m": 0,
+        "content_mistakes": 0,
+        "content_mistakes_5m": 0,
         "response_content_errors": 1,
         **EMPTY_DURATION_METRICS,
     }

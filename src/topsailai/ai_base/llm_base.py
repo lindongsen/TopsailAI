@@ -918,6 +918,13 @@ class LLMModel(
                     _record_llm_request_failure(
                         total_attempt, error, attempt_duration
                     )
+                    if isinstance(error, (
+                        JsonError,
+                        LLMNullResponseError,
+                        LLMServiceSpecialResponseError,
+                        LLMSevereRepetitionError,
+                    )):
+                        self._record_llm_content_mistake()
                     hook__aibase__error__llm_chat_attempt(
                         schema_version=1, operation_id=operation_id,
                         attempt_number=total_attempt, loop_attempts=loop_attempts,

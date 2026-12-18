@@ -37,12 +37,21 @@ The live blocks and `last_stats` have different time semantics. Live blocks desc
 | `requests_per_minute_max` | Highest `requests_per_minute` value observed |
 | `request_successes` | Attempts that returned a validated response |
 | `request_failures` | Attempts that raised before a validated response |
-| `response_content_errors` | Tool-execution errors attributed to a model response |
+| `request_failures_5m` | Failed attempts in the trailing 300 seconds |
+| `content_mistakes` | Failed attempts caused by unusable LLM content; one maximum per attempt |
+| `content_mistakes_5m` | Content mistakes in the trailing 300 seconds |
+| `response_content_errors` | Tool-execution errors attributed to a model response; separate from content mistakes |
 | `request_duration_count` | Finished timing tickets |
 | `request_duration_min_sec` | Smallest finished duration |
 | `request_duration_avg_sec` | Mean of all finished durations |
 | `request_duration_max_sec` | Largest finished duration |
 | `request_duration_p95_sec` | Interpolated P95 of the retained duration samples |
+
+## Recent failure windows
+
+The request tracker owns `request_failures_5m` and both content-mistake fields. `ToolStat` separately owns `tool_call_failures_5m`; these values are combined only for workspace display. Content mistakes cover `JsonError`, `LLMNullResponseError`, `LLMServiceSpecialResponseError`, and `LLMSevereRepetitionError`. Local programming failures, transport failures, rate limits, timeouts, and provider 5xx failures do not count as content mistakes.
+
+Both trackers reuse a small lock-external trailing-window helper. Timestamps come from `time.monotonic()`, and reads and writes discard events whose timestamp is at or before `now - 300.0`. The values reset on process restart and on tracker clear/reset. The session-statistics projection omits `request_failures_5m`, `content_mistakes`, `content_mistakes_5m`, and `tool_call_failures_5m`, so neither the live windows nor cumulative content mistakes are persisted to session history.
 
 ## Duration Measurement
 
@@ -84,7 +93,7 @@ For samples `1, 2, 3, 4, 5` the result is `4.8`; for `1, 2, 3, 4` it is `3.85`. 
 - The sample window is bounded by count, not by time: the most recent 10000 finished attempts. In a low-traffic session, samples from long ago stay in the window.
 - The window differs from the cumulative aggregates in the same snapshot. `request_duration_count`, `min`, `avg`, and `max` are cumulative since the tracker was created, while P95 covers only the retained 10000 samples. After more than 10000 samples, `avg` and P95 can describe different populations; a high cumulative average with a low P95 is expected when early attempts were slow and recent ones are fast.
 - `request_duration_count` counts finished tickets only, while `total_requests` counts every started attempt, so the two differ while requests are in flight.
-- The session statistics projection deliberately omits `request_duration_p95_sec` and `requests_per_minute` (see `OMITTED` in `workspace/session_stats_projection.py`), because they are per-session or unbounded; the persisted session record keeps only the cumulative counters.
+- The session statistics projection deliberately omits `request_duration_p95_sec`, `requests_per_minute`, and the recent failure fields (see `OMITTED` in `workspace/session_stats_projection.py`). It also temporarily omits cumulative `content_mistakes`; these live operational values are not session-history fields.
 - `print_request_stat()` prints every snapshot but writes a log record at most once per minute.
 
 ## Related
