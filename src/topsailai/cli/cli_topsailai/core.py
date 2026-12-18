@@ -1544,7 +1544,10 @@ def _resolve_namespace_host_pid(
 def _workspace_json_item(file_info: dict, index: int,
                          runtime: Optional[dict] = None,
                          session_status: Optional[dict] = None,
-                         llm_request_stat: Optional[dict] = None) -> dict:
+                         llm_request_stat: Optional[dict] = None,
+                         token_stat: Optional[dict] = None,
+                         tool_stat: Optional[dict] = None,
+                         turn_stat: Optional[dict] = None) -> dict:
     """Build one stable JSON item with optional process-generation evidence.
 
     ``runtime`` is the row's collected runtime record, or ``None`` when the
@@ -1680,7 +1683,10 @@ def _workspace_json_item(file_info: dict, index: int,
         "hostname": hostname,
         "metafile": metafile,
         "last_stats": last_stats,
+        "token_stat": token_stat,
+        "tool_stat": tool_stat,
         "llm_request_stat": llm_request_stat,
+        "turn_stat": turn_stat,
         "runtime": runtime,
     }
     # The lookup record describes the session's live state and is already in
@@ -1736,16 +1742,16 @@ def _collect_workspace_item_enrichments(
         except Exception:
             runtime_by_filename = {}
 
-    llm_stats_by_filename = {}
+    agent_stats_by_filename = {}
     try:
-        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+        from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
         kwargs = {} if timeout is None else {"timeout": timeout}
-        llm_stats_by_filename = collect_workspace_llm_request_stats(
+        agent_stats_by_filename = collect_workspace_agent_stats(
             log_files, task_dir, **kwargs
         )
     except Exception:
-        llm_stats_by_filename = {}
+        agent_stats_by_filename = {}
 
     session_status_by_filename = {}
     if include_session_status:
@@ -1757,7 +1763,7 @@ def _collect_workspace_item_enrichments(
             session_status_by_filename = collect_workspace_session_status(log_files)
         except Exception:
             session_status_by_filename = {}
-    return runtime_by_filename, session_status_by_filename, llm_stats_by_filename
+    return runtime_by_filename, session_status_by_filename, agent_stats_by_filename
 
 
 def _build_workspace_json_items(
@@ -1769,7 +1775,7 @@ def _build_workspace_json_items(
     timeout: Optional[float] = None,
 ) -> List[dict]:
     """Build workspace JSON items through one shared enrichment pipeline."""
-    runtime, session_status, llm_stats = _collect_workspace_item_enrichments(
+    runtime, session_status, agent_stats = _collect_workspace_item_enrichments(
         log_files,
         task_dir,
         include_runtime=include_runtime,
@@ -1782,7 +1788,10 @@ def _build_workspace_json_items(
             index,
             runtime=runtime.get(file_info.get("filename")),
             session_status=session_status.get(file_info.get("filename")),
-            llm_request_stat=llm_stats.get(file_info.get("filename")),
+            **{
+                key: (agent_stats.get(file_info.get("filename")) or {}).get(key)
+                for key in ("token_stat", "tool_stat", "llm_request_stat", "turn_stat")
+            },
         )
         for index, file_info in enumerate(log_files, start=1)
     ]

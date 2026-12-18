@@ -31,7 +31,8 @@ def test_scope_and_existing_actions(runtime_scope, monkeypatch):
                  "get_runtime_messages", "call_instruction", "fbt.force_retry"):
         assert yaml_commands.match_yaml_command(f"/control.{name}", "/fixture")
     assert set(runtime_control.get_control_actions()) >= {
-        "heartbeat", "call_instruction", "get_runtime_messages", "get_session_messages",
+        "heartbeat", "call_instruction", "get_agent_stats", "get_runtime_messages",
+        "get_session_messages",
         "hard_interrupt", "soft_interrupt", "clear_interrupt", "llm_control",
     }
     monkeypatch.setattr(state, "current_scope", "session")

@@ -63,6 +63,7 @@ class Attempt:
         if self.observed:
             return False
         self.observed = True
+        self.binding.record_turn(self.outcome)
         return self.binding.offer(self.sequence, self.outcome)
 
 
@@ -82,6 +83,11 @@ class Binding:
         self.exclusive = execution_thread_exclusive is True
         self.capture_lock = threading.Lock()
         self.models = []
+        self.turn_lock = threading.Lock()
+        self.turn_total_count = 0
+        self.turn_failure_count = 0
+        self.turn_back_count = 0
+        self.turn_interrupt_count = 0
         self.prepare()
 
     def authorized(self, agent):
@@ -128,6 +134,30 @@ class Binding:
             return None
         self.sequence += 1
         return Attempt(self, self.sequence)
+
+    def record_turn(self, outcome):
+        """Record one settled attempt exactly once on the execution thread."""
+        if not self.settle_authorized(self.agent_ref()):
+            return False
+        with self.turn_lock:
+            self.turn_total_count += 1
+            if outcome == "failure":
+                self.turn_failure_count += 1
+            elif outcome == "back":
+                self.turn_back_count += 1
+            elif outcome == "interrupt":
+                self.turn_interrupt_count += 1
+        return True
+
+    def turn_snapshot(self):
+        """Return the process binding's settled-turn counters."""
+        with self.turn_lock:
+            return {
+                "total_count": self.turn_total_count,
+                "failure_count": self.turn_failure_count,
+                "back_count": self.turn_back_count,
+                "interrupt_count": self.turn_interrupt_count,
+            }
 
     def offer(self, sequence, outcome):
         """Capture on the execution thread without I/O, logging or waiting."""

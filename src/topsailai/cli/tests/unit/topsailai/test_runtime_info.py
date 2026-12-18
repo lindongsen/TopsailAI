@@ -176,20 +176,30 @@ class TestProjection:
             "state": "available", "pid": os.getpid(), "is_task": False,
             "requests_per_minute": 4, "request_duration_p95_sec": 2.5,
         }
+        bundle = {
+            "token_stat": {"state": "available", "total_usage_tokens": 90},
+            "tool_stat": {"state": "available", "total_calls": 3},
+            "llm_request_stat": llm,
+            "turn_stat": {"state": "available", "total_count": 1},
+        }
         filename = "parity.%d.session.stdout" % os.getpid()
 
         with patch("topsailai.context.ctx_manager.get_session_manager",
                    return_value=manager), \
              patch("cli_topsailai.workspace_runtime.collect_workspace_runtime",
                    return_value={filename: record}), \
-             patch("cli_topsailai.workspace_llm_stats.collect_workspace_llm_request_stats",
-                   return_value={filename: llm}):
+             patch("cli_topsailai.workspace_llm_stats.collect_workspace_agent_stats",
+                   return_value={filename: bundle}):
             produced = json.loads(ri.build_document("parity", os.getpid(), home))
 
         assert produced["session_id"] == "parity"
         assert produced["pid"] == os.getpid()
         assert produced["runtime"] == record
         assert produced["llm_request_stat"] == llm
+        assert produced["token_stat"] == bundle["token_stat"]
+        assert produced["tool_stat"] == bundle["tool_stat"]
+        assert produced["turn_stat"] == bundle["turn_stat"]
+        assert "agent_stats" not in produced
         assert produced["metafile"]["session_id"] == "parity"
         assert produced["metafile"]["pid"] == os.getpid()
 

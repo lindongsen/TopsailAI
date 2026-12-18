@@ -17,11 +17,16 @@ references:
 
 `LLMRequestStat` in `context/llm_request_stat.py` is the agent-owned tracker for LLM provider request volume, outcomes, content errors, and durations. `AgentBase` creates one instance and passes it to `LLMModel`, so every provider attempt made by that agent's model updates the same tracker; `AgentRuntime.llm_request_stat` exposes it.
 
-Three consumers read the snapshot:
+Four consumers read the snapshot:
 
 - `LLMStateVisualizer` prints it immediately before each `Thinking...` line through `print_request_stat()`.
-- The read-only `get_llm_request_stats` control action returns it.
+- The read-only `get_llm_request_stats` control action returns only this snapshot for compatibility.
+- The read-only `get_agent_stats` action returns it once beside the same process's token, tool, and settled-turn snapshots.
 - The session statistics projection copies the scalar counters into `{session_id}.{pid}.session.stats.jsonl`.
+
+`get_agent_stats` is the Workspace collection boundary. One request to each exact process returns four sibling blocks: `token_stat`, `tool_stat`, `llm_request_stat`, and `turn_stat`. Workspace publishes those blocks once as top-level row fields and never publishes an `agent_stats` container, so `llm_request_stat` has one canonical location. The old LLM-only action remains available, but Workspace does not call both actions for the same row.
+
+The live blocks and `last_stats` have different time semantics. Live blocks describe the current process when queried. `last_stats` is durable evidence from the most recently settled User2Agent attempt; a long-running Member task can therefore have current live statistics while `last_stats` is still null. `turn_stat` counts settled attempts only, so an in-progress first Member task reports `total_count: 0` until it settles.
 
 ## Snapshot Fields
 

@@ -46,6 +46,7 @@ CONTROL_ACTIONS = get_control_actions()
 #: therefore classified as mutating by exclusion, so a newly added action is
 #: guarded without anyone remembering to extend a second list.
 READ_ONLY_ACTIONS = (
+    "get_agent_stats",
     "get_llm_request_stats",
     "get_runtime_messages",
     "get_session_messages",

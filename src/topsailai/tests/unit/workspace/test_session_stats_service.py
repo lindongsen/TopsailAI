@@ -2,12 +2,14 @@
 
 import json
 import logging
+import os
 import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from unittest.mock import MagicMock
 
 from topsailai.ai_base.agent_runtime import AgentRuntime
 from topsailai.context.llm_request_stat import LLMRequestStat
@@ -692,3 +694,22 @@ def test_failed_worker_late_start_is_disarmed(tmp_path, monkeypatch):
     threads[0].start()
     threads[0].join(2)
     assert not threads[0].is_alive() and writes == []
+
+
+def test_turn_snapshot_counts_each_settled_outcome_once():
+    """The control snapshot observes only settled attempts without double counting."""
+    service = MagicMock(pid=os.getpid(), writer_id="a" * 32)
+    service.offer.return_value = True
+    owner = agent()
+    binding = Binding(service, owner, "turns", object())
+    for outcome in ("success", "failure", "back", "interrupt"):
+        attempt = binding.begin()
+        attempt.determine(outcome)
+        assert attempt.deliver()
+        assert not attempt.deliver()
+    assert binding.turn_snapshot() == {
+        "total_count": 4,
+        "failure_count": 1,
+        "back_count": 1,
+        "interrupt_count": 1,
+    }

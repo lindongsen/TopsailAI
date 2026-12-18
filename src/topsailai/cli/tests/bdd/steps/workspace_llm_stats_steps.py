@@ -28,11 +28,20 @@ def workspace_llm_context(tmp_path, monkeypatch):
         "requests_per_minute": 7, "request_duration_p95_sec": 1.25,
         "pid": 901, "is_task": True,
     }
+    bundle = {
+        "token_stat": {"state": "available", "total_usage_tokens": 1200,
+                       "pid": 901, "is_task": True},
+        "tool_stat": {"state": "available", "total_calls": 8,
+                      "pid": 901, "is_task": True},
+        "llm_request_stat": snapshot,
+        "turn_stat": {"state": "available", "total_count": 0,
+                      "pid": 901, "is_task": True},
+    }
     monkeypatch.setattr(
-        workspace_llm_stats, "collect_workspace_llm_request_stats",
-        lambda rows, directory: {rows[0]["filename"]: snapshot},
+        workspace_llm_stats, "collect_workspace_agent_stats",
+        lambda rows, directory: {rows[0]["filename"]: bundle},
     )
-    return {"home": home, "snapshot": snapshot}
+    return {"home": home, "snapshot": snapshot, "bundle": bundle}
 
 
 @given("a workspace member agent with live LLM request statistics")
@@ -48,12 +57,16 @@ def render_json(workspace_llm_context, capsys):
     workspace_llm_context["json"] = json.loads(capsys.readouterr().out)
 
 
-@then("the member JSON row contains its own LLM request statistics")
+@then("the member JSON row contains its complete nonduplicated live statistics")
 def member_json(workspace_llm_context):
-    """Require the row to carry the exact member-owned snapshot."""
+    """Require four top-level member-owned blocks and no duplicate container."""
     item = workspace_llm_context["json"]["items"][0]
     assert item["is_task"] is True
-    assert item["llm_request_stat"] == workspace_llm_context["snapshot"]
+    assert item["last_stats"] is None
+    for key, expected in workspace_llm_context["bundle"].items():
+        assert item[key] == expected
+    assert "agent_stats" not in item
+    assert list(item).count("llm_request_stat") == 1
 
 
 @when("I render the workspace list table with the same LLM statistics")

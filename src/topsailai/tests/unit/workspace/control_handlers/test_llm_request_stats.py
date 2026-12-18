@@ -14,7 +14,9 @@ from topsailai.workspace.control_channel.protocol import (
     encode_response,
 )
 from topsailai.workspace.control_handlers import register_control_handlers
-from topsailai.workspace.control_handlers.llm_request_stats import LLMRequestStatsHandler
+from topsailai.workspace.control_handlers.llm_request_stats import (
+    AgentStatsHandler, LLMRequestStatsHandler,
+)
 
 
 def _request():
@@ -103,3 +105,61 @@ def test_auto_discovery_registers_action():
     registry = ControlHandlerRegistry()
     register_control_handlers(registry)
     assert "get_llm_request_stats" in registry.list_actions()
+
+
+def test_complete_action_has_four_nonduplicated_blocks():
+    """One complete response publishes each statistic exactly once."""
+    request_tracker = LLMRequestStat(clock=lambda: 100.0)
+    request_tracker.record_request()
+    token = SimpleNamespace(get_token_stat_info=lambda: {"total_usage_tokens": 90})
+    tool = SimpleNamespace(get_tool_stat_info=lambda: {"total_calls": 3})
+    runtime = SimpleNamespace(token_stat=token, tool_stat=tool)
+    agent = SimpleNamespace(runtime=runtime, llm_request_stat=request_tracker)
+    binding = SimpleNamespace(turn_snapshot=lambda: {
+        "total_count": 1, "failure_count": 0,
+        "back_count": 0, "interrupt_count": 0,
+    })
+    chat = SimpleNamespace(ai_agent=agent, _stats_binding=binding)
+    response = AgentStatsHandler().handle(
+        ControlRequest("all-stats", "get_agent_stats"),
+        ControlContext(agent_chat=chat),
+    )
+    assert response.status == "ok"
+    assert set(response.result) == {
+        "token_stat", "tool_stat", "llm_request_stat", "turn_stat",
+    }
+    assert "agent_stats" not in response.result
+    assert response.result["token_stat"]["total_usage_tokens"] == 90
+    assert response.result["tool_stat"]["total_calls"] == 3
+    assert response.result["llm_request_stat"]["total_requests"] == 1
+    assert response.result["turn_stat"]["total_count"] == 1
+
+
+def test_complete_action_reports_independent_unavailable_blocks():
+    """A missing tracker never hides the other process-owned statistics."""
+    runtime = SimpleNamespace(
+        token_stat=None,
+        tool_stat=SimpleNamespace(get_tool_stat_info=lambda: {"total_calls": 2}),
+    )
+    agent = SimpleNamespace(runtime=runtime, llm_request_stat=None)
+    response = AgentStatsHandler().handle(
+        ControlRequest("partial-stats", "get_agent_stats"),
+        ControlContext(ai_agent=agent),
+    )
+    assert response.result["token_stat"]["reason"] == "no_token_stat_tracker"
+    assert response.result["tool_stat"]["state"] == "available"
+    assert response.result["llm_request_stat"]["reason"] == "no_request_stat_tracker"
+    assert response.result["turn_stat"]["reason"] == "no_turn_stat_binding"
+
+
+def test_complete_action_is_discovered_and_rejects_payload():
+    """The complete action is public and remains read-only."""
+    registry = ControlHandlerRegistry()
+    register_control_handlers(registry)
+    assert "get_agent_stats" in registry.list_actions()
+    response = AgentStatsHandler().handle(
+        ControlRequest("bad-all-stats", "get_agent_stats", {"window": 1}),
+        ControlContext(),
+    )
+    assert response.status == "error"
+    assert response.error == "invalid_payload"

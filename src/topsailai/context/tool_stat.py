@@ -132,6 +132,20 @@ class ToolStat:
         with self._lock:
             return self._duration_snapshot_locked(tool_call)
 
+    def get_tool_stat_info(self) -> Dict[str, Any]:
+        """Return one bounded aggregate snapshot without copying call records."""
+        with self._lock:
+            total_calls = self._call_sequence
+            error_count = self._error_count
+            result = {
+                "total_calls": total_calls,
+                "success_count": max(0, total_calls - error_count),
+                "error_count": error_count,
+                "retained_calls": len(self._tool_calls),
+            }
+            result.update(self._duration_snapshot_locked())
+            return result
+
     @staticmethod
     def _normalize(value: Any) -> str:
         """

@@ -234,7 +234,8 @@ def test_completed_filter_and_json_fields_are_unchanged(tmp_path, monkeypatch):
         "no", "filename", "session_name", "session_id", "is_task",
         "session_qualifier", "pid", "process_generation", "status",
         "completed", "driver", "created_at", "project_workspace", "hostname",
-        "metafile", "last_stats", "llm_request_stat", "runtime", "session_status",
+        "metafile", "last_stats", "token_stat", "tool_stat",
+        "llm_request_stat", "turn_stat", "runtime", "session_status",
     }
 
 
