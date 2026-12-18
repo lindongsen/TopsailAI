@@ -1709,6 +1709,85 @@ def _workspace_json_item(file_info: dict, index: int,
     return item
 
 
+def _collect_workspace_item_enrichments(
+    log_files: List[dict],
+    task_dir: str,
+    *,
+    include_runtime: bool = False,
+    include_session_status: bool = False,
+    timeout: Optional[float] = None,
+) -> tuple[dict, dict, dict]:
+    """Collect the optional and always-on data used by workspace JSON items.
+
+    This is the shared enrichment boundary for the workspace list and every
+    command that projects one of its rows. Adding another process-owned field
+    here therefore makes it available to those projections without duplicating
+    collector calls at each command entry point.
+    """
+    runtime_by_filename = {}
+    if include_runtime:
+        try:
+            from cli_topsailai.workspace_runtime import collect_workspace_runtime
+
+            kwargs = {} if timeout is None else {"timeout": timeout}
+            runtime_by_filename = collect_workspace_runtime(
+                log_files, task_dir, **kwargs
+            )
+        except Exception:
+            runtime_by_filename = {}
+
+    llm_stats_by_filename = {}
+    try:
+        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        llm_stats_by_filename = collect_workspace_llm_request_stats(
+            log_files, task_dir, **kwargs
+        )
+    except Exception:
+        llm_stats_by_filename = {}
+
+    session_status_by_filename = {}
+    if include_session_status:
+        try:
+            from cli_topsailai.workspace_session_status import (
+                collect_workspace_session_status,
+            )
+
+            session_status_by_filename = collect_workspace_session_status(log_files)
+        except Exception:
+            session_status_by_filename = {}
+    return runtime_by_filename, session_status_by_filename, llm_stats_by_filename
+
+
+def _build_workspace_json_items(
+    log_files: List[dict],
+    task_dir: str,
+    *,
+    include_runtime: bool = False,
+    include_session_status: bool = False,
+    timeout: Optional[float] = None,
+) -> List[dict]:
+    """Build workspace JSON items through one shared enrichment pipeline."""
+    runtime, session_status, llm_stats = _collect_workspace_item_enrichments(
+        log_files,
+        task_dir,
+        include_runtime=include_runtime,
+        include_session_status=include_session_status,
+        timeout=timeout,
+    )
+    return [
+        _workspace_json_item(
+            file_info,
+            index,
+            runtime=runtime.get(file_info.get("filename")),
+            session_status=session_status.get(file_info.get("filename")),
+            llm_request_stat=llm_stats.get(file_info.get("filename")),
+        )
+        for index, file_info in enumerate(log_files, start=1)
+    ]
+
+
 def _print_workspace_json(
     include_completed: bool = False,
     session_ids: Optional[List[str]] = None,
@@ -1716,25 +1795,7 @@ def _print_workspace_json(
     include_runtime: bool = False,
     include_session_status: bool = False,
 ) -> None:
-    """Print the workspace task list as one JSON document.
-
-    ``session_ids`` restricts the document to the named sessions, so ``items``
-    and ``total`` describe the same filtered subset the table would show.
-    ``local_only`` keeps only rows produced on this host, and ``total`` counts
-    that retained subset. ``include_runtime`` collects each retained row's
-    runtime data through its control channel; collection happens after every
-    filter so a row that is not printed is never queried. Collection is best
-    effort, so a failure leaves ``runtime`` null instead of failing the document.
-
-    ``include_session_status`` collects each retained row's lock-based session
-    state through the existing ``topsailai_session_status`` command. It answers a
-    different question than the row's ``status`` field: ``status`` reports what
-    the agent process is doing (``input``, ``running``, ``idle``), while
-    ``session_status`` reports whether a task currently holds the session
-    (``processing``) or the session is free (``idle``). Collection also runs
-    after every filter, and one session is queried once no matter how many rows
-    it has, because those rows share one lock.
-    """
+    """Print the filtered workspace rows through the shared JSON-item pipeline."""
     from cli_topsailai.log_files import discover_workspace_log_files as discover_log_files
     from cli_topsailai.paths import get_topsailai_home
     from cli_topsailai.session_info import enrich_files_with_session_names
@@ -1749,49 +1810,13 @@ def _print_workspace_json(
     enrich_files_with_session_names(log_files)
     _enrich_driver_rows(log_files, topsailai_home, driver_authority)
     if local_only:
-        # The filter runs after enrichment so it reads the same resolved
-        # hostname the JSON item reports, never a partially populated row.
         log_files = filter_workspace_rows_by_hostname(log_files, socket.gethostname())
-    runtime_by_filename = {}
-    if include_runtime:
-        # Collection runs after filtering so a row the caller excluded is never
-        # queried. It is best effort: runtime data is an optional enrichment, so
-        # any failure here leaves every row's ``runtime`` null instead of
-        # breaking the document the caller actually asked for.
-        try:
-            from cli_topsailai.workspace_runtime import collect_workspace_runtime
-
-            runtime_by_filename = collect_workspace_runtime(log_files, task_dir)
-        except Exception:
-            runtime_by_filename = {}
-    llm_stats_by_filename = {}
-    try:
-        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
-
-        llm_stats_by_filename = collect_workspace_llm_request_stats(log_files, task_dir)
-    except Exception:
-        llm_stats_by_filename = {}
-    session_status_by_filename = {}
-    if include_session_status:
-        # Same placement and the same best-effort contract as runtime data: the
-        # lock state is an optional enrichment, so a collector failure leaves
-        # every row's ``session_status`` null rather than breaking the document.
-        try:
-            from cli_topsailai.workspace_session_status import (
-                collect_workspace_session_status,
-            )
-
-            session_status_by_filename = collect_workspace_session_status(log_files)
-        except Exception:
-            session_status_by_filename = {}
-    items = [
-        _workspace_json_item(
-            file_info, index, runtime_by_filename.get(file_info.get("filename")),
-            session_status_by_filename.get(file_info.get("filename")),
-            llm_stats_by_filename.get(file_info.get("filename")),
-        )
-        for index, file_info in enumerate(log_files, start=1)
-    ]
+    items = _build_workspace_json_items(
+        log_files,
+        task_dir,
+        include_runtime=include_runtime,
+        include_session_status=include_session_status,
+    )
     payload = {
         "host": socket.gethostname(),
         "pwd": os.getcwd(),

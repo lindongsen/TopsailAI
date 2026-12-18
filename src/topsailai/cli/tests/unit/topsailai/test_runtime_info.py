@@ -165,34 +165,36 @@ class TestProjection:
     """The document must be the list item minus its presentation keys."""
 
     def test_document_matches_the_workspace_list_item(self, tmp_path: Path):
-        """Every published value must equal the list's value for the same row."""
+        """Every enriched value must come from the shared list-item pipeline."""
         home = make_home(tmp_path)
         manager = manager_for(tmp_path)
         manager.create_session(SessionData(session_id="parity", task="Task"))
         write_stdout(home, "parity", os.getpid())
         write_meta(home, "parity", os.getpid())
         record = collected_record(os.getpid())
+        llm = {
+            "state": "available", "pid": os.getpid(), "is_task": False,
+            "requests_per_minute": 4, "request_duration_p95_sec": 2.5,
+        }
+        filename = "parity.%d.session.stdout" % os.getpid()
 
         with patch("topsailai.context.ctx_manager.get_session_manager",
                    return_value=manager), \
              patch("cli_topsailai.workspace_runtime.collect_workspace_runtime",
-                   return_value={"parity.%d.session.stdout" % os.getpid(): record}):
+                   return_value={filename: record}), \
+             patch("cli_topsailai.workspace_llm_stats.collect_workspace_llm_request_stats",
+                   return_value={filename: llm}):
             produced = json.loads(ri.build_document("parity", os.getpid(), home))
 
         assert produced["session_id"] == "parity"
         assert produced["pid"] == os.getpid()
         assert produced["runtime"] == record
+        assert produced["llm_request_stat"] == llm
         assert produced["metafile"]["session_id"] == "parity"
         assert produced["metafile"]["pid"] == os.getpid()
 
     def test_only_list_presentation_keys_are_removed(self, tmp_path: Path):
-        """Every session-record field must survive; only listing keys are cut.
-
-        A keep-list would drop each field the session record gains later, so the
-        contract is stated as an exclusion: the document is the list item minus
-        the presentation keys, and a session-record field is published without
-        being named here.
-        """
+        """A field added to the shared list pipeline reaches runtime info."""
         home = make_home(tmp_path)
         manager = manager_for(tmp_path)
         manager.create_session(SessionData(session_id="s", task="Task"))
@@ -213,28 +215,21 @@ class TestProjection:
             "completed": False,
             "driver": {"reason": "metadata_missing"},
             "process_generation": 7,
-            "total_prompt_tokens": 502864,
-            "tool_call_count": 8,
-            "model_name": "DeepSeek-V4-Flash-Preview",
+            "future_workspace_field": {"source": "shared-pipeline"},
             "runtime": {"state": "ok"},
             "metafile": {"pid": os.getpid()},
         }
 
         with patch("topsailai.context.ctx_manager.get_session_manager",
                    return_value=manager), \
-             patch("cli_topsailai.core._workspace_json_item",
-                   return_value=item), \
-             patch("cli_topsailai.workspace_runtime.collect_workspace_runtime",
-                   return_value={}):
+             patch("cli_topsailai.core._build_workspace_json_items",
+                   return_value=[item]):
             produced = json.loads(ri.build_document("s", os.getpid(), home))
 
         assert set(produced) == set(item) - set(ri.EXCLUDED_KEYS)
         for excluded in ri.EXCLUDED_KEYS:
             assert excluded not in produced
-        # A session-record field must be published without being enumerated.
-        assert produced["total_prompt_tokens"] == 502864
-        assert produced["tool_call_count"] == 8
-        assert produced["model_name"] == "DeepSeek-V4-Flash-Preview"
+        assert produced["future_workspace_field"] == {"source": "shared-pipeline"}
         assert produced["status_raw"] == "Running"
         assert produced["runtime"] == {"state": "ok"}
         assert produced["metafile"] == {"pid": os.getpid()}
@@ -295,8 +290,8 @@ class TestProjection:
                 assert produced["pid"] == os.getpid()
 
 
-    def test_runtime_is_collected_for_one_row_only(self, tmp_path: Path):
-        """The command must not fan out over the whole task directory."""
+    def test_shared_pipeline_is_called_for_one_row_only(self, tmp_path: Path):
+        """The command delegates one exact row to the shared list pipeline."""
         home = make_home(tmp_path)
         manager = manager_for(tmp_path)
         manager.create_session(SessionData(session_id="s", task="Task"))
@@ -305,14 +300,15 @@ class TestProjection:
 
         with patch("topsailai.context.ctx_manager.get_session_manager",
                    return_value=manager), \
-             patch("cli_topsailai.workspace_runtime.collect_workspace_runtime",
-                   return_value={}) as collect:
+             patch("cli_topsailai.core._build_workspace_json_items",
+                   return_value=[{"session_id": "s"}]) as build:
             ri.build_document("s", 4242, home)
 
-        assert len(collect.call_args.args[0]) == 1
+        assert len(build.call_args.args[0]) == 1
+        assert build.call_args.kwargs["include_runtime"] is True
 
-    def test_default_timeout_is_the_collector_default(self, tmp_path: Path):
-        """An omitted ``--timeout`` must not override the collector's budget."""
+    def test_default_timeout_is_the_pipeline_default(self, tmp_path: Path):
+        """An omitted timeout reaches the shared pipeline as ``None``."""
         home = make_home(tmp_path)
         manager = manager_for(tmp_path)
         manager.create_session(SessionData(session_id="s", task="Task"))
@@ -320,14 +316,14 @@ class TestProjection:
 
         with patch("topsailai.context.ctx_manager.get_session_manager",
                    return_value=manager), \
-             patch("cli_topsailai.workspace_runtime.collect_workspace_runtime",
-                   return_value={}) as collect:
+             patch("cli_topsailai.core._build_workspace_json_items",
+                   return_value=[{"session_id": "s"}]) as build:
             ri.build_document("s", 4242, home)
 
-        assert "timeout" not in collect.call_args.kwargs
+        assert build.call_args.kwargs["timeout"] is None
 
-    def test_explicit_timeout_is_forwarded(self, tmp_path: Path):
-        """An explicit budget must reach the transport unchanged."""
+    def test_explicit_timeout_is_forwarded_to_the_shared_pipeline(self, tmp_path: Path):
+        """An explicit budget must reach every live collector unchanged."""
         home = make_home(tmp_path)
         manager = manager_for(tmp_path)
         manager.create_session(SessionData(session_id="s", task="Task"))
@@ -335,11 +331,11 @@ class TestProjection:
 
         with patch("topsailai.context.ctx_manager.get_session_manager",
                    return_value=manager), \
-             patch("cli_topsailai.workspace_runtime.collect_workspace_runtime",
-                   return_value={}) as collect:
+             patch("cli_topsailai.core._build_workspace_json_items",
+                   return_value=[{"session_id": "s"}]) as build:
             ri.build_document("s", 4242, home, 0.25)
 
-        assert collect.call_args.kwargs["timeout"] == 0.25
+        assert build.call_args.kwargs["timeout"] == 0.25
 
     def test_missing_session_is_session_not_found(self, tmp_path: Path):
         """A row cannot be produced without a discovered process log."""

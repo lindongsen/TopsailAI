@@ -231,28 +231,23 @@ def build_document(
     home: str,
     timeout: Optional[float] = None,
 ) -> str:
-    """Return the projected workspace item as one JSON string.
+    """Return the shared workspace JSON item for one exact process.
 
-    The item comes from the workspace list's own builder and the runtime record
-    from the list's own collector, so every published value is the value the
-    list publishes for the same row. Only one row is collected, so the command
-    costs one transport call instead of a directory-wide fan-out.
+    Both the list and this projection use ``_build_workspace_json_items``.
+    Future fields added to that pipeline therefore arrive here automatically;
+    this command only removes list-presentation keys afterwards.
 
     Raises:
         RuntimeInfoError: ``session_not_found`` when the session has no row, or
             ``target_not_found`` when no row of it records the PID.
     """
-    from cli_topsailai.core import _workspace_json_item
-    from cli_topsailai.workspace_runtime import collect_workspace_runtime
+    from cli_topsailai.core import _build_workspace_json_items
 
     row = _workspace_row(session_id, pid, home)
     task_dir = os.path.join(home, TASK_SUBDIR)
-    if timeout is None:
-        collected = collect_workspace_runtime([row], task_dir)
-    else:
-        collected = collect_workspace_runtime([row], task_dir, timeout=timeout)
-    runtime = collected.get(row.get("filename"))
-    item = _workspace_json_item(row, 1, runtime)
+    item = _build_workspace_json_items(
+        [row], task_dir, include_runtime=True, timeout=timeout,
+    )[0]
     return json.dumps(_project(item), ensure_ascii=False, indent=2)
 
 
