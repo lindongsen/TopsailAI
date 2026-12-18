@@ -1,6 +1,7 @@
 """Output formatting helpers for the TopsailAI CLI."""
 
 import io
+import math
 import re
 import sys
 import unicodedata
@@ -263,8 +264,26 @@ def enrich_workspace_rows(files: List[dict], topsailai_home: str, *, driver_entr
         file_info["driver_observation"] = observations[session_id]
 
 
-def print_table(files: List[dict]) -> None:
-    """Print a table of discovered .stdout log files."""
+def _llm_stat_display(snapshot: object) -> str:
+    """Format current RPM and whole-second request-duration p95 in one cell."""
+    if not isinstance(snapshot, dict) or snapshot.get("state") != "available":
+        return "-"
+    rpm = snapshot.get("requests_per_minute")
+    p95 = snapshot.get("request_duration_p95_sec")
+    if (isinstance(rpm, bool) or not isinstance(rpm, (int, float))
+            or not math.isfinite(rpm) or rpm < 0):
+        return "-"
+    rpm_text = f"{rpm:g}/m"
+    if p95 is None:
+        return f"{rpm_text} -"
+    if (isinstance(p95, bool) or not isinstance(p95, (int, float))
+            or not math.isfinite(p95) or p95 < 0):
+        return "-"
+    return f"{rpm_text} {p95:.0f}s"
+
+
+def print_table(files: List[dict], *, llm_stats_by_filename=None) -> None:
+    """Print discovered logs with one optional live LLM snapshot per row."""
     if not files:
         print(f"{Colors.YELLOW}[WARN] No log files found.{Colors.RESET}")
         return
@@ -274,6 +293,7 @@ def print_table(files: List[dict]) -> None:
     w_project = 24
     w_name = 23
     rows = []
+    llm_stats_by_filename = llm_stats_by_filename or {}
 
     for idx, file_info in enumerate(files, start=1):
         pid = file_info.get("workspace_display_pid", file_info.get("workspace_pid"))
@@ -298,6 +318,9 @@ def print_table(files: List[dict]) -> None:
                 "hostname": _hostname_display(file_info.get("hostname")),
                 "status": status_str,
                 "driver": _driver_display(observation),
+                "llm": _llm_stat_display(
+                    llm_stats_by_filename.get(file_info.get("filename"))
+                ),
                 "created": format_timestamp(file_info["ctime"]),
                 "project_workspace": file_info.get("project_workspace") or "-",
                 "color": Colors.YELLOW
@@ -319,6 +342,7 @@ def print_table(files: List[dict]) -> None:
     w_hostname = dynamic_width("Hostname", "hostname")
     w_status = dynamic_width("Status", "status")
     w_driver = dynamic_width("Driver", "driver")
+    w_llm = dynamic_width("LLM", "llm")
 
     header = (
         f"{Colors.BOLD}{Colors.BG_BLUE}{Colors.WHITE}"
@@ -329,6 +353,7 @@ def print_table(files: List[dict]) -> None:
         f" {_fit_table_cell('Hostname', w_hostname, 'center')} |"
         f" {_fit_table_cell('Status', w_status, 'center')} |"
         f" {_fit_table_cell('Driver', w_driver, 'center')} |"
+        f" {_fit_table_cell('LLM', w_llm, 'center')} |"
         f" {_fit_table_cell('Created', w_created, 'center')} |"
         f" {_fit_table_cell('Project Workspace', w_project, 'center')} "
         f"{Colors.RESET}"
@@ -342,6 +367,7 @@ def print_table(files: List[dict]) -> None:
         f"{'-' * (w_hostname + 2)}+"
         f"{'-' * (w_status + 2)}+"
         f"{'-' * (w_driver + 2)}+"
+        f"{'-' * (w_llm + 2)}+"
         f"{'-' * (w_created + 2)}+"
         f"{'-' * (w_project + 1)}"
         f"{Colors.RESET}"
@@ -359,6 +385,7 @@ def print_table(files: List[dict]) -> None:
             f" {_fit_table_cell(row_info['hostname'], w_hostname)} |"
             f" {_fit_table_cell(row_info['status'], w_status, 'center')} |"
             f" {_fit_table_cell(row_info['driver'], w_driver, 'center')} |"
+            f" {_fit_table_cell(row_info['llm'], w_llm, 'center')} |"
             f" {_fit_table_cell(row_info['created'], w_created, 'center')} |"
             f" {_fit_table_cell(row_info['project_workspace'], w_project, truncate_from='head')} "
             f"{Colors.RESET}"

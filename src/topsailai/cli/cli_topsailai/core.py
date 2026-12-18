@@ -1502,7 +1502,10 @@ def _print_workspace_table(
         # hostname the table renders, never a partially populated row.
         log_files = filter_workspace_rows_by_hostname(log_files, socket.gethostname())
     if log_files:
-        print_table(log_files)
+        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+
+        llm_stats = collect_workspace_llm_request_stats(log_files, task_dir)
+        print_table(log_files, llm_stats_by_filename=llm_stats)
     elif session_ids is not None:
         print(
             f"\n{Colors.YELLOW}[WARN] No log files found for the selected "
@@ -1540,12 +1543,17 @@ def _resolve_namespace_host_pid(
 
 def _workspace_json_item(file_info: dict, index: int,
                          runtime: Optional[dict] = None,
-                         session_status: Optional[dict] = None) -> dict:
+                         session_status: Optional[dict] = None,
+                         llm_request_stat: Optional[dict] = None) -> dict:
     """Build one stable JSON item with optional process-generation evidence.
 
     ``runtime`` is the row's collected runtime record, or ``None`` when the
     caller did not ask for it. The key is always present so the item schema
     never changes shape between invocations.
+
+    ``llm_request_stat`` is the row's live request-statistics snapshot, or
+    ``None`` only when collection itself was unavailable. It belongs to the
+    exact process represented by the row, including task/member agents.
 
     ``session_status`` is the row's collected lock-based session state, or
     ``None`` when the caller did not ask for it. It is deliberately a separate
@@ -1672,6 +1680,7 @@ def _workspace_json_item(file_info: dict, index: int,
         "hostname": hostname,
         "metafile": metafile,
         "last_stats": last_stats,
+        "llm_request_stat": llm_request_stat,
         "runtime": runtime,
     }
     # The lookup record describes the session's live state and is already in
@@ -1755,6 +1764,13 @@ def _print_workspace_json(
             runtime_by_filename = collect_workspace_runtime(log_files, task_dir)
         except Exception:
             runtime_by_filename = {}
+    llm_stats_by_filename = {}
+    try:
+        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+
+        llm_stats_by_filename = collect_workspace_llm_request_stats(log_files, task_dir)
+    except Exception:
+        llm_stats_by_filename = {}
     session_status_by_filename = {}
     if include_session_status:
         # Same placement and the same best-effort contract as runtime data: the
@@ -1772,6 +1788,7 @@ def _print_workspace_json(
         _workspace_json_item(
             file_info, index, runtime_by_filename.get(file_info.get("filename")),
             session_status_by_filename.get(file_info.get("filename")),
+            llm_stats_by_filename.get(file_info.get("filename")),
         )
         for index, file_info in enumerate(log_files, start=1)
     ]
@@ -2167,7 +2184,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         enrich_files_with_session_names(log_files)
         enrich_running_unnamed_sessions(log_files)
         _enrich_driver_rows(log_files, topsailai_home, driver_authority)
-        print_table(log_files)
+        from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+
+        llm_stats = collect_workspace_llm_request_stats(log_files, task_dir)
+        print_table(log_files, llm_stats_by_filename=llm_stats)
 
     def _refresh_managed_projects() -> None:
         nonlocal managed_project_entries
@@ -2249,7 +2269,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         _refresh_doc()
     else:
         if log_files:
-            print_table(log_files)
+            from cli_topsailai.workspace_llm_stats import collect_workspace_llm_request_stats
+
+            llm_stats = collect_workspace_llm_request_stats(log_files, task_dir)
+            print_table(log_files, llm_stats_by_filename=llm_stats)
         else:
             print(f"\n{Colors.YELLOW}[WARN] No .stdout log files found in:{Colors.RESET}")
             print(f"  {task_dir}")

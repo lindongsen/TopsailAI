@@ -202,6 +202,23 @@ def print_help(
             "scopes": ["workspace"],
         },
         {
+            "cmd": "Workspace table columns",
+            "desc": (
+                "No: displayed row number used by numbered commands; "
+                "Session Name: human-readable session name; "
+                "Session ID: session identity, prefixed with (task) for a member-agent row; "
+                "PID: process ID represented by the row; "
+                "Hostname: host recorded for the session; "
+                "Status: INPUT waiting for input, RUN active, DONE completed, or - idle/unknown; "
+                "Driver: verified session-driver state or PID, with - when absent/ineligible; "
+                "LLM: live requests per minute and whole-second request-duration p95, with - when unavailable; "
+                "Created: stdout-log creation time; "
+                "Project Workspace: project working directory recorded for the session."
+            ),
+            "example": "Example LLM value: 4/m 27s",
+            "scopes": ["workspace"],
+        },
+        {
             "cmd": "<number>",
             "desc": "Enter the selected session by its number.",
             "example": "Example: 3",

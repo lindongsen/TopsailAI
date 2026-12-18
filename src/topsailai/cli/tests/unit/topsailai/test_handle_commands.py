@@ -1993,7 +1993,9 @@ class TestPrintWorkspaceTable(unittest.TestCase):
         mock_discover.assert_called_once_with("/fake/home/workspace/task")
         mock_enrich.assert_called_once_with([log_file])
         mock_header.assert_called_once_with("TopsailAI Task Watcher")
-        mock_table.assert_called_once_with([log_file])
+        mock_table.assert_called_once()
+        self.assertEqual(mock_table.call_args.args, ([log_file],))
+        self.assertIn("llm_stats_by_filename", mock_table.call_args.kwargs)
 
     @patch("builtins.print")
     @patch("cli_topsailai.formatting.print_table")
@@ -2463,7 +2465,8 @@ def test_workspace_main_refresh_reobserves(tmp_path):
             observe = stack.enter_context(patch("cli_topsailai.session_driver.observe_driver",
                 side_effect=[DriverObservation("-", "first"), DriverObservation("?", "second")]))
             stack.enter_context(patch("cli_topsailai.formatting.print_table",
-                side_effect=lambda items: snapshots.append(items[0]["driver_observation"])))
+                side_effect=lambda items, **_kwargs: snapshots.append(
+                    items[0]["driver_observation"])))
             stack.enter_context(patch("cli_topsailai.core.prompt_selection",
                 side_effect=[("refresh", None), ("quit", None)]))
             core.main([])

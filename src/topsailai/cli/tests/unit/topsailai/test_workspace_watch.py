@@ -245,7 +245,7 @@ class TestQuietRefresh(unittest.TestCase):
                         with patch("cli_topsailai.session_info.enrich_files_with_session_names", lambda _f: None):
                             with patch("cli_topsailai.session_info.enrich_running_unnamed_sessions", lambda _f: None):
                                 with patch.object(core, "_enrich_driver_rows", lambda _f, _h, _a: None):
-                                    with patch("cli_topsailai.formatting.print_table", lambda _f: None):
+                                    with patch("cli_topsailai.formatting.print_table", lambda _f, **_kwargs: None):
                                         with patch.object(core, "_watch_workspace_list", fake_watch):
                                             with patch.object(
                                                 core,

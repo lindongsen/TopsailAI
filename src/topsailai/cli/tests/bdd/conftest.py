@@ -22,4 +22,5 @@ pytest_plugins = [
     "tests.bdd.steps.hard_interrupt_mock_server_steps",
     "tests.bdd.steps.streaming_mock_server_steps",
     "tests.bdd.steps.resume_workspace_steps",
+    "tests.bdd.steps.workspace_llm_stats_steps",
 ]

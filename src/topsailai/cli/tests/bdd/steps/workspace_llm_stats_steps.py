@@ -1,0 +1,80 @@
+"""Step definitions for workspace LLM statistics behavior.
+
+Author: DawsonLin
+"""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+from pytest_bdd import given, then, when
+
+from cli_topsailai import core, formatting, paths, workspace_llm_stats
+
+
+@pytest.fixture
+def workspace_llm_context(tmp_path, monkeypatch):
+    """Provide one isolated task row and a deterministic live snapshot."""
+    home = tmp_path / "home"
+    task_dir = home / "workspace" / "task"
+    task_dir.mkdir(parents=True)
+    stdout = task_dir / "sample.901.member.task.stdout"
+    stdout.touch()
+    monkeypatch.setattr(paths, "get_topsailai_home", lambda: str(home))
+    monkeypatch.setattr(core, "_driver_authority", lambda _environment: None)
+    snapshot = {
+        "state": "available", "total_requests": 12,
+        "requests_per_minute": 7, "request_duration_p95_sec": 1.25,
+        "pid": 901, "is_task": True,
+    }
+    monkeypatch.setattr(
+        workspace_llm_stats, "collect_workspace_llm_request_stats",
+        lambda rows, directory: {rows[0]["filename"]: snapshot},
+    )
+    return {"home": home, "snapshot": snapshot}
+
+
+@given("a workspace member agent with live LLM request statistics")
+def member_agent(workspace_llm_context):
+    """Retain the isolated member fixture for later steps."""
+    assert workspace_llm_context["snapshot"]["is_task"] is True
+
+
+@when("I render the workspace list as JSON with LLM statistics")
+def render_json(workspace_llm_context, capsys):
+    """Render the real workspace JSON producer."""
+    core._print_workspace_json()
+    workspace_llm_context["json"] = json.loads(capsys.readouterr().out)
+
+
+@then("the member JSON row contains its own LLM request statistics")
+def member_json(workspace_llm_context):
+    """Require the row to carry the exact member-owned snapshot."""
+    item = workspace_llm_context["json"]["items"][0]
+    assert item["is_task"] is True
+    assert item["llm_request_stat"] == workspace_llm_context["snapshot"]
+
+
+@when("I render the workspace list table with the same LLM statistics")
+def render_table(workspace_llm_context, capsys):
+    """Render the real table formatter with the same snapshot mapping."""
+    row = {
+        "filename": "sample.901.member.task.stdout", "session_id": "sample",
+        "pid": 901, "is_task": True, "ctime": 1,
+    }
+    formatting.enrich_workspace_rows([row], str(workspace_llm_context["home"]))
+    formatting.print_table(
+        [row], llm_stats_by_filename={row["filename"]: workspace_llm_context["snapshot"]})
+    workspace_llm_context["table"] = re.sub(
+        r"\x1b\[[0-9;]*[a-zA-Z]", "", capsys.readouterr().out)
+
+
+@then("the LLM column shows requests per minute and request p95")
+def table_values(workspace_llm_context):
+    """Require RPM and whole-second p95 in the compact LLM column."""
+    lines = workspace_llm_context["table"].splitlines()
+    header = [cell.strip() for cell in lines[0].split("|")]
+    row = [cell.strip() for cell in lines[2].split("|")]
+    index = header.index("LLM")
+    assert row[index] == "7/m 1s"

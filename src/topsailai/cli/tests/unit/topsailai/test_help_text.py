@@ -63,6 +63,18 @@ class TestPrintHelp(unittest.TestCase):
         )
         self.assertNotIn("Enter the selected session by its number.", output)
 
+    def test_workspace_help_explains_every_task_table_column(self):
+        """Workspace help defines all columns shown by the ordinary task table."""
+        output = self._capture(print_help, [], "workspace")
+        for field in (
+            "No", "Session Name", "Session ID", "PID", "Hostname", "Status",
+            "Driver", "LLM", "Created", "Project Workspace",
+        ):
+            with self.subTest(field=field):
+                self.assertIn(f"{field}:", output)
+        self.assertIn("requests per minute", output)
+        self.assertIn("whole-second request-duration p95", output)
+
     def test_print_help_advertises_project_list_sessions_alias(self):
         """The ``history`` alias is discoverable in the CLI-scope help."""
         output = self._capture(print_help, [], "cli")
@@ -194,7 +206,7 @@ def test_driver_help_scope(capsys):
 
 
 def test_driver_legend_in_workspace_help_only(capsys):
-    """Keep the legend inside the workspace start description, never the footer."""
+    """Keep the detailed driver legend inside the start-command description."""
     legend = ("Driver: - no record/ineligible; numeric PID means ON with a verified driver; "
               "same-session rows share that display, but may remain ineligible for driver operations; "
               ":( STALE absent process; x( EXIT/FAIL residual terminal record; ? unverified")
@@ -206,11 +218,12 @@ def test_driver_legend_in_workspace_help_only(capsys):
         assert "Start a session driver" in driver_entry
         assert legend in driver_entry
         assert "task list only. Driver:" in driver_entry
-        assert "Driver:" not in output.split("Example: /driver start 3", 1)[1]
+        assert legend not in output.split("Example: /driver start 3", 1)[1]
     for scope in ("runtime", "project", "session", "doc"):
-        for keyword in (None, "driver"):
-            print_help([], scope, keyword=keyword)
-            assert "Driver:" not in capsys.readouterr().out
+        print_help([], scope)
+        assert "Driver:" not in capsys.readouterr().out
+        print_help([], scope, keyword="driver")
+        assert legend not in capsys.readouterr().out
     print_help([], "workspace", keyword="refresh")
     assert "Driver:" not in capsys.readouterr().out
 
