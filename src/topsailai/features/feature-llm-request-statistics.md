@@ -1,0 +1,88 @@
+---
+maintainer: AI
+author: DawsonLin
+references:
+  - context/llm_request_stat.py
+  - context/llm_state_visualizer.py
+  - ai_base/llm_control/request_tracking.py
+  - ai_base/llm_control/llm_call_mixin.py
+  - ai_base/llm_control/first_byte_timeout.py
+  - workspace/control_handlers/llm_request_stats.py
+  - workspace/session_stats_projection.py
+---
+
+# Feature: LLM Request Statistics
+
+## Overview
+
+`LLMRequestStat` in `context/llm_request_stat.py` is the agent-owned tracker for LLM provider request volume, outcomes, content errors, and durations. `AgentBase` creates one instance and passes it to `LLMModel`, so every provider attempt made by that agent's model updates the same tracker; `AgentRuntime.llm_request_stat` exposes it.
+
+Three consumers read the snapshot:
+
+- `LLMStateVisualizer` prints it immediately before each `Thinking...` line through `print_request_stat()`.
+- The read-only `get_llm_request_stats` control action returns it.
+- The session statistics projection copies the scalar counters into `{session_id}.{pid}.session.stats.jsonl`.
+
+## Snapshot Fields
+
+| Field | Meaning |
+|---|---|
+| `total_requests` | Provider attempts started since the tracker was created |
+| `requests_per_minute` | Attempts inside the trailing 60-second window |
+| `requests_per_minute_max` | Highest `requests_per_minute` value observed |
+| `request_successes` | Attempts that returned a validated response |
+| `request_failures` | Attempts that raised before a validated response |
+| `response_content_errors` | Tool-execution errors attributed to a model response |
+| `request_duration_count` | Finished timing tickets |
+| `request_duration_min_sec` | Smallest finished duration |
+| `request_duration_avg_sec` | Mean of all finished durations |
+| `request_duration_max_sec` | Largest finished duration |
+| `request_duration_p95_sec` | Interpolated P95 of the retained duration samples |
+
+## Duration Measurement
+
+### What one sample covers
+
+Each provider attempt receives a `RequestTimingTicket` from `start_request()`. The ticket accumulates only provider I/O time:
+
+- `pause()` runs immediately after a provider I/O operation returns.
+- `resume()` runs immediately before the next provider I/O operation.
+- `finish()` records the accumulated seconds once; later calls return `None`.
+
+For a non-streaming call the ticket starts when the provider create call begins and finishes when the response object is published, before content extraction and response checks. For a streaming call the ticket pauses after stream creation, then resumes before each `next()` on the provider iterator and pauses after it, so chunk processing (content extraction, senders, hooks) is excluded; it finishes when the iterator is exhausted or raises.
+
+### What is not in a sample
+
+- Retry backoff sleeps and the retry loop's own bookkeeping: every attempt has its own ticket, and the sleep between attempts happens outside any ticket.
+- Human interaction time, such as retry prompts and pause prompts.
+- Local post-processing after the provider response: token accounting, response formatting, content checks, and tool execution.
+- Requests that never finish: a ticket that is never finished contributes no sample, so a request still blocked does not appear in the duration metrics until it ends.
+
+### Failures are included
+
+`record_llm_request_outcome` finishes the ticket on the exception path, so a failed attempt contributes a duration sample as well as a failure count. Success and failure durations are not separated.
+
+## P95 Definition
+
+`request_duration_p95_sec` is computed from `_request_duration_samples`, a `deque(maxlen=10000)` of finished durations:
+
+1. Sort the retained samples ascending.
+2. Compute `rank = (n - 1) * 0.95`.
+3. Interpolate linearly between `samples[floor(rank)]` and `samples[ceil(rank)]`.
+4. Round to three decimals.
+
+For samples `1, 2, 3, 4, 5` the result is `4.8`; for `1, 2, 3, 4` it is `3.85`. This is the interpolated percentile form, not the nearest-rank form (`ceil(n * 0.95)`-th sample), so small sample counts differ from that form.
+
+## Interpretation Caveats
+
+- The P95 describes single provider attempts, not end-to-end user latency. A logical request that retried five times contributes five samples, and the backoff between them is not counted, so the user-visible wait can be much larger than any sample.
+- The sample window is bounded by count, not by time: the most recent 10000 finished attempts. In a low-traffic session, samples from long ago stay in the window.
+- The window differs from the cumulative aggregates in the same snapshot. `request_duration_count`, `min`, `avg`, and `max` are cumulative since the tracker was created, while P95 covers only the retained 10000 samples. After more than 10000 samples, `avg` and P95 can describe different populations; a high cumulative average with a low P95 is expected when early attempts were slow and recent ones are fast.
+- `request_duration_count` counts finished tickets only, while `total_requests` counts every started attempt, so the two differ while requests are in flight.
+- The session statistics projection deliberately omits `request_duration_p95_sec` and `requests_per_minute` (see `OMITTED` in `workspace/session_stats_projection.py`), because they are per-session or unbounded; the persisted session record keeps only the cumulative counters.
+- `print_request_stat()` prints every snapshot but writes a log record at most once per minute.
+
+## Related
+
+- `docs/Model_Stats_Document.md` — per-model cumulative document, which stores sums only and derives averages.
+- `tests/bdd/features/llm_request_stat.feature` — user-visible request statistics scenarios.
