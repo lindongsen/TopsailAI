@@ -35,6 +35,16 @@ class RuntimeRequest:
     #: non-default value, because it is the only action with two transports.
     channel: str = runtime_channel.CHANNEL_AUTO
 
+@dataclass(frozen=True)
+class ControlSocketTarget:
+    """Carry an exact control endpoint proven by a live heartbeat."""
+
+    session_id: str
+    pid: int
+    task_dir: Path
+    endpoint: Path
+
+
 @dataclass
 class RuntimeResult:
     """Report delivery boundaries, not final receiver consumption."""
@@ -207,6 +217,76 @@ def _channel_response(decision) -> dict:
             "session_status": decision.session_status}
 
 
+def _control_heartbeat_identity(result, session_id, pid) -> bool:
+    """Require the endpoint to report the exact requested agent identity."""
+    response = getattr(result, "response", None)
+    if not isinstance(response, dict) or response.get("status") != "ok":
+        return False
+    identity = response.get("result")
+    if not (
+        isinstance(identity, dict)
+        and identity.get("alive") is True
+        and identity.get("session_id") == session_id
+        and identity.get("pid") == pid
+    ):
+        return False
+    peer_pid = getattr(result, "peer_pid", None)
+    if peer_pid is None or peer_pid == pid:
+        return True
+    return peer_pid in pid_namespace.namespace_pid_candidates(pid)
+
+
+def _resolve_control_target(
+    task_dir,
+    *,
+    session_id,
+    pid,
+    request,
+    process_probe,
+    pid_resolver,
+):
+    """Try session evidence first, then task evidence for implicit selection."""
+    try:
+        return runtime_target.resolve_runtime_target(
+            task_dir, session_id=session_id, pid=pid,
+            process_probe=process_probe, is_task=request.is_task,
+            pid_resolver=pid_resolver)
+    except runtime_target.RuntimeTargetError as exc:
+        if exc.error_code != "target_not_found" or request.is_task:
+            raise
+    return runtime_target.resolve_runtime_target(
+        task_dir, session_id=session_id, pid=pid,
+        process_probe=process_probe, is_task=True,
+        pid_resolver=pid_resolver)
+
+
+def _probe_exact_control_socket(
+    task_dir,
+    *,
+    session_id,
+    pid,
+    timeout,
+    socket_path_builder,
+    control_sender,
+):
+    """Accept an exact socket-only target only after a matching heartbeat."""
+    if session_id is None or pid is None:
+        raise runtime_target.RuntimeTargetError(
+            "target_not_found", "Exact session and PID are required for socket probing")
+    endpoint = runtime_target.validate_exact_control_socket(
+        task_dir,
+        session_id=session_id,
+        pid=pid,
+        endpoint_path=Path(socket_path_builder(str(task_dir), session_id, str(pid))),
+    )
+    target = ControlSocketTarget(session_id, pid, task_dir, endpoint)
+    heartbeat = control_sender(str(endpoint), "heartbeat", {}, timeout=timeout)
+    if not _control_heartbeat_identity(heartbeat, session_id, pid):
+        raise runtime_target.RuntimeTargetError(
+            "stale_target", "Control endpoint identity does not match the target")
+    return target
+
+
 def _deliver_injection(action, target, message, injection_writer, endpoint,
                        response=None):
     """Append to the durable queue and report the boundary honestly.
@@ -319,13 +399,34 @@ def execute_runtime_request(
             tail = runtime_logs.read_log_tail(target, request.lines)
             return RuntimeResult(True, 0, "logs", target.session_id, target.pid,
                                  "log_read", response=tail.response())
-        target = runtime_target.resolve_runtime_target(
-            task_dir, session_id=session_id, pid=pid, process_probe=process_probe,
-            is_task=request.is_task, pid_resolver=request_pid_resolver)
+        socket_only = False
+        if request.action == "control":
+            try:
+                target = _resolve_control_target(
+                    task_dir, session_id=session_id, pid=pid, request=request,
+                    process_probe=process_probe, pid_resolver=request_pid_resolver)
+            except runtime_target.RuntimeTargetError as exc:
+                if exc.error_code != "target_not_found" or request.is_task:
+                    raise
+                target = _probe_exact_control_socket(
+                    Path(task_dir), session_id=session_id, pid=pid,
+                    timeout=request.timeout,
+                    socket_path_builder=(socket_path_builder or
+                                         runtime_control.build_socket_path),
+                    control_sender=(control_sender or runtime_control.send_to_control),
+                )
+                socket_only = True
+        else:
+            target = runtime_target.resolve_runtime_target(
+                task_dir, session_id=session_id, pid=pid,
+                process_probe=process_probe, is_task=request.is_task,
+                pid_resolver=request_pid_resolver)
         if request.action == "control" and request.control_action == "get_session_messages":
             payload.setdefault("session_id", target.session_id)
-        runtime_target.revalidate_runtime_target(
-            target, process_probe=process_probe, pid_resolver=request_pid_resolver)
+        if not socket_only:
+            runtime_target.revalidate_runtime_target(
+                target, process_probe=process_probe,
+                pid_resolver=request_pid_resolver)
         if request.action == "send":
             # The transport is chosen from the observed target, not assumed. A
             # busy agent holds no descriptor on its own input pipe, so writing
@@ -357,8 +458,9 @@ def execute_runtime_request(
             return RuntimeResult(True, 0, action, target.session_id, target.pid,
                                  "pipe_written", bytes_written=result.bytes_written,
                                  response=_channel_response(decision))
-        endpoint = _endpoint(target, request.action,
-                             socket_path_builder or runtime_control.build_socket_path)
+        endpoint = (target.endpoint if socket_only else _endpoint(
+            target, request.action,
+            socket_path_builder or runtime_control.build_socket_path))
         if request.action == "control":
             result = (control_sender or runtime_control.send_to_control)(
                 str(endpoint), request.control_action, payload, timeout=request.timeout)

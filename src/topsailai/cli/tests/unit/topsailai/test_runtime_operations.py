@@ -494,3 +494,173 @@ def test_default_channel_is_auto():
     """The request default is the observed policy, not a forced transport."""
     from cli_topsailai import runtime_channel
     assert operations.RuntimeRequest("send", "x").channel == runtime_channel.CHANNEL_AUTO
+
+class TestControlAutomaticTargetDiscovery:
+    """Control alone may discover an exact live member endpoint automatically."""
+
+    @staticmethod
+    def _heartbeat(session_id="session.x", pid=123):
+        """Build the public heartbeat response returned by the real handler."""
+        return ControlDeliveryResult(
+            "heartbeat-id",
+            {"request_id": "heartbeat-id", "status": "ok", "result": {
+                "alive": True, "session_id": session_id, "pid": pid,
+                "hostname": "fixture",
+            }},
+        )
+
+    def test_task_stdout_is_tried_after_session_stdout_is_absent(self, tmp_path):
+        """A member task needs no explicit --is-task selector for control."""
+        task_stdout = tmp_path / "sessionx.123.member.task.stdout"
+        task_stdout.touch()
+        endpoint = tmp_path / "sessionx.123.session.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+            bound.bind(str(endpoint))
+            sender = Mock(return_value=ControlDeliveryResult("id", {"status": "ok"}))
+            result = operations.execute_runtime_request(
+                operations.RuntimeRequest("control", control_action="test"),
+                tmp_path, session_id="sessionx", pid=123,
+                process_probe=lambda _pid: ProcessState.ALIVE,
+                control_actions=lambda: ["test"],
+                socket_path_builder=lambda *_args: str(endpoint),
+                control_sender=sender,
+            )
+        assert result.ok and result.delivery_state == "control_acknowledged"
+        sender.assert_called_once_with(str(endpoint), "test", {}, timeout=5.0)
+
+    def test_exact_socket_is_heartbeated_before_requested_control(self, tmp_path):
+        """Socket-only discovery requires matching identity before dispatch."""
+        endpoint = tmp_path / "session.x.123.session.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+            bound.bind(str(endpoint))
+            sender = Mock(side_effect=[
+                self._heartbeat(),
+                ControlDeliveryResult("action-id", {"status": "ok"}),
+            ])
+            result = operations.execute_runtime_request(
+                operations.RuntimeRequest("control", control_action="test"),
+                tmp_path, session_id="session.x", pid=123,
+                process_probe=lambda _pid: ProcessState.ALIVE,
+                control_actions=lambda: ["test"],
+                socket_path_builder=lambda *_args: str(endpoint),
+                control_sender=sender,
+            )
+        assert result.ok and result.request_id == "action-id"
+        assert sender.call_args_list == [
+            ((str(endpoint), "heartbeat", {}), {"timeout": 5.0}),
+            ((str(endpoint), "test", {}), {"timeout": 5.0}),
+        ]
+
+    @pytest.mark.parametrize("session_id,pid", [
+        ("other", 123), ("session.x", 999),
+    ])
+    def test_socket_heartbeat_identity_must_match(self, tmp_path, session_id, pid):
+        """A live endpoint for another identity cannot authorize the action."""
+        endpoint = tmp_path / "session.x.123.session.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+            bound.bind(str(endpoint))
+            sender = Mock(return_value=self._heartbeat(session_id, pid))
+            result = operations.execute_runtime_request(
+                operations.RuntimeRequest("control", control_action="test"),
+                tmp_path, session_id="session.x", pid=123,
+                process_probe=lambda _pid: ProcessState.ALIVE,
+                control_actions=lambda: ["test"],
+                socket_path_builder=lambda *_args: str(endpoint),
+                control_sender=sender,
+            )
+        assert not result.ok and result.error_code == "stale_target"
+        assert result.delivery_state == "not_delivered"
+        assert sender.call_count == 1
+
+    def test_socket_probe_requires_both_exact_selectors(self, tmp_path):
+        """A broad selector never scans or guesses a socket endpoint."""
+        builder = Mock(side_effect=AssertionError("must not construct endpoint"))
+        sender = Mock(side_effect=AssertionError("must not contact endpoint"))
+        result = operations.execute_runtime_request(
+            operations.RuntimeRequest("control", control_action="test"),
+            tmp_path, session_id="session.x",
+            process_probe=lambda _pid: ProcessState.ALIVE,
+            control_actions=lambda: ["test"],
+            socket_path_builder=builder,
+            control_sender=sender,
+        )
+        assert not result.ok and result.error_code == "target_not_found"
+        builder.assert_not_called()
+        sender.assert_not_called()
+
+    def test_stdout_mismatch_does_not_enter_socket_fallback(self, tmp_path):
+        """Existing evidence for another session remains a strict mismatch."""
+        (tmp_path / "other.123.session.stdout").touch()
+        builder = Mock(side_effect=AssertionError("must not construct endpoint"))
+        sender = Mock(side_effect=AssertionError("must not contact endpoint"))
+        result = operations.execute_runtime_request(
+            operations.RuntimeRequest("control", control_action="test"),
+            tmp_path, session_id="session.x", pid=123,
+            process_probe=lambda _pid: ProcessState.ALIVE,
+            control_actions=lambda: ["test"],
+            socket_path_builder=builder,
+            control_sender=sender,
+        )
+        assert not result.ok and result.error_code == "target_mismatch"
+        builder.assert_not_called()
+        sender.assert_not_called()
+
+
+def test_socket_only_control_rejects_unrelated_kernel_peer(tmp_path):
+    """A different kernel peer PID cannot satisfy socket-only discovery."""
+    endpoint = tmp_path / "session.x.123.session.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+        bound.bind(str(endpoint))
+        heartbeat = TestControlAutomaticTargetDiscovery._heartbeat()
+        heartbeat = ControlDeliveryResult(
+            heartbeat.request_id, heartbeat.response, peer_pid=999)
+        sender = Mock(return_value=heartbeat)
+        result = operations.execute_runtime_request(
+            operations.RuntimeRequest("control", control_action="test"),
+            tmp_path, session_id="session.x", pid=123,
+            process_probe=lambda _pid: ProcessState.ALIVE,
+            control_actions=lambda: ["test"],
+            socket_path_builder=lambda *_args: str(endpoint),
+            control_sender=sender,
+        )
+    assert not result.ok and result.error_code == "stale_target"
+    assert sender.call_count == 1
+
+
+def test_socket_only_control_propagates_failed_heartbeat(tmp_path):
+    """A stale socket file is not accepted when heartbeat cannot connect."""
+    endpoint = tmp_path / "session.x.123.session.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+        bound.bind(str(endpoint))
+    sender = Mock(side_effect=ControlDeliveryError(
+        "connection refused", "transport_error", 5))
+    result = operations.execute_runtime_request(
+        operations.RuntimeRequest("control", control_action="test"),
+        tmp_path, session_id="session.x", pid=123,
+        process_probe=lambda _pid: ProcessState.ALIVE,
+        control_actions=lambda: ["test"],
+        socket_path_builder=lambda *_args: str(endpoint),
+        control_sender=sender,
+    )
+    assert not result.ok and result.error_code == "transport_error"
+    assert result.delivery_state == "not_delivered"
+    assert sender.call_count == 1
+
+
+def test_non_control_request_never_uses_socket_only_fallback(tmp_path):
+    """Socket probing cannot authorize message delivery actions."""
+    endpoint = tmp_path / "session.x.123.session.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+        bound.bind(str(endpoint))
+        builder = Mock(side_effect=AssertionError("must not construct endpoint"))
+        writer = Mock(side_effect=AssertionError("must not write"))
+        result = operations.execute_runtime_request(
+            operations.RuntimeRequest("btw", "message"),
+            tmp_path, session_id="session.x", pid=123,
+            process_probe=lambda _pid: ProcessState.ALIVE,
+            socket_path_builder=builder,
+            injection_writer=writer,
+        )
+    assert not result.ok and result.error_code == "target_not_found"
+    builder.assert_not_called()
+    writer.assert_not_called()

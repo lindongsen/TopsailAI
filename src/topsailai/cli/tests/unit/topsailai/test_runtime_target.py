@@ -380,3 +380,40 @@ def test_stat_permission_and_disappearing_evidence(monkeypatch, tmp_path):
     ghost = tmp_path / "a.1.session.stdout"
     monkeypatch.setattr(Path, "iterdir", lambda _path: iter([ghost]))
     expect_error("target_not_found", 3, rt.resolve_runtime_target, tmp_path, pid=1)
+
+
+class TestExactControlSocketValidation:
+    """Socket-only discovery validates exact local endpoint custody."""
+
+    def test_accepts_real_socket(self, tmp_path):
+        """A real non-symlink Unix socket under the task folder is accepted."""
+        if not hasattr(socket, "AF_UNIX"):
+            pytest.skip("UDS unsupported")
+        endpoint = tmp_path / "session.x.123.session.sock"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as bound:
+            bound.bind(str(endpoint))
+            assert rt.validate_exact_control_socket(
+                tmp_path, session_id="session.x", pid=123,
+                endpoint_path=endpoint) == endpoint
+
+    @pytest.mark.parametrize("kind", ["missing", "regular", "symlink", "outside", "wrong_name"])
+    def test_rejects_untrusted_endpoint(self, tmp_path, kind):
+        """Existence alone never turns a path into an authorized endpoint."""
+        endpoint = tmp_path / "session.x.123.session.sock"
+        expected = "target_not_found"
+        if kind == "regular":
+            endpoint.touch()
+            expected = "endpoint_invalid"
+        elif kind == "symlink":
+            endpoint.symlink_to(tmp_path / "missing")
+            expected = "endpoint_invalid"
+        elif kind == "outside":
+            endpoint = tmp_path.parent / "session.x.123.session.sock"
+            expected = "endpoint_invalid"
+        elif kind == "wrong_name":
+            endpoint = tmp_path / "other.123.session.sock"
+            expected = "endpoint_invalid"
+        expect_error(
+            expected, 3 if expected == "target_not_found" else 4,
+            rt.validate_exact_control_socket, tmp_path,
+            session_id="session.x", pid=123, endpoint_path=endpoint)

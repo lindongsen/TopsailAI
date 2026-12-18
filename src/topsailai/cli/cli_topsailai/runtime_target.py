@@ -277,6 +277,33 @@ def revalidate_runtime_target(
         raise RuntimeTargetError("stale_target", "Original session process has exited")
 
 
+def validate_exact_control_socket(
+    task_dir: Path,
+    *,
+    session_id: str,
+    pid: int,
+    endpoint_path: Path,
+) -> Path:
+    """Validate the exact socket path used when stdout evidence is unavailable."""
+    if not _valid_session(session_id):
+        raise RuntimeTargetError("usage_error", "Invalid session identifier")
+    if type(pid) is not int or pid <= 0:
+        raise RuntimeTargetError("usage_error", "PID must be a positive integer")
+    task_dir = _absolute_path(task_dir)
+    endpoint_path = _absolute_path(endpoint_path)
+    _check_directory(task_dir, missing_code="target_not_found")
+    expected_path = task_dir / f"{session_id}.{pid}.session.sock"
+    if endpoint_path != expected_path:
+        raise RuntimeTargetError("endpoint_invalid", "Endpoint is not the exact target socket")
+    try:
+        mode = _lstat(endpoint_path).st_mode
+    except FileNotFoundError as exc:
+        raise RuntimeTargetError("target_not_found", "Exact control endpoint is missing") from exc
+    if not stat.S_ISSOCK(mode):
+        raise RuntimeTargetError("endpoint_invalid", "Endpoint is not a Unix socket")
+    return endpoint_path
+
+
 def validate_runtime_endpoint(
     target: RuntimeTarget,
     *,
