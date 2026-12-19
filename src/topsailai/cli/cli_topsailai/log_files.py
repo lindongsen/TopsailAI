@@ -573,9 +573,16 @@ def is_process_holding_file(pid: int, filepath: str) -> bool:
 
 
 def is_session_pipe_open(file_info: dict) -> bool:
-    """Return whether a discovered process holds an existing session pipe."""
+    """Return whether a discovered process holds an existing session pipe.
+
+    The pipe file name carries the recorded PID, while the process holding it
+    may be the caller-visible owner resolved across a PID namespace. The
+    liveness-gated ``workspace_pid`` names that proven owner, so it is the
+    holder probed for the row's own pipe; the recorded PID stays the file key.
+    """
     row_pid = file_info.get("pid")
     session_pid = file_info.get("session_pid")
+    holder_pid = file_info.get("workspace_pid")
     path = file_info.get("path")
     session_id = file_info.get("session_id")
     if not path or not session_id:
@@ -588,7 +595,12 @@ def is_session_pipe_open(file_info: dict) -> bool:
             continue
         checked.add(pid)
         pipe_path = _build_pipe_path(task_dir, session_id, pid)
-        if is_process_holding_file(pid, pipe_path):
+        holder = (
+            holder_pid
+            if pid == row_pid and type(holder_pid) is int and holder_pid > 0
+            else pid
+        )
+        if is_process_holding_file(holder, pipe_path):
             return True
     return False
 
