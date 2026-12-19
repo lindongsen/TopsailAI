@@ -93,6 +93,9 @@ Use this skill when the user wants to:
   session runs several agents concurrently.
 - Find usage statistics broken down by model.
 - Check whether a session is still alive, or prove it can still do work.
+- Inspect what an agent would see without opening a session, or compare a
+  misbehaving agent against a freshly built one (`topsailai_agent_info`).
+- Override or select the agent driver for one launch (`--driver`).
 
 ## Launch workflow
 
@@ -117,10 +120,64 @@ Use this skill when the user wants to:
 
 ### Driver resolution priority
 
-1. `--driver` CLI argument.
-2. `TOPSAILAI_AGENT_DRIVER` from the selected item or `_` environment section.
-3. `ai_agent_driver` field in `settings.yaml`.
-4. `TOPSAILAI_AGENT_DRIVER` from the OS environment.
+The driver is the program that launches the agent process (for example
+`topsailai_agent_chats`). The highest-priority source present wins:
+
+1. A driver chosen in the interactive menu (`--select-driver`, `selection.driver_override`).
+2. `--driver` CLI argument.
+3. `TOPSAILAI_AGENT_DRIVER` from the selected item or `_` environment section.
+4. `ai_agent_driver` field in `settings.yaml`.
+5. `TOPSAILAI_AGENT_DRIVER` from the OS environment.
+
+The resolved driver is an arbitrary command string: it is split with
+`shlex.split` into executable plus arguments, and only the leading token is
+checked with `shutil.which`. When it cannot be resolved the launcher warns and
+falls back to `topsailai_agent_chats`, so a launch can proceed while running a
+different driver than requested. Read the `Command:` line printed at launch to
+confirm which program actually starts.
+
+This is the *agent* driver and is not the session agent driver. The session
+agent driver (`scripts/session_agent_driver`, the `sad-...` sessions) is a
+separate polling process that drives a target session; see its own document.
+
+## Inspecting agent configuration without a session (`topsailai_agent_info`)
+
+`topsailai_agent_info` builds the agent exactly as a real run does and reports
+what it sees. It opens no session: no session record, metadata file or session
+stdout is written, no project workspace lock is taken, and it never waits for
+input, so it is safe to run repeatedly while troubleshooting a live agent.
+
+| Option | Description |
+|---|---|
+| `--json` | Print one JSON document instead of text. |
+| `--section <name>` | Report only one section: `agent`, `model`, `prompt`, `tools`, `skills`, `hooks`, or `all` (default). |
+| `--prompt` | Include the full text of every prompt message. Large. |
+| `--verbose` | Also print the output captured while the agent was built. |
+| `--agent-type` / `--agent-role` / `--agent-name` | Explicit identity; each defaults to the matching `TOPSAILAI_*` environment variable. |
+
+Sections:
+
+- `agent` — name, type, role, and context thresholds (`token_max`, `token_ratio`, `slim_len`, `uncached_token_max`).
+- `model` — model name, provider, API base, whether an API key is configured, failover route count (routes redacted), `max_tokens`, `temperature`, `top_p`, `frequency_penalty`.
+- `prompt` — every assembled message with role, character count and token count, plus the system/tool prompt sizes and whether the skill registry sits inside the tool prompt.
+- `tools` — resolved tool count and every tool name.
+- `skills` — loaded skill count, and each skill's name, folder and description length.
+- `hooks` — attached context-history managers and the after-init/pre-chat hook counts.
+
+The header also reports `TOPSAILAI_HOME`, the project workspace, the invocation
+directory and the framework work folder.
+
+**It reports the caller's environment.** The project workspace comes from
+`TOPSAILAI_PROJECT_WORKSPACE` and is empty when that variable is unset;
+`invocation_pwd` is captured before the import, and importing `topsailai`
+changes the working directory to `TOPSAILAI_HOME`, so `work_folder` is the
+framework directory rather than where the command was run. Set the variables a
+real launch would set when the report must match a workspace-bound agent.
+
+```bash
+topsailai_agent_info --json
+topsailai_agent_info --section prompt
+```
 
 ## Agent mode selection
 
