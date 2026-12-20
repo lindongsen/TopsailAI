@@ -86,10 +86,11 @@ def verify_observations(tool_scenario):
     assert [row[0] for row in records] == ['approval', 'before', terminal]
     for phase, payload in records[1:]:
         extra = {'duration_sec'} if phase == 'after' else {'error_category'} if phase == 'error' else set()
-        assert set(payload) == {'tool_name', 'argument_count', 'argument_keys'} | extra
+        assert set(payload) == {'tool_name', 'argument_count', 'argument_keys', 'argument_values'} | extra
         assert payload['tool_name'] == 'safe_tool'
         assert payload['argument_count'] == 1
         assert payload['argument_keys'] == ['value']
+        assert payload['argument_values'] == {'value': 1}
         assert 'ORIGINAL-TOOL' not in json.dumps(payload)
     if terminal == 'error':
         assert records[-1][1]['error_category'] == 'ValueError'

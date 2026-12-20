@@ -33,12 +33,20 @@ AgentToolCallException and host control flow propagate without a terminal observ
 Direct invocation of the named Hook Point function is the only supported business invocation form. No `observe_*` wrapper, observer adapter, indirection layer, or payload-builder that dispatches Hooks is permitted; payload builders build data only. Adding any wrapper, adapter, or indirection requires explicit Human approval **before implementation**, never unilateral implementation. The Human rejected both `observe_before_input` and `observe_tool_execute`; see the [mandatory direct-invocation rule](../features/feature-unified-hooks-design.md#mandatory-direct-invocation-and-human-approval).
 
 Module kwargs are exactly `tool_name` (string or null), `argument_count` (integer
-or null), and `argument_keys` (sorted tuple of string key names). After adds
-`duration_sec`; error adds `error_category` (exception class name, at most 128
-characters). No values, result, exception object/message, live callable or
-`tool_call_id` is supplied. Key names themselves can disclose sensitive metadata;
-Modules must not log or retain payloads indiscriminately. Scripts receive no
-arguments and empty stdin. No bundled plugins or new environment variables exist.
+or null), `argument_keys` (sorted tuple of string key names), and
+`argument_values` (a bounded, redacted copy of the string-keyed argument values).
+After adds `duration_sec`; error adds `error_category` (exception class name, at
+most 128 characters). No result, exception object/message, live callable or
+`tool_call_id` is supplied. `argument_values` is a detached JSON-safe copy, so a
+Module can branch on an argument such as an action name without receiving the
+live object: credential-like keys (the `PRINT_STEP_SENSITIVE_ARG_KEYS` words) are
+replaced by `***` at every depth, strings over 512 characters, lists over 32
+items and mappings over 32 keys are replaced by `<truncated>`, nesting deeper
+than three levels and non-JSON values are replaced by a `<ClassName>` marker, and
+the whole mapping stops at 8192 encoded bytes. Key names themselves can disclose
+sensitive metadata; Modules must not log or retain payloads indiscriminately.
+Scripts receive no arguments and empty stdin. No bundled plugins or new
+environment variables exist.
 
 Returns are ignored: no veto, rewrite, approval bypass or message mutation is
 supported. Ordinary observation/preparation failures are logged and isolated;

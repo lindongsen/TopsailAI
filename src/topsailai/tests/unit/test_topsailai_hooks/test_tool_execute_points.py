@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from topsailai.ai_base.tool_approval import decorator as approval
 from topsailai.hooks.points.aibase.tool_execute_payloads import build_tool_execute_payload
 
 PHASES = ('before', 'after', 'error')
-COMMON = {'tool_name', 'argument_count', 'argument_keys'}
+COMMON = {'tool_name', 'argument_count', 'argument_keys', 'argument_values'}
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +46,7 @@ def record_points(monkeypatch):
 
 @pytest.mark.parametrize('failed', [False, True])
 def test_phase_counts_and_exact_metadata(monkeypatch, failed):
-    """Only the actual outcome emits a terminal point; values never escape."""
+    """Only the actual outcome emits a terminal point; values stay bounded and redacted."""
     records = record_points(monkeypatch)
     value = object()
     args = {'token': 'SECRET-ARG', 'alpha': [value]}
@@ -66,6 +67,7 @@ def test_phase_counts_and_exact_metadata(monkeypatch, failed):
         assert payload['tool_name'] == 'fixture_tool'
         assert payload['argument_count'] == 2
         assert payload['argument_keys'] == ('alpha', 'token')
+        assert payload['argument_values'] == {'alpha': ['<object>'], 'token': '***'}
         assert 'SECRET' not in str(payload)
     if failed:
         assert records[-1][1]['error_category'] == 'ValueError'
@@ -172,9 +174,11 @@ def test_approval_precedes_body_hooks(monkeypatch, allowed):
 def test_metadata_fallback_and_non_string_keys():
     """Metadata never stringifies arbitrary objects or exposes value references."""
     records = [build_tool_execute_payload(len, {'z': object(), 2: object()}, None)]
-    assert records == [{'tool_name': 'len', 'argument_count': 2, 'argument_keys': ('z',)}]
+    assert records == [{'tool_name': 'len', 'argument_count': 2, 'argument_keys': ('z',),
+                        'argument_values': {'z': '<object>'}}]
     records.append(build_tool_execute_payload(object(), None, None))
-    assert records[-1] == {'tool_name': None, 'argument_count': None, 'argument_keys': ()}
+    assert records[-1] == {'tool_name': None, 'argument_count': None, 'argument_keys': (),
+                           'argument_values': {}}
 
 
 def test_observation_preparation_failure_is_isolated(caplog):
@@ -186,9 +190,51 @@ def test_observation_preparation_failure_is_isolated(caplog):
             """Reject introspection without formatting the callable."""
             raise ValueError('name unavailable')
     assert build_tool_execute_payload(Callable(), {}, None) == {
-        'tool_name': None, 'argument_count': None, 'argument_keys': (),
+        'tool_name': None, 'argument_count': None, 'argument_keys': (), 'argument_values': {},
     }
     assert 'Tool execution metadata preparation failed' in caplog.text
+
+
+def test_argument_values_expose_action_and_mask_sensitive_keys():
+    """A hook can branch on an action value while credential-like keys stay masked."""
+    payload = build_tool_execute_payload(
+        lambda **kwargs: None,
+        {'action': 'wait', 'timeout_seconds': 5, 'api_key': 'SECRET-KEY', 'nested': {'password': 'x'}},
+        'operate_task_pool',
+    )
+    assert payload['argument_values'] == {
+        'action': 'wait', 'timeout_seconds': 5, 'api_key': '***',
+        'nested': {'password': '***'},
+    }
+    assert 'SECRET' not in str(payload)
+
+
+def test_argument_values_are_bounded_and_detached():
+    """Oversized, deep and non-JSON values are bounded without sharing mutable state."""
+    source = {'items': list(range(40)), 'text': 'x' * 600, 'deep': {'a': {'b': {'c': {'d': 1}}}},
+              'nan': float('nan'), 'flag': True, 'nothing': None}
+    payload = build_tool_execute_payload(lambda **kwargs: None, source, 'fixture_tool')
+    values = payload['argument_values']
+    assert values['items'][-1] == '<truncated>'
+    assert len(values['items']) == 33
+    assert values['text'] == '<truncated>'
+    assert values['deep'] == {'a': {'b': {'c': '<dict>'}}}
+    assert values['nan'] == '<float>'
+    assert values['flag'] is True and values['nothing'] is None
+    values['items'].append('mutated')
+    assert source['items'] == list(range(40))
+
+
+def test_argument_values_respect_total_byte_budget():
+    """Many large values stop at the encoded budget instead of growing the payload."""
+    args = {f'key{index}': 'y' * 480 for index in range(32)}
+    payload = build_tool_execute_payload(lambda **kwargs: None, args, 'fixture_tool')
+    values = payload['argument_values']
+    assert len(values) < 32
+    assert values[next(iter(values))] == 'y' * 480
+    assert list(values.values())[-1] == '<truncated>'
+    encoded = json.dumps(values, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    assert len(encoded) <= 8192
 
 
 def test_script_receives_no_payload(tmp_path):

@@ -135,8 +135,13 @@ decides which phase it is in from the payload it receives.
 | `hook__aibase__after__tool_execute` | The tool returned normally | `duration_sec` |
 | `hook__aibase__error__tool_execute` | The tool raised an ordinary exception | `error_category` |
 
-All three receive `tool_name`, `argument_count`, and `argument_keys`. `argument_keys` is a sorted
-tuple of the argument names, which is why the example converts it to a list before serializing.
+All three receive `tool_name`, `argument_count`, `argument_keys`, and `argument_values`.
+`argument_keys` is a sorted tuple of the argument names, which is why the example converts it to a
+list before serializing. `argument_values` is a bounded, redacted copy of the values: credential-like
+keys become `***`, oversized strings, lists and mappings become `<truncated>`, deep or non-JSON values
+become a `<ClassName>` marker, and the whole mapping stops at 8192 encoded bytes. This example
+deliberately leaves `argument_values` out of its allowlist, because an audit that counts calls does
+not need the values.
 
 `error_category` is the exception class name, truncated to 128 characters. The exception object and
 its message are deliberately absent, so a `PermissionError` carrying a path never reaches the audit
@@ -599,7 +604,8 @@ configuration. Membership is rediscovered per invocation; the configuration itse
 
 - **It cannot block a tool.** Return values are discarded, so there is no veto.
 - **It cannot rewrite arguments or results.** The payload is detached metadata; the Module never
-  receives the live callable, the arguments, or the result.
+  receives the live callable, the live argument objects, or the result. It does receive the bounded
+  `argument_values` copy, which is enough to branch on an action name but not to mutate the call.
 - **It cannot be timed out.** Modules run in-process, so an overrunning Module is not killed. Keep
   the work small, as this example does.
 - **It cannot see denied calls.** Approval precedes the points.
@@ -609,8 +615,9 @@ configuration. Membership is rediscovered per invocation; the configuration itse
 
 Key names are still metadata that can disclose intent: an argument named `password` or
 `customer_email` appears in `argument_keys`. The example keeps key names because a reviewer needs to
-know which inputs a tool took, and drops values because those are the sensitive part. If even key
-names are unacceptable, project the payload onto a coarser allowlist instead of copying this one.
+know which inputs a tool took, and leaves `argument_values` out of its allowlist because an audit
+that counts calls does not need the values. If even key names are unacceptable, project the payload
+onto a coarser allowlist instead of copying this one.
 
 ## Related Documents
 

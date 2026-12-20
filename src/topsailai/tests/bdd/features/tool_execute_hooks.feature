@@ -1,6 +1,6 @@
 Feature: Approved tool execution is observable without changing provider history
-  The user can monitor a single approved tool call without exposing its values
-  or changing the result sent back to the language model.
+  The user can monitor a single approved tool call with bounded, redacted argument
+  values and without changing the result sent back to the language model.
 
   Scenario Outline: Native tool outcomes retain their paired result
     Given a private HTTP tool execution environment with outcome "<outcome>"

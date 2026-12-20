@@ -78,12 +78,19 @@ ordinary raised exceptions emit before/error before existing error-text conversi
 AgentToolCallException and host control flow propagate without a terminal observation.
 
 Module kwargs are exactly `tool_name` (string or null), `argument_count` (integer
-or null), and `argument_keys` (sorted tuple of string key names). After adds
-`duration_sec`; error adds `error_category` (exception class name, at most 128
-characters). No values, result, exception object/message, live callable or
-`tool_call_id` is supplied. Key names themselves can disclose sensitive metadata;
-Modules must not log or retain payloads indiscriminately. Scripts receive no
-arguments and empty stdin. No bundled plugins or new environment variables exist.
+or null), `argument_keys` (sorted tuple of string key names), and
+`argument_values` (a bounded, redacted copy of the string-keyed argument values).
+After adds `duration_sec`; error adds `error_category` (exception class name, at
+most 128 characters). No result, exception object/message, live callable or
+`tool_call_id` is supplied. `argument_values` is a detached JSON-safe copy so a
+Module can branch on an argument such as an action name: credential-like keys
+(the `PRINT_STEP_SENSITIVE_ARG_KEYS` words) become `***` at every depth, strings
+over 512 characters, lists over 32 items and mappings over 32 keys become
+`<truncated>`, nesting deeper than three levels and non-JSON values become a
+`<ClassName>` marker, and the whole mapping stops at 8192 encoded bytes. Key
+names themselves can disclose sensitive metadata; Modules must not log or retain
+payloads indiscriminately. Scripts receive no arguments and empty stdin. No
+bundled plugins or new environment variables exist.
 
 Returns are ignored: no veto, rewrite, approval bypass or message mutation is
 supported. Ordinary observation/preparation failures are logged and isolated;
