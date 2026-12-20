@@ -1917,6 +1917,7 @@ def resume_session_result(
     query: Optional[Callable[[str], Any]] = None, home: Optional[str] = None,
     entrypoint_base: Optional[str] = None,
     receipt: Optional[Dict[str, Any]] = None, child_stdout=None,
+    clear_opening_context: bool = False,
 ) -> int:
     """Resume one exact persisted session and return a definite status code.
 
@@ -2024,7 +2025,9 @@ def resume_session_result(
 
         code = launch_configured_agent(
             workspace, mode=effective_mode, background=True, spawn=spawn,
-            session_id=session_id, driver=selected_driver,
+            session_id=session_id, launcher_driver=selected_driver,
+            clear_opening_context=clear_opening_context,
+            non_interactive=True, resume=True,
             entrypoint_base=entrypoint_base, prelaunch_check=late_check,
             receipt=receipt, child_stdout=child_stdout,
         )
@@ -2074,11 +2077,15 @@ def resume_session_result(
                 return
             probe_started = True
 
-        code = launch_agent_driver(
-            workspace, selected_driver, session_id, agent_mode=effective_mode,
-            spawn=spawn, emit_status=False, prelaunch_check=late_check,
-            receipt=receipt, child_stdout=child_stdout,
-            on_spawned=_start_probe,
+        from cli_topsailai.agent_launch import launch_configured_agent
+
+        code = launch_configured_agent(
+            workspace, mode=effective_mode, background=False, spawn=spawn,
+            session_id=session_id, launcher_driver=selected_driver,
+            clear_opening_context=clear_opening_context,
+            non_interactive=True, resume=True,
+            prelaunch_check=late_check, receipt=receipt,
+            child_stdout=child_stdout, on_spawned=_start_probe,
         )
         if probe_started:
             probe.join()

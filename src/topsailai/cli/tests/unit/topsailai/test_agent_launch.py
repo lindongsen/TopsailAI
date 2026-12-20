@@ -647,3 +647,76 @@ def test_background_submission_omits_non_interactive_when_not_requested(tmp_path
          }) as launch:
         assert launch_configured_agent(str(tmp_path), mode="raw", background=True) == 0
     assert launch.call_args.kwargs["non_interactive"] is False
+
+
+def test_resume_flag_marks_receipt_as_resumed_without_a_driver(tmp_path):
+    """A launcher resume declares itself through the explicit resume flag."""
+    child = FakeChild(returncode=0)
+    facts = {}
+    with patch("cli_topsailai.agent_launch._apply_selected_model_environment",
+               side_effect=_model_environment), \
+         patch("cli_topsailai.agent_launch._session_id",
+               side_effect=AssertionError("minted on resume")):
+        assert launch_configured_agent(
+            str(tmp_path), mode="raw", session_id="persisted-id",
+            launcher_driver="topsailai_agent_chats", resume=True,
+            receipt=facts, spawn=lambda argv, **kwargs: child,
+        ) == 0
+    assert facts["resumed"] is True
+
+
+def test_foreground_clear_flag_reaches_the_launcher_argv(tmp_path):
+    """The foreground launcher argv carries the clear flag when requested."""
+    child = FakeChild(returncode=0)
+    calls = []
+    with patch("cli_topsailai.agent_launch._apply_selected_model_environment",
+               side_effect=_model_environment), \
+         patch("cli_topsailai.agent_launch._session_id",
+               side_effect=AssertionError("minted on resume")):
+        assert launch_configured_agent(
+            str(tmp_path), mode="raw", session_id="persisted-id",
+            launcher_driver="topsailai_agent_chats", clear_opening_context=True,
+            resume=True, spawn=lambda argv, **kwargs: calls.append(argv) or child,
+        ) == 0
+    assert calls == [[
+        "topsailai_launch_agent", "--subprocess", "--session-id", "persisted-id",
+        "--driver", "topsailai_agent_chats", "--clear-opening-context",
+    ]]
+
+
+def test_on_spawned_runs_after_the_child_exists_and_before_wait(tmp_path):
+    """The callback observes the spawned child before the blocking wait."""
+    order = []
+
+    class ObservingChild(FakeChild):
+        def wait(self, timeout=None):
+            order.append("wait")
+            return super().wait(timeout)
+
+    child = ObservingChild(returncode=0)
+    with patch("cli_topsailai.agent_launch._apply_selected_model_environment",
+               side_effect=_model_environment), \
+         patch("cli_topsailai.agent_launch._session_id", return_value="fixed"):
+        assert launch_configured_agent(
+            str(tmp_path), mode="raw",
+            spawn=lambda argv, **kwargs: order.append("spawn") or child,
+            on_spawned=lambda: order.append("on_spawned"),
+        ) == 0
+    assert order == ["spawn", "on_spawned", "wait"]
+
+
+def test_background_submission_forwards_clear_opening_context(tmp_path):
+    """The detached supervisor receives the clear flag for a resume."""
+    with patch("cli_topsailai.agent_launch._session_id", return_value="fixed"), \
+         patch("cli_topsailai.agent_launch._apply_selected_model_environment",
+               return_value=({}, set())), \
+         patch("cli_topsailai.agent_launch_background.launch_background", return_value={
+             "launcher_pid": 1, "log_path": str(tmp_path / "x.agent-launch.log"),
+         }) as launch:
+        assert launch_configured_agent(
+            str(tmp_path), mode="raw", background=True,
+            launcher_driver="topsailai_agent_chats", clear_opening_context=True,
+            resume=True,
+        ) == 0
+    assert launch.call_args.kwargs["clear_opening_context"] is True
+    assert launch.call_args.kwargs["launcher_driver"] == "topsailai_agent_chats"

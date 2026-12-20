@@ -213,7 +213,7 @@ class ResumeCleanupWiringTest(unittest.TestCase):
         }
         with patch.object(project_scope, "lookup_persisted_session", return_value=record), \
                 patch.object(project_scope, "session_liveness", return_value="idle"), \
-                patch.object(project_scope, "launch_agent_driver", return_value=launch_code), \
+                patch("cli_topsailai.agent_launch.launch_configured_agent", return_value=launch_code), \
                 patch.object(project_scope, "_confirm_resumed_startup", return_value=startup), \
                 patch.object(project_scope, "_delete_invalid_session_stdout") as cleanup, \
                 patch("sys.stdout"):
@@ -276,7 +276,7 @@ class ResumeCleanupWiringTest(unittest.TestCase):
         record = {"project_workspace": self.workspace}
         with patch.object(project_scope, "lookup_persisted_session", return_value=record), \
                 patch.object(project_scope, "session_liveness", return_value="idle"), \
-                patch.object(project_scope, "launch_agent_driver", return_value=0), \
+                patch("cli_topsailai.agent_launch.launch_configured_agent", return_value=0), \
                 patch.object(
                     project_scope, "_confirm_resumed_startup",
                     return_value={
@@ -330,7 +330,7 @@ class ResumeCleanupWiringTest(unittest.TestCase):
         record = {"project_workspace": self.workspace}
         with patch.object(project_scope, "lookup_persisted_session", return_value=record), \
                 patch.object(project_scope, "session_liveness", return_value="idle"), \
-                patch.object(project_scope, "launch_agent_driver", side_effect=_launch), \
+                patch("cli_topsailai.agent_launch.launch_configured_agent", side_effect=_launch), \
                 patch.object(
                     project_scope, "_confirm_resumed_startup",
                     return_value={
@@ -366,7 +366,7 @@ class ResumeCleanupWiringTest(unittest.TestCase):
 
         with patch.object(project_scope, "lookup_persisted_session", return_value=record), \
                 patch.object(project_scope, "session_liveness", return_value="idle"), \
-                patch.object(project_scope, "launch_agent_driver", side_effect=_launch), \
+                patch("cli_topsailai.agent_launch.launch_configured_agent", side_effect=_launch), \
                 patch.object(project_scope, "_session_stdout_snapshot", side_effect=_snapshot), \
                 patch.object(
                     project_scope, "_confirm_resumed_startup",

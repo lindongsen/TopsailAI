@@ -3103,3 +3103,83 @@ def test_supervisor_spawns_launcher_with_exact_initial_task(monkeypatch, tmp_pat
         "topsailai_launch_agent", "--subprocess", "--session-id", "s",
         "--task", task,
     ]
+
+
+# Launcher driver validation and the resume clear flag.
+@pytest.mark.parametrize("value", ["", "a\x00b", "x" * 513, 7])
+def test_validate_launcher_driver_rejects_unusable_values(value):
+    """Only a bounded non-empty string without NUL is a launcher driver."""
+    with pytest.raises(ValueError, match="invalid launcher driver"):
+        bg._validate_launcher_driver(value)
+
+
+def test_validate_launcher_driver_accepts_none_and_bounded_string():
+    bg._validate_launcher_driver(None)
+    bg._validate_launcher_driver("topsailai_agent_chats")
+    bg._validate_launcher_driver("x" * 512)
+
+
+def test_validate_resume_driver_still_rejects_unknown_driver():
+    """The resume driver allowlist is unchanged."""
+    with pytest.raises(ValueError, match="invalid background resume driver"):
+        bg._validate_resume_driver("not-a-builtin-driver")
+
+
+def test_clear_opening_context_is_persisted_in_the_supervisor_request(monkeypatch, tmp_path):
+    """A resume clear request is recorded for the detached supervisor."""
+    log_path = str(tmp_path / "workspace" / "task" / "s.agent-launch.log")
+    frames = [[{"kind": "started", "launcher_pid": 77}],
+              [{"kind": "submitted", "session": "s", "launcher_pid": 77,
+                "log_path": log_path}]]
+    clock, supervisor = _patch_launch_background_common(monkeypatch, tmp_path, frames)
+    requests = _capture_requests(monkeypatch, tmp_path)
+    bg.launch_background(str(tmp_path), "s", spawn=lambda *a, **k: supervisor,
+                         clock=clock, sleeper=clock.sleep,
+                         launcher_driver="topsailai_agent_chats",
+                         clear_opening_context=True)
+    assert requests
+    assert all(request.get("clear_opening_context") is True for request in requests)
+    assert all(request.get("launcher_driver") == "topsailai_agent_chats"
+               for request in requests)
+
+
+def test_supervisor_request_omits_clear_opening_context_when_not_requested(monkeypatch, tmp_path):
+    """An ordinary launch keeps the historical request shape exactly."""
+    log_path = str(tmp_path / "workspace" / "task" / "s.agent-launch.log")
+    frames = [[{"kind": "started", "launcher_pid": 77}],
+              [{"kind": "submitted", "session": "s", "launcher_pid": 77,
+                "log_path": log_path}]]
+    clock, supervisor = _patch_launch_background_common(monkeypatch, tmp_path, frames)
+    requests = _capture_requests(monkeypatch, tmp_path)
+    bg.launch_background(str(tmp_path), "s", spawn=lambda *a, **k: supervisor,
+                         clock=clock, sleeper=clock.sleep)
+    assert requests
+    assert all("clear_opening_context" not in request for request in requests)
+
+
+def test_supervisor_spawns_launcher_with_clear_opening_context(monkeypatch, tmp_path):
+    """The detached supervisor forwards the clear flag to the launcher it spawns."""
+    child = FakeChild(pid=7127, polls=[None, 0])
+    child.stdout = FakeStream(11, [])
+    child.stderr = FakeStream(12, [])
+    calls = []
+    monkeypatch.setattr(bg, "_write_lease", lambda *a, **k: None)
+    monkeypatch.setattr(bg, "_send_frame", lambda fd, payload: None)
+    monkeypatch.setattr(bg._selectors, "DefaultSelector",
+                        lambda: FakeSelector({11: child.stdout, 12: child.stderr}))
+    monkeypatch.setattr(bg._os, "set_blocking", lambda *a: None)
+    monkeypatch.setattr(bg._os, "close", lambda fd: None)
+    monkeypatch.setattr(bg._os, "read", lambda fd, size: b"")
+    original_log = bg._RotatingLog
+    monkeypatch.setattr(bg, "_RotatingLog",
+                        lambda path: original_log(path, max_bytes=2, backups=2))
+    request = {"folder": str(tmp_path), "session_id": "s",
+               "log_path": str(tmp_path / "s.log"),
+               "launcher_driver": "topsailai_agent_chats",
+               "clear_opening_context": True}
+    bg._supervise(request, 9, popen=lambda *a, **k: calls.append((a, k)) or child,
+                  clock=FakeClock(), sleeper=lambda seconds: None)
+    assert calls[0][0][0] == [
+        "topsailai_launch_agent", "--subprocess", "--session-id", "s",
+        "--driver", "topsailai_agent_chats", "--clear-opening-context",
+    ]

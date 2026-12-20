@@ -34,6 +34,7 @@ _SESSION_LIST = "topsailai_session_list"
 _SESSION_STATUS = "topsailai_session_status"
 _AGENT_CALL_INSTRUCTION = "topsailai_agent_call_instruction"
 _SESSION_ADD_MESSAGE = "topsailai_session_add_message"
+_SESSION_CLEAR_OPENING_CONTEXT = "topsailai_session_clear_opening_context"
 
 # Exit status used when a required child command is not installed.
 _COMMAND_MISSING = 127
@@ -305,6 +306,25 @@ def _handle_add_msg(args) -> int:
     return code
 
 
+def _handle_clear_opening_context(args) -> int:
+    """Clear the persisted opening observation span of one session."""
+    code = _run_script(
+        _SESSION_CLEAR_OPENING_CONTEXT,
+        ["-s", args.session_id, "--json"],
+    )
+    if args.json:
+        document = {
+            "ok": code == 0,
+            "exit_code": code,
+            "action": "clear-opening-context",
+            "session_id": args.session_id,
+            "error_code": None if code == 0 else "clear_failed",
+            "message": None if code == 0 else "Unable to clear the opening context",
+        }
+        print(json.dumps(document, ensure_ascii=True))
+    return code
+
+
 #: On-disk identity of a temporary session; the display layer shows ``(temp)``.
 _TEMP_SESSION_ID = "topsailai"
 _TEMP_DISPLAY_ID = "(temp)"
@@ -470,6 +490,7 @@ def build_parser() -> SessionParser:
             "  topsailai session history 20261107021807 --json\n"
             "  topsailai session search 20261107021807 timeout\n"
             "  topsailai session add-msg 20261107021807 -m 'please retry'\n"
+            "  topsailai session clear-opening-context 20261107021807 --json\n"
             "  topsailai session delete 20261107021807 2175537\n\n"
             "--json is accepted by every command that prints a result and emits\n"
             "one structured JSON object instead of human-readable text.\n\n"
@@ -582,6 +603,19 @@ def build_parser() -> SessionParser:
                                 help="the message text to append")
     add_msg_parser.add_argument("--json", action="store_true", help=_JSON_HELP)
 
+    clear_opening_parser = subparsers.add_parser(
+        "clear-opening-context",
+        help="clear the persisted opening observation span of a session",
+        description=(
+            "Delete the leading contiguous startup-observation messages of a "
+            "session so a resumed launch injects its context once instead of "
+            "duplicating it."
+        ),
+    )
+    clear_opening_parser.add_argument("session_id", metavar="SESSION_ID",
+                                      help="the session identifier to clear")
+    clear_opening_parser.add_argument("--json", action="store_true", help=_JSON_HELP)
+
     delete_parser = subparsers.add_parser(
         "delete", help="delete one invalid session stdout by session ID and PID",
         description=(
@@ -610,6 +644,7 @@ _HANDLERS = {
     "history": _handle_history,
     "search": _handle_search,
     "add-msg": _handle_add_msg,
+    "clear-opening-context": _handle_clear_opening_context,
     "delete": _handle_delete,
 }
 

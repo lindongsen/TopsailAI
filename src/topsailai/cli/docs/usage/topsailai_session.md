@@ -45,6 +45,7 @@ and exit with status 0.
 | `history <SESSION_ID> [--max-chars N] [--json]` | Print the stored context messages of one session. |
 | `search <SESSION_ID> <KEYWORD>` | Search one session's context by keyword. |
 | `add-msg <SESSION_ID> -m <TEXT>` | Append one persistent user-to-agent message to a session. |
+| `clear-opening-context <SESSION_ID>` | Delete the leading contiguous startup-observation messages of a session. |
 | `delete <SESSION_ID> <PID>` | Delete exactly one invalid session stdout file. |
 
 ### `info`
@@ -151,6 +152,22 @@ Options: `-m/--message <TEXT>` (required), `--json`.
 The message is persistent and is delivered on the session's next agent run. An
 empty or whitespace-only message is rejected as a usage error.
 
+### `clear-opening-context`
+
+```bash
+topsailai session clear-opening-context 20261107021807
+topsailai session clear-opening-context 20261107021807 --json
+```
+
+Options: `--json`.
+
+Deletes the leading contiguous startup-observation messages of one session so a
+resumed launch injects its context once instead of duplicating it. The span is
+recomputed on the persisted rows and is trimmed at the first tool-result row, so
+a later user-role tool observation that became contiguous after a summary is
+never removed. A session with no opening observation, or a second call, removes
+zero rows and still succeeds.
+
 ### `delete`
 
 ```bash
@@ -209,7 +226,7 @@ the on-disk prefix `topsailai`.
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
-| 1 | `history` only: the stored messages could not be read, or the retrieval command returned an unusable document. |
+| 1 | `history` only: the stored messages could not be read, or the retrieval command returned an unusable document. `clear-opening-context` only: the opening observation could not be cleared. |
 | 2 | Usage error: unknown action, missing or invalid argument, conflicting repeated option, empty message. |
 | 3 | `history` only: the session does not exist (`session_not_found`). `delete` only: the target is not a deletable invalid stdout (`target_not_found`, `target_alive`, `target_identity_unavailable`, `file_in_use`). |
 | 4 | `delete` only: the file exists and is invalid, but removal failed. |
@@ -217,7 +234,7 @@ the on-disk prefix `topsailai`.
 
 ## JSON output
 
-`info`, `list`, `status`, `history`, `add-msg` and `delete` accept `--json`.
+`info`, `list`, `status`, `history`, `add-msg`, `clear-opening-context` and `delete` accept `--json`.
 
 `delete` and `status` emit one JSON object:
 

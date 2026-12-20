@@ -640,6 +640,62 @@ class ContextRuntimeBase(object):
         )
         return len(msg_ids)
 
+    @staticmethod
+    def _trim_opening_span_at_tool_result(messages: list, start: int, end: int) -> int:
+        """Return the span end before the first tool-result row inside the span.
+
+        A summary can delete the rows between the opening observation and a
+        later user-role tool observation, which makes the later one contiguous
+        with the opening block. Such a row carries a ``tool_call_id`` key
+        (``None`` when no tool call id was available), while the startup
+        context observation never does, so the key is the marker that keeps a
+        tool result out of the cleared span.
+
+        Args:
+            messages (list): Raw persisted message values in chronological order.
+            start (int): Span start index.
+            end (int): Span end index (exclusive).
+
+        Returns:
+            int: The trimmed end index.
+        """
+        for index in range(start, end):
+            message_dict = json_tool.safe_json_load(messages[index])
+            if isinstance(message_dict, dict) and "tool_call_id" in message_dict:
+                return index
+        return end
+
+    def clear_opening_observation(self, session_id: str) -> int:
+        """Delete the persisted leading contiguous startup-observation span.
+
+        Unlike ``_delete_persisted_opening_observation`` this is not bounded by
+        a prior in-memory removal: the whole leading span is the target. The
+        span is recomputed on the raw rows so it is shape-independent, and it
+        is trimmed at the first tool-result row so a later user-role tool
+        observation that became contiguous after a summary is never removed.
+
+        Args:
+            session_id (str): Session whose opening observation rows are removed.
+
+        Returns:
+            int: Number of persisted rows removed.
+        """
+        raw_messages = ctx_manager.get_messages_by_session(session_id, for_raw=True) or []
+        if not raw_messages:
+            return 0
+        raw_values = [raw_msg.message for raw_msg in raw_messages]
+        start, end = self._opening_observation_span(raw_values)
+        end = self._trim_opening_span_at_tool_result(raw_values, start, end)
+        if start >= end:
+            return 0
+        msg_ids = [raw_msg.msg_id for raw_msg in raw_messages[start:end]]
+        ctx_manager.del_session_messages(session_id, msg_ids)
+        print_tool.print_warning(
+            f"[Resume] cleared opening observation: session_id={session_id}, "
+            f"removed_rows={len(msg_ids)}"
+        )
+        return len(msg_ids)
+
     def _match_persisted_rows(self, candidates: list, removed_messages: list) -> list:
         """Return the persisted rows that correspond to the released messages.
 

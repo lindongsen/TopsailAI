@@ -27,6 +27,7 @@ def test_background_forwards_each_selected_mechanism(mechanism):
             ["-s", "session-123", "-m", mechanism, "-b"]) == 0
     resume.assert_called_once_with(
         "session-123", agent_mode=mechanism, background=True,
+        clear_opening_context=True,
     )
 
 
@@ -39,6 +40,7 @@ def test_resume_delegates_exact_identity_and_background_options():
         assert run_workspace_resume_cli(["-s", "session-123", "-m", "raw", "-b"]) == 0
     resume.assert_called_once_with(
         "session-123", agent_mode="raw", background=True,
+        clear_opening_context=True,
     )
 
 
@@ -77,7 +79,10 @@ def test_core_resume_forwards_exact_background_request():
         with pytest.raises(SystemExit) as error:
             core.main(["workspace", "resume", "-s", "session-123", "-m", "raw", "-b"])
     assert error.value.code == 6
-    resume.assert_called_once_with("session-123", agent_mode="raw", background=True)
+    resume.assert_called_once_with(
+        "session-123", agent_mode="raw", background=True,
+        clear_opening_context=True,
+    )
 
 
 def test_core_resume_rejects_conflicting_drivers_with_global_options():
@@ -135,6 +140,7 @@ def test_background_defaults_to_raw():
         assert run_workspace_resume_cli(["-s", "session-123", "-b"], startup_cwd="/startup") == 0
     resume.assert_called_once_with(
         "session-123", agent_mode="raw", background=True, entrypoint_base="/startup",
+        clear_opening_context=True,
     )
 
 
@@ -189,7 +195,8 @@ def test_idle_to_live_race_prevents_launch(tmp_path):
         return refusal if refusal is not None else 0
 
     with patch.object(scope, "session_liveness", side_effect=["idle", "live"]) as live:
-        with patch.object(scope, "launch_agent_driver", side_effect=_launch) as launch:
+        with patch("cli_topsailai.agent_launch.launch_configured_agent",
+                   side_effect=_launch) as launch:
             assert scope.resume_session_result(
                 "session-123", query=lambda sid: [record], agent_mode="raw",
             ) == 4
@@ -206,10 +213,22 @@ def test_exact_lookup_once_and_foreground_status(tmp_path):
     record = {"session_id": "123", "project_workspace": str(tmp_path)}
     query = Mock(return_value=[{"session_id": "123-prefix"}, record])
     with patch.object(scope, "session_liveness", return_value="idle"):
-        with patch.object(scope, "launch_agent_driver", return_value=17) as launch:
-            assert scope.resume_session_result("123", query=query, agent_mode="raw") == 17
+        with patch("cli_topsailai.agent_launch.launch_configured_agent",
+                   return_value=17) as launch:
+            assert scope.resume_session_result(
+                "123", query=query, agent_mode="raw", clear_opening_context=True,
+            ) == 17
     query.assert_called_once_with("123")
-    assert launch.call_args.args == (str(tmp_path), "topsailai_agent_chats", "123")
+    assert launch.call_args.args == (str(tmp_path),)
+    options = launch.call_args.kwargs
+    assert options["mode"] == "raw"
+    assert options["background"] is False
+    assert options["session_id"] == "123"
+    assert options["launcher_driver"] == "topsailai_agent_chats"
+    assert options["clear_opening_context"] is True
+    assert options["non_interactive"] is True
+    assert options["resume"] is True
+    assert options["on_spawned"] is not None
 
 
 def test_real_foreground_resume_child_identity_and_status(tmp_path):
@@ -227,7 +246,11 @@ def test_real_foreground_resume_child_identity_and_status(tmp_path):
 
     def spawn(argv, **kwargs):
         """Replace only the external agent executable with a harmless probe."""
-        assert argv == ["topsailai_agent_chats"]
+        assert argv == [
+            "topsailai_launch_agent", "--subprocess", "--session-id",
+            "persisted-real", "--non-interactive", "--driver",
+            "topsailai_agent_chats", "--clear-opening-context",
+        ]
         code = (
             "import os,json,pathlib; "
             f"pathlib.Path({str(output)!r}).write_text(json.dumps("
@@ -236,10 +259,12 @@ def test_real_foreground_resume_child_identity_and_status(tmp_path):
         )
         return subprocess.Popen([sys.executable, "-c", code], **kwargs)
 
-    with patch.object(scope, "_apply_selected_model_environment", return_value=({}, set())):
+    with patch("cli_topsailai.agent_launch._apply_selected_model_environment",
+               return_value=({}, set())):
         assert scope.resume_session_result(
             "persisted-real", agent_mode="raw", spawn=spawn,
             query=lambda sid: [record], home=str(tmp_path),
+            clear_opening_context=True,
         ) == 17
     assert json.loads(output.read_text()) == ["persisted-real", "persisted-real", str(tmp_path)]
     assert os.environ == before
@@ -265,11 +290,15 @@ def test_background_resume_preserves_identity_and_attempt_log(tmp_path, capsys):
                     assert scope.resume_session_result(
                         "persisted", background=True, query=lambda sid: [record],
                         home=str(tmp_path), entrypoint_base="/startup",
+                        clear_opening_context=True,
                     ) == 0
     assert launch.call_count == 1
     assert launch.call_args.args == (str(tmp_path), "persisted")
     options = launch.call_args.kwargs
-    assert options["driver"] == "topsailai_agent_chats"
+    assert options["driver"] is None
+    assert options["launcher_driver"] == "topsailai_agent_chats"
+    assert options["clear_opening_context"] is True
+    assert options["non_interactive"] is True
     assert options["entrypoint_base"] == "/startup"
     assert options["log_identity"].startswith("persisted.")
     assert options["environment"]["SESSION_ID"] == "persisted"
@@ -505,7 +534,8 @@ def test_workspace_disappearing_before_launch_is_refused(tmp_path, capsys):
 
     with patch.object(scope.os.path, "isdir", side_effect=_isdir):
         with patch.object(scope, "session_liveness", return_value="idle"):
-            with patch.object(scope, "launch_agent_driver", side_effect=_launch):
+            with patch("cli_topsailai.agent_launch.launch_configured_agent",
+                       side_effect=_launch):
                 assert scope.resume_session_result(
                     "session-123", query=lambda sid: [record],
                     agent_mode="raw", home=str(tmp_path),
@@ -532,7 +562,7 @@ def test_lookup_issues_exactly_one_query_and_bounded_candidates(tmp_path):
         return ProcessState.DEAD
 
     with patch.object(process_liveness, "pid_state", side_effect=_pid_state):
-        with patch.object(scope, "launch_agent_driver", return_value=0):
+        with patch("cli_topsailai.agent_launch.launch_configured_agent", return_value=0):
             assert scope.resume_session_result(
                 "session-123", query=query, agent_mode="raw", home=str(tmp_path),
             ) == 0
@@ -1110,4 +1140,5 @@ def test_plain_resume_delegation_remains_unchanged():
         ) == 17
     resume.assert_called_once_with(
         "session-123", agent_mode="raw", background=False,
+        clear_opening_context=True,
     )

@@ -2142,10 +2142,11 @@ class ResumeBackgroundMechanismTests(unittest.TestCase):
                           return_value={"startup_confirmed": True,
                                         "startup_pid": 4242,
                                         "startup_reason": "heartbeat_answered"}), \
-             patch.object(scope, "launch_agent_driver", return_value=0) as launch:
+             patch("cli_topsailai.agent_launch.launch_configured_agent",
+                   return_value=0) as launch:
             status = scope.resume_session_result("session-1")
         self.assertEqual(status, 0)
-        self.assertEqual(launch.call_args.kwargs["agent_mode"], "dtach")
+        self.assertEqual(launch.call_args.kwargs["mode"], "dtach")
 
     def test_background_status_line_reports_selected_mechanism(self):
         """The status line reports the mechanism that will actually be used."""
@@ -2161,6 +2162,35 @@ class ResumeBackgroundMechanismTests(unittest.TestCase):
             scope.resume_session_result("session-1", background=True, agent_mode="tmux")
         printed = " ".join(str(call) for call in output.call_args_list)
         self.assertIn("mode: tmux", printed)
+
+    def test_background_resume_uses_the_launcher_driver_and_clear_flag(self):
+        """A background resume runs the launcher, not the bare resume driver."""
+        status, launch = self._resume(background=True, clear_opening_context=True)
+        self.assertEqual(status, 0)
+        options = launch.call_args.kwargs
+        self.assertEqual(options["launcher_driver"], "topsailai_agent_chats")
+        self.assertTrue(options["clear_opening_context"])
+        self.assertTrue(options["non_interactive"])
+        self.assertTrue(options["resume"])
+        self.assertNotIn("driver", options)
+
+    def test_foreground_resume_uses_the_launcher_driver_and_clear_flag(self):
+        """A foreground resume runs the launcher and starts the startup probe."""
+        status, launch = self._resume(clear_opening_context=True)
+        self.assertEqual(status, 0)
+        options = launch.call_args.kwargs
+        self.assertEqual(options["launcher_driver"], "topsailai_agent_chats")
+        self.assertTrue(options["clear_opening_context"])
+        self.assertTrue(options["non_interactive"])
+        self.assertTrue(options["resume"])
+        self.assertNotIn("driver", options)
+        self.assertIsNotNone(options["on_spawned"])
+
+    def test_resume_clear_flag_defaults_off(self):
+        """A caller that does not ask for the clear keeps the historical shape."""
+        status, launch = self._resume(background=True)
+        self.assertEqual(status, 0)
+        self.assertFalse(launch.call_args.kwargs["clear_opening_context"])
 
 
 def _spawn_zombie():

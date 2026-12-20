@@ -411,12 +411,18 @@ def test_non_interactive_flag_is_absent_from_argv_when_not_requested(tmp_path):
     ]
 
 
-def test_resume_driver_never_receives_launcher_flags():
-    """A resume driver is a different executable, so launcher flags are omitted."""
+def test_resume_launcher_argv_carries_session_id_and_clear_flag():
+    """A resume runs the launcher with its driver and the clear flag."""
     from cli_topsailai.agent_launch_command import launcher_command
 
-    assert launcher_command("s", driver="topsailai_agent_chats",
-                            non_interactive=True) == ["topsailai_agent_chats"]
+    assert launcher_command(
+        "s", launcher_driver="topsailai_agent_chats",
+        clear_opening_context=True, non_interactive=True,
+    ) == [
+        "topsailai_launch_agent", "--subprocess", "--session-id", "s",
+        "--non-interactive", "--driver", "topsailai_agent_chats",
+        "--clear-opening-context",
+    ]
     assert launcher_command("s", non_interactive=True) == [
         "topsailai_launch_agent", "--subprocess", "--session-id", "s",
         "--non-interactive",
@@ -493,14 +499,20 @@ def test_foreground_launcher_argv_contains_exact_task(tmp_path):
     assert task not in calls[0][1]["env"].values()
 
 
-def test_resume_driver_never_receives_initial_task():
-    """A resume executable is not a fresh launcher and receives no task flag."""
+def test_resume_launcher_argv_has_no_task():
+    """A resume launcher argv carries no initial task flag."""
     from cli_topsailai.agent_launch_command import launcher_command
 
-    assert launcher_command(
-        "s", driver="topsailai_agent_chats", task="new task",
-        non_interactive=True,
-    ) == ["topsailai_agent_chats"]
+    argv = launcher_command(
+        "s", launcher_driver="topsailai_agent_chats",
+        clear_opening_context=True, non_interactive=True,
+    )
+    assert "--task" not in argv
+    assert argv == [
+        "topsailai_launch_agent", "--subprocess", "--session-id", "s",
+        "--non-interactive", "--driver", "topsailai_agent_chats",
+        "--clear-opening-context",
+    ]
 
 
 def test_driver_option_is_forwarded_as_launcher_driver(tmp_path):

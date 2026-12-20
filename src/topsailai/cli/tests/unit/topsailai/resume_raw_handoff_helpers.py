@@ -41,6 +41,10 @@ class Custody:
         self.release = self.workspace / "release"
         self.entrypoint = self._write_role("supervisor.py", _SUPERVISOR)
         self.driver = self._write_role("topsailai_agent_chats", _DRIVER)
+        # The resume path now runs the launcher with ``--driver`` instead of
+        # replacing the whole argv with the driver executable, so the fixture
+        # must provide the launcher name on PATH as well.
+        self.launcher = self._write_role("topsailai_launch_agent", _DRIVER)
         self.u2_marker = self.root / "u2-hook-marker.log"
         self.u3_marker = self.root / "u3-hook-marker.log"
         self.u4_marker = self.root / "u4-hook-marker.log"

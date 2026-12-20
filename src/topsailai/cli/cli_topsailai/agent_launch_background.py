@@ -553,6 +553,7 @@ def _supervise(request: Mapping[str, Any], ack_fd: int, *, popen: Optional[Calla
             task=request.get("task"),
             launcher_driver=request.get("launcher_driver"),
             env_overrides=request.get("env_overrides"),
+            clear_opening_context=bool(request.get("clear_opening_context")),
         )
         child_environment = dict(request.get("environment") or _os.environ)
         child = popen(command, cwd=str(request["folder"]), env=child_environment,
@@ -790,6 +791,7 @@ def _supervisor_entry(request_path: str, ack_target: Any) -> None:
     if not isinstance(request, dict) or request.get("kind") != "workspace-agent-supervisor":
         raise ValueError("invalid supervisor request")
     _validate_resume_driver(request.get("driver"))
+    _validate_launcher_driver(request.get("launcher_driver"))
     if isinstance(channel, str):
         from cli_topsailai.agent_launch_terminal import (
             connect_control, write_recovery_record)
@@ -858,6 +860,16 @@ def _validate_resume_driver(driver: Any) -> None:
         raise ValueError("invalid background resume driver")
 
 
+def _validate_launcher_driver(launcher_driver: Any) -> None:
+    """Allow only a bounded, non-empty launcher driver string, never shell input."""
+    if launcher_driver is None:
+        return
+    if not isinstance(launcher_driver, str) or not launcher_driver:
+        raise ValueError("invalid launcher driver")
+    if "\x00" in launcher_driver or len(launcher_driver) > 512:
+        raise ValueError("invalid launcher driver")
+
+
 def launch_log_identity(session_id: str, attempt: Optional[str] = None) -> str:
     """Return the log identity for one launch attempt.
 
@@ -883,7 +895,8 @@ def launch_background(folder: str, session_id: str, *, environment: Optional[Map
                       launcher_driver: Optional[str] = None,
                       non_interactive: bool = False,
                       task: Optional[str] = None,
-                      env_overrides: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+                      env_overrides: Optional[Mapping[str, str]] = None,
+                      clear_opening_context: bool = False) -> dict[str, Any]:
     """Submit a detached supervisor and return its acknowledged launch record.
 
     *log_identity* selects the per-attempt log name while *session_id* remains
@@ -899,6 +912,7 @@ def launch_background(folder: str, session_id: str, *, environment: Optional[Map
     target project's settings.yaml.
     """
     _validate_resume_driver(driver)
+    _validate_launcher_driver(launcher_driver)
     task_dir = Path(get_topsailai_home()) / "workspace" / "task"
     task_dir.mkdir(parents=True, exist_ok=True)
     log_path = task_dir / f"{log_identity or session_id}.agent-launch.log"
@@ -926,6 +940,8 @@ def launch_background(folder: str, session_id: str, *, environment: Optional[Map
             request["task"] = task
         if env_overrides:
             request["env_overrides"] = dict(env_overrides)
+        if clear_opening_context:
+            request["clear_opening_context"] = True
         request_path, _ = _request_file(Path(folder), request)
         read_fd, write_fd = _os.pipe()
         cancel_read_fd, cancel_write_fd = _os.pipe()

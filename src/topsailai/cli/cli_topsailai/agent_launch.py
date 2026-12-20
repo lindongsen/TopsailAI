@@ -101,7 +101,10 @@ def launch_configured_agent(folder: str, *, mode: str | None, background: bool =
                             non_interactive: bool = False,
                             task: str | None = None,
                             env_overrides: dict[str, str] | None = None,
-                            enable_session_tee: bool = True) -> int:
+                            enable_session_tee: bool = True,
+                            clear_opening_context: bool = False,
+                            resume: bool = False,
+                            on_spawned=None) -> int:
     """Launch an agent and make restoration failure observable.
 
     *session_id* fixes the identity of the launch. Two cases share it and must
@@ -164,6 +167,12 @@ def launch_configured_agent(folder: str, *, mode: str | None, background: bool =
             launch_kwargs["env_overrides"] = dict(env_overrides)
         if not enable_session_tee:
             launch_kwargs["enable_session_tee"] = False
+        if clear_opening_context:
+            launch_kwargs["clear_opening_context"] = True
+        if resume:
+            launch_kwargs["resume"] = True
+        if on_spawned is not None:
+            launch_kwargs["on_spawned"] = on_spawned
         result = _launch_configured_agent_impl(folder, **launch_kwargs)
     finally:
         try:
@@ -197,6 +206,9 @@ def _launch_configured_agent_impl(
     task: str | None = None,
     env_overrides: dict[str, str] | None = None,
     enable_session_tee: bool = True,
+    clear_opening_context: bool = False,
+    resume: bool = False,
+    on_spawned=None,
 ) -> int:
     """Launch one configured agent and return its boundary status."""
     if spawn is None:
@@ -213,11 +225,12 @@ def _launch_configured_agent_impl(
             return None
         return prelaunch_check()
     # A supplied identity is either a resume (a resume driver replaced the
-    # launcher argv) or a caller-fixed fresh launch. Only the first is a resume,
-    # so the receipt fact is derived from the driver rather than from the mere
-    # presence of an identity.
+    # launcher argv, or the caller declared a resume through the launcher) or a
+    # caller-fixed fresh launch. Only the first is a resume, so the receipt fact
+    # is derived from the driver or the explicit resume flag rather than from
+    # the mere presence of an identity.
     fixed_session = session_id
-    resumed = fixed_session is not None and driver is not None
+    resumed = fixed_session is not None and (driver is not None or resume)
     child = None
     result = 4
     # The detached supervisor entry point is resolved against the caller's
@@ -291,6 +304,8 @@ def _launch_configured_agent_impl(
                 submit_kwargs["task"] = task
             if env_overrides:
                 submit_kwargs["env_overrides"] = dict(env_overrides)
+            if clear_opening_context:
+                submit_kwargs["clear_opening_context"] = True
             record(submission_attempted=True)
             try:
                 if effective_mode == "raw":
@@ -335,7 +350,8 @@ def _launch_configured_agent_impl(
         command = launcher_command(session_id, driver=driver,
                                    non_interactive=non_interactive, task=task,
                                    launcher_driver=launcher_driver,
-                                   env_overrides=env_overrides)
+                                   env_overrides=env_overrides,
+                                   clear_opening_context=clear_opening_context)
         try:
             forwarded = _prepare_environment(folder, session_id)[3]
             if enable_session_tee:
@@ -369,6 +385,10 @@ def _launch_configured_agent_impl(
             return 5
         record(launcher_pid=getattr(child, "pid", None), startup_confirmed=False,
                spawn_confirmed=True)
+        if on_spawned is not None:
+            # The caller observes the spawned child before this boundary blocks
+            # on its exit, so a foreground resume can still probe the session.
+            on_spawned()
         try:
             code = child.wait()
         except KeyboardInterrupt:

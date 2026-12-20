@@ -148,7 +148,12 @@ def _resume_from_workspace_log(value, log_files, agent_mode, *, driver=None):
             f"\n{Colors.RED}[ERROR] Selected entry has no resumable session ID.{Colors.RESET}"
         )
         return False
-    resume_options = {"agent_mode": agent_mode, "emit_status": False}
+    resume_options = {
+        "agent_mode": agent_mode, "emit_status": False,
+        # The interactive resume is the same defect class as the strict resume:
+        # it must go through the launcher and replace the opening observation.
+        "clear_opening_context": True,
+    }
     if driver is not None:
         resume_options["driver"] = driver
     return resume_session_result(session_id, **resume_options) == 0
@@ -269,7 +274,7 @@ def _try_handle_project_subcommand(
     if subcmd == "resume":
         from cli_topsailai.project_scope import resume_session_result
 
-        resume_options = {"agent_mode": agent_mode}
+        resume_options = {"agent_mode": agent_mode, "clear_opening_context": True}
         if driver is not None:
             resume_options["driver"] = driver
         return resume_session_result(target, **resume_options)
@@ -2511,6 +2516,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                         agent_mode=args.agent_mode,
                         driver=parsed.driver,
                         emit_status=False,
+                        clear_opening_context=True,
                     )
                 elif state.current_scope == "workspace":
                     _resume_from_workspace_log(

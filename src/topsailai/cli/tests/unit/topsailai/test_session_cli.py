@@ -40,6 +40,7 @@ class TestParser:
     def test_all_actions_registered(self):
         assert set(cli._HANDLERS) == {
             "info", "list", "status", "history", "search", "add-msg", "delete",
+            "clear-opening-context",
         }
 
     def test_parser_accepts_every_action(self):
@@ -559,6 +560,36 @@ class TestChildCommandForwarding:
         command, argv = run.call_args.args
         assert command == cli._SESSION_ADD_MESSAGE
         assert argv == ["-s", "abc", "-m", "please retry"]
+
+    def test_clear_opening_context_forwards_session_and_json(self):
+        with patch.object(cli, "_run_script", return_value=0) as run:
+            assert cli.run_session_cli(["clear-opening-context", "abc"]) == 0
+        command, argv = run.call_args.args
+        assert command == cli._SESSION_CLEAR_OPENING_CONTEXT
+        assert argv == ["-s", "abc", "--json"]
+
+    def test_clear_opening_context_json_document(self, capsys):
+        with patch.object(cli, "_run_script", return_value=0):
+            assert cli.run_session_cli(
+                ["clear-opening-context", "abc", "--json"]
+            ) == 0
+        document = json.loads(capsys.readouterr().out)
+        assert document["ok"] is True
+        assert document["action"] == "clear-opening-context"
+        assert document["session_id"] == "abc"
+        assert document["error_code"] is None
+
+    def test_clear_opening_context_failure_is_classified(self, capsys):
+        with patch.object(cli, "_run_script", return_value=1):
+            assert cli.run_session_cli(
+                ["clear-opening-context", "abc", "--json"]
+            ) == 1
+        document = json.loads(capsys.readouterr().out)
+        assert document["ok"] is False
+        assert document["error_code"] == "clear_failed"
+
+    def test_clear_opening_context_requires_session_id(self):
+        assert cli.run_session_cli(["clear-opening-context"]) == 2
 
     def test_missing_child_command_reports_127(self, capsys):
         with patch.object(cli.subprocess, "run", side_effect=FileNotFoundError):

@@ -378,3 +378,51 @@ def test_terminal_request_omits_task_when_not_requested(monkeypatch, mechanism):
 
     assert written
     assert all("task" not in request for request in written)
+
+
+@pytest.mark.parametrize("mechanism", ["tmux", "dtach"])
+def test_terminal_request_records_clear_opening_context(monkeypatch, mechanism):
+    """A resume clear request is recorded for the terminal supervisor."""
+    transport = _FakeTransport([])
+    _attempt, written = _capture_terminal_request(
+        monkeypatch, transport, protocol_error=KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        terminal.submit_terminal(
+            "/work/proj", "session-1", mechanism=mechanism,
+            launcher_driver="topsailai_agent_chats", clear_opening_context=True,
+        )
+
+    assert written
+    assert all(request.get("clear_opening_context") is True for request in written)
+    assert all(request.get("launcher_driver") == "topsailai_agent_chats"
+               for request in written)
+
+
+@pytest.mark.parametrize("mechanism", ["tmux", "dtach"])
+def test_terminal_request_omits_clear_opening_context_when_not_requested(monkeypatch, mechanism):
+    """An ordinary terminal launch keeps the historical request shape."""
+    transport = _FakeTransport([])
+    _attempt, written = _capture_terminal_request(
+        monkeypatch, transport, protocol_error=KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt):
+        terminal.submit_terminal("/work/proj", "session-1", mechanism=mechanism)
+
+    assert written
+    assert all("clear_opening_context" not in request for request in written)
+
+
+@pytest.mark.parametrize("mechanism", ["tmux", "dtach"])
+def test_terminal_submission_rejects_an_unusable_launcher_driver(monkeypatch, mechanism):
+    """The terminal boundary validates the launcher driver before any side effect."""
+    transport = _FakeTransport([])
+    _attempt, written = _capture_terminal_request(
+        monkeypatch, transport, protocol_error=KeyboardInterrupt())
+
+    with pytest.raises(ValueError, match="invalid launcher driver"):
+        terminal.submit_terminal(
+            "/work/proj", "session-1", mechanism=mechanism,
+            launcher_driver="",
+        )
+    assert written == []

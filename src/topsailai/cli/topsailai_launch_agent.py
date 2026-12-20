@@ -2378,6 +2378,16 @@ def main():
         ),
     )
     parser.add_argument(
+        "--clear-opening-context",
+        action="store_true",
+        dest="clear_opening_context",
+        help=(
+            "Before launching, delete the session's leading contiguous user-observation "
+            "messages so the startup context injected by this launch replaces the "
+            "previous one instead of duplicating it. Requires --session-id."
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         dest="dry_run",
@@ -2471,8 +2481,10 @@ def main():
         ),
     )
     args = parser.parse_args()
-    if args.session_id is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", args.session_id):
+    if args.session_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         parser.error("--session-id must be a safe session identifier")
+    if args.clear_opening_context and args.session_id is None:
+        parser.error("--clear-opening-context requires --session-id")
     try:
         env_overrides = parse_env_overrides(args.env_overrides)
     except LaunchParameterError as error:
@@ -2758,6 +2770,32 @@ def main():
         os.environ["TOPSAILAI_SESSION_ID"] = session_id
         os.environ["SESSION_ID"] = session_id
 
+    # 3.4 A resume replaces the session's opening observation instead of
+    # duplicating it: delete the persisted leading contiguous user-observation
+    # span before the fresh startup context is injected below. The child runs
+    # with the merged environment so it sees the same context history managers
+    # as the agent it precedes. A failure aborts the launch: launching without
+    # the clear would duplicate the context.
+    if args.clear_opening_context and not args.dry_run:
+        clear_result = subprocess.run(
+            ["topsailai_session_clear_opening_context", "-s", session_id, "--json"],
+            env=merged_env,
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+        )
+        if clear_result.returncode != 0:
+            print(
+                "[TopsailAI-Launcher] Error: failed to clear opening context: "
+                f"{clear_result.stderr.strip() or clear_result.stdout.strip()}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(
+            "[TopsailAI-Launcher] Opening context cleared: "
+            f"{clear_result.stdout.strip()}"
+        )
+
     # 3.5 Append context file contents and workspace folder structure to
     # TOPSAILAI_CONTEXT_USER_MESSAGE. When TOPSAILAI_PROJECT_FOLDER is set
     # (either in the OS environment or in the merged environment), restrict
@@ -2802,8 +2840,12 @@ def main():
             context_message = original_user_message
     else:
         context_message = "\n\n---\n\n".join(message_parts)
-    # Reset the workspace temporary directory so each launch starts with a clean .tmp/ folder.
-    _reset_tmp_dir(workspace)
+    # Reset the workspace temporary directory so each fresh launch starts with a
+    # clean .tmp/ folder. A resume keeps the existing .tmp/ contents: the session
+    # is long-lived and its .tmp/ files may still be referenced by the running
+    # conversation, so the age-based cleanup must not run on a resume.
+    if not args.clear_opening_context:
+        _reset_tmp_dir(workspace)
 
     # Write large context messages to files to avoid environment-size limits.
     global _CONTEXT_MESSAGE_FILE, _TASK_MESSAGE_FILE

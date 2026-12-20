@@ -718,3 +718,166 @@ class TestReleaseObservability:
 
         assert removed == 1
         assert messages == [TASK]
+
+
+# =============================================================================
+# Resume-time clearing of the opening observation
+# =============================================================================
+
+TOOL_RESULT_WITH_ID = {
+    "role": "user",
+    "content": {"step_name": "observation", "raw_text": "tool output"},
+    "tool_call_id": "call-1",
+}
+TOOL_RESULT_WITHOUT_ID = {
+    "role": "user",
+    "content": {"step_name": "observation", "raw_text": "tool output"},
+    "tool_call_id": None,
+}
+
+
+class TestClearOpeningObservation:
+    """The resume-time clear removes only the leading startup-observation span."""
+
+    def _raw(self, msg_id, message):
+        record = MagicMock()
+        record.msg_id = msg_id
+        record.message = json.dumps(message)
+        return record
+
+    def _clear(self, runtime, raw):
+        with patch(
+            "topsailai.workspace.context.base.ctx_manager.get_messages_by_session",
+            return_value=raw,
+        ), patch(
+            "topsailai.workspace.context.base.ctx_manager.del_session_messages"
+        ) as del_mock, patch(
+            "topsailai.workspace.context.base.print_tool.print_warning"
+        ) as warn_mock:
+            removed = runtime.clear_opening_observation("sess-1")
+        return removed, del_mock, warn_mock
+
+    def test_single_observation_is_removed(self):
+        """The normal session holds exactly one opening observation."""
+        raw = [
+            self._raw("id0", OBSERVATION),
+            self._raw("id1", TASK),
+            self._raw("id2", ASSISTANT),
+        ]
+        removed, del_mock, warn_mock = self._clear(_runtime(), raw)
+
+        assert removed == 1
+        del_mock.assert_called_once_with("sess-1", ["id0"])
+        assert "removed_rows=1" in warn_mock.call_args[0][0]
+
+    def test_contiguous_observations_are_all_removed(self):
+        raw = [
+            self._raw("id0", OBSERVATION),
+            self._raw("id1", OBSERVATION),
+            self._raw("id2", TASK),
+        ]
+        removed, del_mock, _ = self._clear(_runtime(), raw)
+
+        assert removed == 2
+        del_mock.assert_called_once_with("sess-1", ["id0", "id1"])
+
+    def test_later_non_contiguous_observation_is_kept(self):
+        raw = [
+            self._raw("id0", OBSERVATION),
+            self._raw("id1", TASK),
+            self._raw("id2", OBSERVATION),
+        ]
+        removed, del_mock, _ = self._clear(_runtime(), raw)
+
+        assert removed == 1
+        del_mock.assert_called_once_with("sess-1", ["id0"])
+
+    def test_no_observation_is_a_noop(self):
+        raw = [self._raw("id0", TASK), self._raw("id1", ASSISTANT)]
+        removed, del_mock, warn_mock = self._clear(_runtime(), raw)
+
+        assert removed == 0
+        del_mock.assert_not_called()
+        warn_mock.assert_not_called()
+
+    def test_missing_session_is_a_noop(self):
+        removed, del_mock, _ = self._clear(_runtime(), [])
+        assert removed == 0
+        del_mock.assert_not_called()
+
+    def test_second_call_is_a_noop(self):
+        """After the rows are gone the span is empty, so a repeat removes nothing."""
+        runtime = _runtime()
+        first, del_mock, _ = self._clear(
+            runtime, [self._raw("id0", OBSERVATION), self._raw("id1", TASK)]
+        )
+        assert first == 1
+        del_mock.assert_called_once_with("sess-1", ["id0"])
+
+        second, del_mock_again, _ = self._clear(
+            runtime, [self._raw("id1", TASK)]
+        )
+        assert second == 0
+        del_mock_again.assert_not_called()
+
+    def test_tool_result_with_tool_call_id_is_kept(self):
+        """A tool result that became contiguous must never be cleared."""
+        raw = [
+            self._raw("id0", OBSERVATION),
+            self._raw("id1", TOOL_RESULT_WITH_ID),
+            self._raw("id2", TASK),
+        ]
+        removed, del_mock, _ = self._clear(_runtime(), raw)
+
+        assert removed == 1
+        del_mock.assert_called_once_with("sess-1", ["id0"])
+
+    def test_tool_result_with_null_tool_call_id_is_kept(self):
+        """The key presence is the marker, even when its value is None."""
+        raw = [
+            self._raw("id0", OBSERVATION),
+            self._raw("id1", TOOL_RESULT_WITHOUT_ID),
+            self._raw("id2", TASK),
+        ]
+        removed, del_mock, _ = self._clear(_runtime(), raw)
+
+        assert removed == 1
+        del_mock.assert_called_once_with("sess-1", ["id0"])
+
+    def test_leading_system_row_is_skipped(self):
+        raw = [
+            self._raw("id0", {"role": "system", "content": "sys"}),
+            self._raw("id1", OBSERVATION),
+            self._raw("id2", TASK),
+        ]
+        removed, del_mock, _ = self._clear(_runtime(), raw)
+
+        assert removed == 1
+        del_mock.assert_called_once_with("sess-1", ["id1"])
+
+
+class TestTrimOpeningSpanAtToolResult:
+    """The span end stops before the first row carrying a tool_call_id key."""
+
+    def test_no_tool_result_returns_end(self):
+        messages = [json.dumps(OBSERVATION), json.dumps(OBSERVATION)]
+        assert _runtime()._trim_opening_span_at_tool_result(messages, 0, 2) == 2
+
+    def test_tool_result_trims_at_its_index(self):
+        messages = [
+            json.dumps(OBSERVATION),
+            json.dumps(TOOL_RESULT_WITH_ID),
+            json.dumps(OBSERVATION),
+        ]
+        assert _runtime()._trim_opening_span_at_tool_result(messages, 0, 3) == 1
+
+    def test_null_tool_call_id_still_trims(self):
+        messages = [json.dumps(OBSERVATION), json.dumps(TOOL_RESULT_WITHOUT_ID)]
+        assert _runtime()._trim_opening_span_at_tool_result(messages, 0, 2) == 1
+
+    def test_tool_result_before_start_is_ignored(self):
+        messages = [
+            json.dumps(TOOL_RESULT_WITH_ID),
+            json.dumps(OBSERVATION),
+        ]
+        assert _runtime()._trim_opening_span_at_tool_result(messages, 1, 2) == 2

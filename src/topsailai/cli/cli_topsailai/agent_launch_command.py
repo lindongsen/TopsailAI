@@ -16,6 +16,7 @@ def launcher_command(session_id: str, *, driver: Optional[str] = None,
                      non_interactive: bool = False,
                      task: Optional[str] = None,
                      launcher_driver: Optional[str] = None,
+                     clear_opening_context: bool = False,
                      env_overrides: Optional[Mapping[str, str]] = None) -> list[str]:
     """Build the launcher argv for one fresh launch or resume.
 
@@ -44,6 +45,8 @@ def launcher_command(session_id: str, *, driver: Optional[str] = None,
         command.append("--non-interactive")
     if launcher_driver is not None:
         command.extend(["--driver", launcher_driver])
+    if clear_opening_context:
+        command.append("--clear-opening-context")
     if task is not None:
         command.extend(["--task", task])
     for name in sorted(env_overrides or {}):

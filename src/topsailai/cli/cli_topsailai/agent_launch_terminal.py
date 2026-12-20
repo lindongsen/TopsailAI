@@ -539,7 +539,8 @@ def submit_terminal(folder: str, session_id: str, *, mechanism: str,
                     launcher_driver: Optional[str] = None,
                     non_interactive: bool = False,
                     task: Optional[str] = None,
-                    env_overrides: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+                    env_overrides: Optional[Mapping[str, str]] = None,
+                    clear_opening_context: bool = False) -> dict[str, Any]:
     """Submit one detached terminal-container supervisor and await its record.
 
     *launcher_driver* selects the driver the fresh launcher itself runs, so it
@@ -551,6 +552,7 @@ def submit_terminal(folder: str, session_id: str, *, mechanism: str,
     from cli_topsailai import agent_launch_background as bg
 
     bg._validate_resume_driver(driver)
+    bg._validate_launcher_driver(launcher_driver)
     task_dir = Path(get_topsailai_home()) / "workspace" / "task"
     task_dir.mkdir(parents=True, exist_ok=True)
     log_path = task_dir / f"{log_identity or session_id}.agent-launch.log"
@@ -579,6 +581,8 @@ def submit_terminal(folder: str, session_id: str, *, mechanism: str,
             request["task"] = task
         if env_overrides:
             request["env_overrides"] = dict(env_overrides)
+        if clear_opening_context:
+            request["clear_opening_context"] = True
         if environment is not None:
             request["environment"] = dict(environment)
         write_request(attempt.request_path, request)

@@ -109,6 +109,9 @@ def run_workspace_resume_cli(argv, *, startup_cwd=None) -> int:
     options = {
         "agent_mode": args.agent_mode or ("raw" if args.background else "dtach"),
         "background": args.background,
+        # A resume replaces the session's opening observation instead of
+        # duplicating it, so the launcher injects its fresh context once.
+        "clear_opening_context": True,
     }
     if args.driver is not None:
         options["driver"] = args.driver
