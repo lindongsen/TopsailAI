@@ -286,6 +286,59 @@ def _handle_search(args) -> int:
     )
 
 
+def _handle_input_history(args) -> int:
+    """Query the JSONL session input history with optional filters."""
+    from cli_topsailai.input_history import (
+        query_input_history,
+        resolve_input_history_limit,
+    )
+    from cli_topsailai.paths import get_topsailai_home
+
+    session_id = getattr(args, "session", None)
+    keyword = getattr(args, "keyword", None)
+    offset = getattr(args, "offset", 0) or 0
+    if offset < 0:
+        raise SessionUsageError("Offset must not be negative")
+    limit = getattr(args, "limit", None)
+    if limit is None:
+        limit = resolve_input_history_limit()
+    elif limit <= 0:
+        raise SessionUsageError("Limit must be positive")
+    home = getattr(args, "home", None) or get_topsailai_home()
+    entries = query_input_history(
+        home,
+        session_id=session_id,
+        keyword=keyword,
+        limit=limit,
+        offset=offset,
+    )
+    if getattr(args, "json", False):
+        document = {
+            "ok": True,
+            "exit_code": 0,
+            "action": "input-history",
+            "session_id": session_id,
+            "keyword": keyword,
+            "limit": limit,
+            "offset": offset,
+            "entry_count": len(entries),
+            "entries": entries,
+            "error_code": None,
+            "message": None,
+        }
+        print(json.dumps(document, ensure_ascii=True))
+        return 0
+    if not entries:
+        print("No input history entries found.")
+        return 0
+    for entry in entries:
+        ts = entry.get("ts") or "-"
+        entry_session = entry.get("session_id") or "-"
+        text = str(entry.get("text") or "")
+        print(f"{ts}  {entry_session}  {text}")
+    return 0
+
+
 def _handle_add_msg(args) -> int:
     """Append one persistent user-to-agent message to a session."""
     message = args.message
@@ -489,6 +542,7 @@ def build_parser() -> SessionParser:
             "  topsailai session history 20261107021807 --max-chars 200\n"
             "  topsailai session history 20261107021807 --json\n"
             "  topsailai session search 20261107021807 timeout\n"
+            "  topsailai session input-history --session 20261107021807 --json\n"
             "  topsailai session add-msg 20261107021807 -m 'please retry'\n"
             "  topsailai session clear-opening-context 20261107021807 --json\n"
             "  topsailai session delete 20261107021807 2175537\n\n"
@@ -589,6 +643,42 @@ def build_parser() -> SessionParser:
     search_parser.add_argument("keyword", metavar="KEYWORD",
                                help="the keyword to search for")
 
+    input_history_parser = subparsers.add_parser(
+        "input-history",
+        help="query the JSONL input history of interactive input",
+        description=(
+            "Query the JSONL input history stored in TOPSAILAI_HOME. Entries "
+            "are returned newest first. The default result limit is "
+            "TOPSAILAI_CLI_INPUT_HISTORY_LIMIT (1000 when unset), not the "
+            "core history-loading default."
+        ),
+    )
+    input_history_parser.add_argument(
+        "--session", dest="session", action=UniqueValue,
+        default=argparse.SUPPRESS,
+        help="only include entries recorded for this session identifier",
+    )
+    input_history_parser.add_argument(
+        "--keyword", dest="keyword", action=UniqueValue,
+        default=argparse.SUPPRESS,
+        help="only include entries whose text contains this keyword (case-insensitive)",
+    )
+    input_history_parser.add_argument(
+        "--limit", type=int, action=UniqueValue,
+        default=argparse.SUPPRESS,
+        help=("return at most N entries (default: "
+              "TOPSAILAI_CLI_INPUT_HISTORY_LIMIT, or 1000)"),
+    )
+    input_history_parser.add_argument(
+        "--offset", type=int, action=UniqueValue,
+        default=argparse.SUPPRESS,
+        help="skip the first N matching entries before applying the limit",
+    )
+    input_history_parser.add_argument("--json", action="store_true", help=_JSON_HELP)
+    input_history_parser.add_argument("--home", dest="home", action=UniqueValue,
+                                      default=argparse.SUPPRESS,
+                                      help="override the TOPSAILAI_HOME directory")
+
     add_msg_parser = subparsers.add_parser(
         "add-msg", help="append one persistent message to a session",
         description=(
@@ -643,6 +733,7 @@ _HANDLERS = {
     "status": _handle_status,
     "history": _handle_history,
     "search": _handle_search,
+    "input-history": _handle_input_history,
     "add-msg": _handle_add_msg,
     "clear-opening-context": _handle_clear_opening_context,
     "delete": _handle_delete,

@@ -39,8 +39,8 @@ class TestParser:
 
     def test_all_actions_registered(self):
         assert set(cli._HANDLERS) == {
-            "info", "list", "status", "history", "search", "add-msg", "delete",
-            "clear-opening-context",
+            "info", "list", "status", "history", "search", "input-history",
+            "add-msg", "delete", "clear-opening-context",
         }
 
     def test_parser_accepts_every_action(self):

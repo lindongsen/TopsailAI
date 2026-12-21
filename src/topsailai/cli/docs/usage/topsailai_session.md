@@ -44,6 +44,7 @@ and exit with status 0.
 | `status <SESSION_ID>` | Report the lock-based `idle` or `processing` state of one session. |
 | `history <SESSION_ID> [--max-chars N] [--json]` | Print the stored context messages of one session. |
 | `search <SESSION_ID> <KEYWORD>` | Search one session's context by keyword. |
+| `input-history [OPTIONS]` | Query the JSONL input history stored in `TOPSAILAI_HOME`. |
 | `add-msg <SESSION_ID> -m <TEXT>` | Append one persistent user-to-agent message to a session. |
 | `clear-opening-context <SESSION_ID>` | Delete the leading contiguous startup-observation messages of a session. |
 | `delete <SESSION_ID> <PID>` | Delete exactly one invalid session stdout file. |
@@ -140,6 +141,28 @@ topsailai session search 20261107021807 timeout
 This invokes the registered `/ctx.search` instruction, which runs one agent
 turn. It is not a read-only database query.
 
+### `input-history`
+
+```bash
+topsailai session input-history
+topsailai session input-history --session 20261107021807 --json
+topsailai session input-history --keyword timeout --limit 20
+```
+
+Options: `--session <SESSION_ID>`, `--keyword <TEXT>`, `--limit <N>`,
+`--offset <N>`, `--json`, `--home <path>`.
+
+Reads `{TOPSAILAI_HOME}/.input_history.jsonl` line by line and returns the
+matching entries **newest first**. `--session` matches the recorded
+`session_id` exactly; `--keyword` matches `text` case-insensitively; `--offset`
+skips the newest N matches and `--limit` caps the returned matches, so the
+window is selected after filtering.
+
+The default limit is **1000**. It is a query limit, not the core
+`TOPSAILAI_HISTORY_LOAD_MAX_ENTRIES` loading default (100), which this action
+does not use. A missing history file is an empty result with exit status `0`,
+not an error.
+
 ### `add-msg`
 
 ```bash
@@ -221,20 +244,26 @@ log goes to stderr so stdout stays machine-parseable.
 For a temporary session, pass the display sentinel `(temp)`; it is translated to
 the on-disk prefix `topsailai`.
 
+## Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TOPSAILAI_CLI_INPUT_HISTORY_LIMIT` | `1000` | Default maximum number of entries `topsailai session input-history` returns. Unset or empty selects `1000`; a non-empty value that is not a positive integer logs one warning to stderr and selects `1000`. An explicit `--limit` overrides it. |
+
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Success. |
 | 1 | `history` only: the stored messages could not be read, or the retrieval command returned an unusable document. `clear-opening-context` only: the opening observation could not be cleared. |
-| 2 | Usage error: unknown action, missing or invalid argument, conflicting repeated option, empty message. |
+| 2 | Usage error: unknown action, missing or invalid argument, conflicting repeated option, empty message, non-positive `input-history` limit or negative offset. |
 | 3 | `history` only: the session does not exist (`session_not_found`). `delete` only: the target is not a deletable invalid stdout (`target_not_found`, `target_alive`, `target_identity_unavailable`, `file_in_use`). |
 | 4 | `delete` only: the file exists and is invalid, but removal failed. |
 | 127 | A required child command is not installed. |
 
 ## JSON output
 
-`info`, `list`, `status`, `history`, `add-msg`, `clear-opening-context` and `delete` accept `--json`.
+`info`, `list`, `status`, `history`, `input-history`, `add-msg`, `clear-opening-context` and `delete` accept `--json`.
 
 `delete` and `status` emit one JSON object:
 
@@ -284,6 +313,30 @@ read with `ok` true, an empty `messages` array, and `message_count` `0`, so a
 caller can always tell "this session is empty" from "this session was never
 created".
 
+`input-history` emits one JSON object whose `entries` is the matching entry array,
+newest first:
+
+```json
+{
+  "ok": true,
+  "exit_code": 0,
+  "action": "input-history",
+  "session_id": "20261107021807",
+  "keyword": null,
+  "limit": 1000,
+  "offset": 0,
+  "entry_count": 1,
+  "entries": [
+    {"ts": "2026-12-21T14:34:00+0800", "session_id": "20261107021807", "text": "yes"}
+  ],
+  "error_code": null,
+  "message": null
+}
+```
+
+`limit` reports the effective limit after the environment variable and
+`--limit` are resolved, so a caller can see which limit produced `entry_count`.
+
 ## Relationship to session scope
 
 | Session-scope command | Non-interactive equivalent |
@@ -313,3 +366,7 @@ equivalent here by design.
   command.
 - `delete` is a filesystem operation on the task directory. It is not a
   security boundary against a hostile task directory or other local users.
+- `input-history` reads the JSONL file streaming and keeps only the requested
+  window, so its cost does not grow with the file size. It does not use the core
+  `TOPSAILAI_HISTORY_LOAD_MAX_ENTRIES` loading default (100); the query default
+  is `1000` from `TOPSAILAI_CLI_INPUT_HISTORY_LIMIT`.
