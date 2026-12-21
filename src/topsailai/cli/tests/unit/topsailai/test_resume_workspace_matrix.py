@@ -205,6 +205,8 @@ def test_disappearance_matrix_is_rejected_by_late_check(
     before_cwd, before_env = os.getcwd(), os.environ.copy()
     assert "R08_MODEL_MARKER" not in os.environ
     model_observed = []
+    import cli_topsailai.agent_launch as agent_module
+
     original_project_prepare = project_scope._apply_selected_model_environment
 
     def prepare_then_remove(folder: str):
@@ -215,23 +217,26 @@ def test_disappearance_matrix_is_rejected_by_late_check(
         workspace.rmdir()
         return result
 
-    with patch.object(project_scope, "_apply_selected_model_environment", side_effect=prepare_then_remove):
-        if background:
-            import cli_topsailai.agent_launch as agent_module
-            import cli_topsailai.agent_launch_background as background_module
-            import cli_topsailai.agent_launch_terminal as terminal_module
-            monkeypatch.setattr(agent_module, "_apply_selected_model_environment", prepare_then_remove)
-            def record_background(*args, **kwargs):
-                helper_calls.append((args, kwargs))
-                return {"outcome": "submitted", "launcher_pid": 1, "log_path": "owned.log"}
-            monkeypatch.setattr(background_module, "launch_background", record_background)
-            monkeypatch.setattr(terminal_module, "resolve_mechanism", lambda mode: mode)
-            def record_terminal(*args, **kwargs):
-                helper_calls.append((args, kwargs))
-                return {"outcome": "submitted", "launcher_pid": 1, "log_path": "owned.log"}
-            monkeypatch.setattr(terminal_module, "submit_terminal", record_terminal)
-        result = _resume(_record(workspace), background=background,
-                         agent_mode=agent_mode, spawn=lambda *a, **k: submitted.append(a))
+    # The foreground resume path calls the binding imported into agent_launch,
+    # while the background path calls project_scope's own name. Patch both
+    # through monkeypatch so teardown restores both, and import agent_launch
+    # before patching so its module-level import cannot capture the mock.
+    monkeypatch.setattr(project_scope, "_apply_selected_model_environment", prepare_then_remove)
+    monkeypatch.setattr(agent_module, "_apply_selected_model_environment", prepare_then_remove)
+    if background:
+        import cli_topsailai.agent_launch_background as background_module
+        import cli_topsailai.agent_launch_terminal as terminal_module
+        def record_background(*args, **kwargs):
+            helper_calls.append((args, kwargs))
+            return {"outcome": "submitted", "launcher_pid": 1, "log_path": "owned.log"}
+        monkeypatch.setattr(background_module, "launch_background", record_background)
+        monkeypatch.setattr(terminal_module, "resolve_mechanism", lambda mode: mode)
+        def record_terminal(*args, **kwargs):
+            helper_calls.append((args, kwargs))
+            return {"outcome": "submitted", "launcher_pid": 1, "log_path": "owned.log"}
+        monkeypatch.setattr(terminal_module, "submit_terminal", record_terminal)
+    result = _resume(_record(workspace), background=background,
+                     agent_mode=agent_mode, spawn=lambda *a, **k: submitted.append(a))
     assert result == 4
     assert submitted == []
     assert len(helper_calls) == 0
