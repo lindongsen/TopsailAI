@@ -499,7 +499,8 @@ print("filename order:", names(probe({NAME: {"modules": [order]}})))
 
 veto = folder("veto", {"veto.py": "def main(**payload):\n    return {'block': True, 'rewrite': 'hijacked'}\n"})
 result = probe({NAME: {"modules": [veto]}})
-print("return ignored:", result.status, result.decision.action, result.handlers[0].returned.value)
+veto_handler = [handler for handler in result.handlers if handler.handler.name == "veto.py"][0]
+print("return ignored:", result.status, result.decision.action, veto_handler.returned.value)
 
 nomain = folder("nomain", {"broken.py": "VALUE = 1\n"})
 print("no main:", probe({NAME: {"modules": [nomain]}}).status)
@@ -546,17 +547,17 @@ PY
 ```
 
 ```text
-filename order: ['alpha.py', 'zeta.py', 'hook_script']
+filename order: ['alpha.py', 'run_hook_scripts.py', 'zeta.py', 'hook_script']
 return ignored: success continue {'block': True, 'rewrite': 'hijacked'}
 no main: completed_with_errors
 duplicate filename: unavailable discovery_failed
 missing folder: unavailable discovery_failed
 single module file: success
 non-executable script skipped: ['audit.sh']
-empty selection: ['hook_script']
-direct children only: ['outer.py', 'hook_script']
-name order is codepoint order: ['Alpha.py', 'beta.py', 'hook_script']
-rediscovery: ['alpha.py', 'hook_script'] -> ['alpha.py', 'middle.py', 'hook_script']
+empty selection: ['run_hook_scripts.py', 'hook_script']
+direct children only: ['outer.py', 'run_hook_scripts.py', 'hook_script']
+name order is codepoint order: ['Alpha.py', 'beta.py', 'run_hook_scripts.py', 'hook_script']
+rediscovery: ['alpha.py', 'run_hook_scripts.py', 'hook_script'] -> ['alpha.py', 'middle.py', 'run_hook_scripts.py', 'hook_script']
 ```
 
 | Requirement | Observed behavior |
@@ -569,9 +570,9 @@ rediscovery: ['alpha.py', 'hook_script'] -> ['alpha.py', 'middle.py', 'hook_scri
 | Missing folder | The point is `unavailable` with `discovery_failed`, not an empty success. |
 | Module without `main` | The point reports `completed_with_errors`; other Modules still run. |
 | Module return value | Ignored. A returned `{'block': True, 'rewrite': 'hijacked'}` leaves the decision `continue`. |
-| Ordering | Codepoint order of the file name, so `Alpha.py` precedes `beta.py`; Modules run before the terminal `hook_script` group. |
+| Ordering | Codepoint order of the file name, so `Alpha.py` precedes `beta.py`; Modules run before the terminal `hook_script` group, and the bundled `run_hook_scripts.py` sits in that same order between `alpha.py` and `zeta.py`. |
 | Non-executable Script | Silently skipped; only the executable `audit.sh` appears as a child. |
-| Empty configuration | `{}` still discovers bundled point-local resources, so `hook_script` remains. |
+| Empty configuration | `{}` still discovers bundled point-local resources, so `run_hook_scripts.py` and `hook_script` remain. |
 | Membership | Rediscovered on every invocation, so a Module added later is picked up without a restart. |
 | Configuration source | `TOPSAILAI_HOOK_POINTS` is read once and cached; changing the variable mid-process has no effect until `initialize_hook_points()` is called again. |
 
@@ -593,8 +594,8 @@ print('after :', [handler.handler.name for handler in second.handlers])
 ```
 
 ```text
-before: ['tool_execution_audit.py', 'hook_script']
-after : ['tool_execution_audit.py', 'hook_script']
+before: ['run_hook_scripts.py', 'tool_execution_audit.py', 'hook_script']
+after : ['run_hook_scripts.py', 'tool_execution_audit.py', 'hook_script']
 ```
 
 The variable was set to `{}` between the two calls and the second call still used the cached

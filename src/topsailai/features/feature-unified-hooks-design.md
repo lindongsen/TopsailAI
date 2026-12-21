@@ -89,8 +89,15 @@ over 512 characters, lists over 32 items and mappings over 32 keys become
 `<truncated>`, nesting deeper than three levels and non-JSON values become a
 `<ClassName>` marker, and the whole mapping stops at 8192 encoded bytes. Key
 names themselves can disclose sensitive metadata; Modules must not log or retain
-payloads indiscriminately. Scripts receive no arguments and empty stdin. No
-bundled plugins or new environment variables exist.
+payloads indiscriminately. A Script child receives no arguments and its stdin is
+closed, so each point bundles one `run_hook_scripts.py` Module that exports the
+payload to operator-configured scripts through the environment: the operator sets
+`TOPSAILAI_HOOK_SCRIPTS_{BEFORE,AFTER,ERROR}_TOOL_EXECUTE` and the script reads
+`TOPSAILAI_TOOL_NAME`, `TOPSAILAI_TOOL_ARGUMENT_COUNT`,
+`TOPSAILAI_TOOL_ARGUMENT_VALUES`, `TOPSAILAI_TOOL_DURATION_SEC` (after only) and
+`TOPSAILAI_TOOL_ERROR_CATEGORY` (error only). Values come from the already-masked
+payload and `hook_tool` applies one byte budget; an unset variable spawns no child
+process and a script failure is logged, never blocking the tool call.
 
 Returns are ignored: no veto, rewrite, approval bypass or message mutation is
 supported. Ordinary observation/preparation failures are logged and isolated;

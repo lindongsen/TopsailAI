@@ -45,8 +45,19 @@ items and mappings over 32 keys are replaced by `<truncated>`, nesting deeper
 than three levels and non-JSON values are replaced by a `<ClassName>` marker, and
 the whole mapping stops at 8192 encoded bytes. Key names themselves can disclose
 sensitive metadata; Modules must not log or retain payloads indiscriminately.
-Scripts receive no arguments and empty stdin. No bundled plugins or new
-environment variables exist.
+A Script child receives no arguments and its stdin is closed, so each point bundles one
+`run_hook_scripts.py` Module that hands the payload to operator-configured scripts
+through the environment. Set `TOPSAILAI_HOOK_SCRIPTS_BEFORE_TOOL_EXECUTE`,
+`TOPSAILAI_HOOK_SCRIPTS_AFTER_TOOL_EXECUTE`, or
+`TOPSAILAI_HOOK_SCRIPTS_ERROR_TOOL_EXECUTE` to the same
+`"{script_file} {cmd_options};"` form used by the other hook-script variables, and a
+script reads `TOPSAILAI_TOOL_NAME`, `TOPSAILAI_TOOL_ARGUMENT_COUNT`,
+`TOPSAILAI_TOOL_ARGUMENT_VALUES` (compact JSON of the bounded, redacted mapping),
+`TOPSAILAI_TOOL_DURATION_SEC` (after only), and `TOPSAILAI_TOOL_ERROR_CATEGORY` (error
+only). Every value is serialized from the already-masked payload and `hook_tool` applies
+one byte budget, so a credential key stays `***` and an oversized value is truncated. An
+unset variable spawns no child process. The bridge is observation only: a script failure
+is logged and never blocks the tool call.
 
 Returns are ignored: no veto, rewrite, approval bypass or message mutation is
 supported. Ordinary observation/preparation failures are logged and isolated;

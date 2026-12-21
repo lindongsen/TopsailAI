@@ -1,6 +1,6 @@
 """Tool execution observation entry. Author: DawsonLin."""
 
-from topsailai.hooks.points.aibase.before_tool_execute.point import NAME
+from topsailai.hooks.points.aibase.before_tool_execute.point import NAME, POINT
 
 
 def hook__aibase__before__tool_execute(**payload):
@@ -10,4 +10,4 @@ def hook__aibase__before__tool_execute(**payload):
     return invoke_hook_point(NAME, **payload)
 
 
-__all__ = ["NAME", "hook__aibase__before__tool_execute"]
+__all__ = ["NAME", "POINT", "hook__aibase__before__tool_execute"]

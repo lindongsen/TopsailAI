@@ -438,6 +438,9 @@ The configuration file maps Hook names to `enabled` and exactly one of `scripts`
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE` | `""` | Scripts to run before one complete-message input is read. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The prompt text is available to each script as `TOPSAILAI_INPUT_TIPS`. A script failure is logged and never blocks input. |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES` | `""` | Scripts to run before one yes/no confirmation is read. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The prompt text is available to each script as `TOPSAILAI_INPUT_TIPS`. A script failure is logged and never blocks the confirmation. |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION` | `""` | Scripts to run before one human-decision prompt is read. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The prompt text is available to each script as `TOPSAILAI_INPUT_TIPS`. A script failure is logged and never blocks the decision. |
+| `TOPSAILAI_HOOK_SCRIPTS_BEFORE_TOOL_EXECUTE` | `""` | Scripts to run before one tool body executes. Format: `"{script_file} {cmd_options};"`. Each script runs as an isolated child process with the same `timeout` and `env_keys` options as the post-final-answer scripts. The bounded payload reaches each script as `TOPSAILAI_TOOL_NAME`, `TOPSAILAI_TOOL_ARGUMENT_COUNT` and `TOPSAILAI_TOOL_ARGUMENT_VALUES` (compact JSON of the redacted mapping). A script failure is logged and never blocks the tool call. |
+| `TOPSAILAI_HOOK_SCRIPTS_AFTER_TOOL_EXECUTE` | `""` | Scripts to run after one tool body returns normally. Same form and script environment as `TOPSAILAI_HOOK_SCRIPTS_BEFORE_TOOL_EXECUTE`, plus `TOPSAILAI_TOOL_DURATION_SEC`. A script failure is logged and never blocks the tool call. |
+| `TOPSAILAI_HOOK_SCRIPTS_ERROR_TOOL_EXECUTE` | `""` | Scripts to run after one tool body raises an ordinary exception. Same form and script environment as `TOPSAILAI_HOOK_SCRIPTS_BEFORE_TOOL_EXECUTE`, plus `TOPSAILAI_TOOL_ERROR_CATEGORY` (exception class name). A script failure is logged and never blocks the error handling. |
 | `TOPSAILAI_HOOK_SCRIPTS_MEMORY_WRITE` | `""` | Legacy scripts called after successful memory create or update operations, after in-process hooks. Format: `"{script_file} {cmd_options};"`. |
 | `TOPSAILAI_MEMORY_SYNC_HOOKS` | `""` | JSON object keyed by `create`/`update`; each binding supports `script`, `timeout` (default `300`), `enabled`, and `env_keys`. Empty or invalid JSON disables sync hooks; unknown events including `delete` are ignored. Consumer script paths should be absolute so dispatch does not depend on the process working directory. Coexists with `TOPSAILAI_HOOK_SCRIPTS_MEMORY_WRITE`. |
 
@@ -514,6 +517,11 @@ These variables are for runtime use only and should not be set manually.
 |----------|---------|-------------|
 | `TOPSAILAI_FINAL_ANSWER` | `""` | Runtime only. Final answer placeholder. Do not set manually. |
 | `TOPSAILAI_INPUT_TIPS` | `""` | Runtime only. Prompt text of the input being requested, exported to before-input scripts. Do not set manually. |
+| `TOPSAILAI_TOOL_NAME` | `""` | Runtime only. Tool name of the call being observed, exported to tool-execute hook scripts. |
+| `TOPSAILAI_TOOL_ARGUMENT_COUNT` | `""` | Runtime only. Number of arguments passed to the observed tool, exported to tool-execute hook scripts. |
+| `TOPSAILAI_TOOL_ARGUMENT_VALUES` | `"{}"` | Runtime only. Compact JSON of the bounded, redacted argument mapping of the observed call, exported to tool-execute hook scripts. |
+| `TOPSAILAI_TOOL_DURATION_SEC` | `""` | Runtime only. Tool execution duration in seconds, exported to after-tool-execute hook scripts. |
+| `TOPSAILAI_TOOL_ERROR_CATEGORY` | `""` | Runtime only. Exception class name raised by the tool, exported to error-tool-execute hook scripts. |
 
 ## Observation Configuration
 
