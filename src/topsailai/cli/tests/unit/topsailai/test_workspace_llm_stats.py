@@ -248,3 +248,68 @@ def test_workspace_list_parser_accepts_no_color():
     args = core._build_parser().parse_args(["workspace", "list", "--no-color"])
 
     assert args.no_color is True
+
+
+def test_llm_summary_line_sums_rate_and_keeps_worst_p95():
+    """The summary sums the rate and reports the worst p95 instead of an average.
+
+    A p95 is a per-process quantile, so the mean of several p95 values is not a
+    quantile of anything; the summary therefore carries the highest value and
+    labels it p95max. A component no row measured is omitted instead of zero.
+    """
+    rows = [
+        {"llm_metrics": (3, 18.2)},
+        {"llm_metrics": (10, 37.0)},
+        {"llm_metrics": (None, None)},
+    ]
+    assert formatting._llm_summary_line(rows) == "LLM(rpm=13,p95max=37.0s)"
+    assert formatting._llm_summary_line([{"llm_metrics": (None, None)}]) == ""
+    assert formatting._llm_summary_line([{"llm_metrics": (4, None)}]) == (
+        "LLM(rpm=4)"
+    )
+    assert formatting._llm_summary_line([{"llm_metrics": (None, 0.5)}]) == (
+        "LLM(p95max=0.5s)"
+    )
+
+
+def test_workspace_table_prints_llm_summary_below_the_table(capsys):
+    """The summary is a dim line after the footer, never part of the header."""
+    item = row()
+    item["ctime"] = 1
+    item["workspace_status"] = "running"
+    bundle = available_bundle(rpm=3, p95=18.2).response["result"]
+    second = row(session_id="other", pid=456)
+    second["ctime"] = 1
+    second["workspace_status"] = "running"
+    other_bundle = available_bundle(rpm=10, p95=37.0).response["result"]
+
+    formatting.print_table(
+        [item, second],
+        agent_stats_by_filename={
+            item["filename"]: bundle, second["filename"]: other_bundle,
+        },
+    )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == (
+        f"{formatting.Colors.DIM}LLM(rpm=13,p95max=37.0s)"
+        f"{formatting.Colors.RESET}"
+    )
+    assert "(Total: 2)" in lines[-2]
+    header = next(line for line in lines if "Session Name" in line)
+    assert "LLM" in header
+    assert "rpm=" not in header
+    assert "LLM(rpm=" not in "\n".join(lines[:-1])
+
+
+def test_workspace_table_prints_no_llm_summary_without_measurements(capsys):
+    """No row measured a statistic, so the summary line stays absent."""
+    item = row()
+    item["ctime"] = 1
+    formatting.print_table([item], agent_stats_by_filename={})
+
+    output = capsys.readouterr().out
+    assert "LLM(rpm=" not in output
+    assert output.splitlines()[-1].endswith(
+        f"{formatting.Colors.DIM}(Total: 1){formatting.Colors.RESET}"
+    )

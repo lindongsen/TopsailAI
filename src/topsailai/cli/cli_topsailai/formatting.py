@@ -281,27 +281,38 @@ def _failure_metric(value: object) -> int:
     return value
 
 
+def _llm_stat_metrics(agent_stats: object) -> tuple:
+    """Return the validated (rpm, p95_seconds) pair of one live-stat bundle.
+
+    A component the provider did not measure is None, so a caller can omit it
+    instead of printing a zero nobody measured.
+    """
+    if not isinstance(agent_stats, dict):
+        return (None, None)
+    snapshot = agent_stats.get("llm_request_stat")
+    if not isinstance(snapshot, dict) or snapshot.get("state") != "available":
+        return (None, None)
+    rpm = snapshot.get("requests_per_minute")
+    if (isinstance(rpm, bool) or not isinstance(rpm, (int, float))
+            or not math.isfinite(rpm) or rpm < 0):
+        return (None, None)
+    p95 = snapshot.get("request_duration_p95_sec")
+    if p95 is not None and (isinstance(p95, bool)
+                            or not isinstance(p95, (int, float))
+                            or not math.isfinite(p95) or p95 < 0):
+        return (None, None)
+    return (rpm, p95)
+
+
 def _llm_stat_display(agent_stats: object) -> str:
     """Format one ANSI-free LLM cell from a complete live-stat bundle."""
-    if not isinstance(agent_stats, dict):
+    rpm, p95 = _llm_stat_metrics(agent_stats)
+    if rpm is None:
         return "-"
     snapshot = agent_stats.get("llm_request_stat")
     tool_snapshot = agent_stats.get("tool_stat")
-    if not isinstance(snapshot, dict) or snapshot.get("state") != "available":
-        return "-"
-    rpm = snapshot.get("requests_per_minute")
-    p95 = snapshot.get("request_duration_p95_sec")
-    if (isinstance(rpm, bool) or not isinstance(rpm, (int, float))
-            or not math.isfinite(rpm) or rpm < 0):
-        return "-"
     rpm_text = f"{rpm:g}/m"
-    if p95 is None:
-        base = f"{rpm_text} -"
-    elif (isinstance(p95, bool) or not isinstance(p95, (int, float))
-            or not math.isfinite(p95) or p95 < 0):
-        return "-"
-    else:
-        base = f"{rpm_text} {p95:.0f}s"
+    base = f"{rpm_text} -" if p95 is None else f"{rpm_text} {p95:.0f}s"
 
     request_failures = _failure_metric(snapshot.get("request_failures_5m"))
     content_mistakes = _failure_metric(snapshot.get("content_mistakes_5m"))
@@ -313,6 +324,40 @@ def _llm_stat_display(agent_stats: object) -> str:
     return (
         f"{base} ERR/5m:{request_failures},{tool_failures},{content_mistakes}"
     )
+
+
+def _llm_summary_line(rows: List[dict]) -> str:
+    """Aggregate the LLM column into one summary line below the table.
+
+    The request rate is summed because rates are additive. The p95 is the
+    highest session value rather than the average: a p95 is a per-process
+    quantile, so the mean of several p95 values is not a quantile of anything
+    and would describe a latency no session measured. It is labelled p95max so
+    the value cannot be read as an average. A component no row measured is
+    omitted instead of being reported as zero.
+
+    One decimal second is kept here, the same precision the agent cluster
+    command uses, so a measured sub-second p95 is not rounded to "0s" and both
+    commands print the same summary text.
+    """
+    rate_total = 0
+    rate_measured = False
+    p95_max = None
+    for row in rows:
+        rpm, p95 = row.get("llm_metrics") or (None, None)
+        if rpm is not None:
+            rate_total += rpm
+            rate_measured = True
+        if p95 is not None and (p95_max is None or p95 > p95_max):
+            p95_max = p95
+    parts = []
+    if rate_measured:
+        parts.append(f"rpm={rate_total:g}")
+    if p95_max is not None:
+        parts.append(f"p95max={p95_max:.1f}s")
+    if not parts:
+        return ""
+    return f"LLM({','.join(parts)})"
 
 
 def _render_llm_cell(value: str, width: int, row_color: str) -> str:
@@ -369,6 +414,9 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
                 "status": status_str,
                 "driver": _driver_display(observation),
                 "llm": _llm_stat_display(
+                    agent_stats_by_filename.get(file_info.get("filename"))
+                ),
+                "llm_metrics": _llm_stat_metrics(
                     agent_stats_by_filename.get(file_info.get("filename"))
                 ),
                 "created": format_timestamp(file_info["ctime"]),
@@ -452,6 +500,9 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         f"{Colors.YELLOW}● Inputting{Colors.RESET}  "
         f"{Colors.DIM}(Total: {len(files)}){Colors.RESET}"
     )
+    summary = _llm_summary_line(rows)
+    if summary:
+        print(f"{Colors.DIM}{summary}{Colors.RESET}")
 
 
 def format_file_table(files: List[dict]) -> str:
