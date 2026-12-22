@@ -250,26 +250,51 @@ def test_workspace_list_parser_accepts_no_color():
     assert args.no_color is True
 
 
-def test_llm_summary_line_sums_rate_and_keeps_worst_p95():
-    """The summary sums the rate and reports the worst p95 instead of an average.
+def test_llm_summary_line_sums_rate_and_reports_p95_avg_max_min():
+    """The summary sums the running rates and reports running p95 avg/max/min.
 
-    A p95 is a per-process quantile, so the mean of several p95 values is not a
-    quantile of anything; the summary therefore carries the highest value and
-    labels it p95max. A component no row measured is omitted instead of zero.
+    The p95 values feed an arithmetic mean so the spread of the individual rows
+    stays visible through the max and min beside it. Durations print as whole
+    seconds, so the display rounds while the measured value keeps its precision.
+    A component no running row measured is omitted instead of zero.
     """
     rows = [
-        {"llm_metrics": (3, 18.2)},
-        {"llm_metrics": (10, 37.0)},
-        {"llm_metrics": (None, None)},
+        {"llm_metrics": (3, 18.2), "llm_running": True},
+        {"llm_metrics": (10, 37.0), "llm_running": True},
+        {"llm_metrics": (None, None), "llm_running": True},
     ]
-    assert formatting._llm_summary_line(rows) == "LLM(rpm=13,p95max=37.0s)"
-    assert formatting._llm_summary_line([{"llm_metrics": (None, None)}]) == ""
-    assert formatting._llm_summary_line([{"llm_metrics": (4, None)}]) == (
-        "LLM(rpm=4)"
+    assert formatting._llm_summary_line(rows) == (
+        "LLM(rpm=13,p95avg=28s,p95max=37s,p95min=18s)"
     )
-    assert formatting._llm_summary_line([{"llm_metrics": (None, 0.5)}]) == (
-        "LLM(p95max=0.5s)"
+    assert formatting._llm_summary_line(
+        [{"llm_metrics": (None, None), "llm_running": True}]
+    ) == ""
+    assert formatting._llm_summary_line(
+        [{"llm_metrics": (4, None), "llm_running": True}]
+    ) == "LLM(rpm=4)"
+    assert formatting._llm_summary_line(
+        [{"llm_metrics": (None, 0.5), "llm_running": True}]
+    ) == "LLM(p95avg=0s,p95max=0s,p95min=0s)"
+
+
+def test_llm_summary_line_counts_only_running_rows():
+    """A row that is not running contributes neither rate nor p95.
+
+    Its last measured value would describe a process that is no longer issuing
+    model requests, so a stopped or input-waiting row never enters the summary.
+    """
+    rows = [
+        {"llm_metrics": (3, 18.2), "llm_running": True},
+        {"llm_metrics": (10, 37.0), "llm_running": True},
+        {"llm_metrics": (50, 90.0), "llm_running": False},
+        {"llm_metrics": (7, 1.0), "llm_running": False},
+    ]
+    assert formatting._llm_summary_line(rows) == (
+        "LLM(rpm=13,p95avg=28s,p95max=37s,p95min=18s)"
     )
+    assert formatting._llm_summary_line(
+        [{"llm_metrics": (9, 9.0), "llm_running": False}]
+    ) == ""
 
 
 def test_workspace_table_prints_llm_summary_below_the_table(capsys):
@@ -292,7 +317,7 @@ def test_workspace_table_prints_llm_summary_below_the_table(capsys):
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[-1] == (
-        f"{formatting.Colors.DIM}LLM(rpm=13,p95max=37.0s)"
+        f"{formatting.Colors.DIM}LLM(rpm=13,p95avg=28s,p95max=37s,p95min=18s)"
         f"{formatting.Colors.RESET}"
     )
     assert "(Total: 2)" in lines[-2]
@@ -307,6 +332,48 @@ def test_workspace_table_prints_no_llm_summary_without_measurements(capsys):
     item = row()
     item["ctime"] = 1
     formatting.print_table([item], agent_stats_by_filename={})
+
+    output = capsys.readouterr().out
+    assert "LLM(rpm=" not in output
+    assert output.splitlines()[-1].endswith(
+        f"{formatting.Colors.DIM}(Total: 1){formatting.Colors.RESET}"
+    )
+
+
+def test_workspace_table_summary_excludes_non_running_rows(capsys):
+    """Only running rows feed the summary, so an idle or input row never counts."""
+    running = row(session_id="live", pid=123)
+    running["ctime"] = 1
+    running["workspace_status"] = "running"
+    running_bundle = available_bundle(rpm=3, p95=18.2).response["result"]
+    waiting = row(session_id="wait", pid=456)
+    waiting["ctime"] = 2
+    waiting["workspace_status"] = "input"
+    waiting_bundle = available_bundle(rpm=50, p95=90.0).response["result"]
+
+    formatting.print_table(
+        [running, waiting],
+        agent_stats_by_filename={
+            running["filename"]: running_bundle,
+            waiting["filename"]: waiting_bundle,
+        },
+    )
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == (
+        f"{formatting.Colors.DIM}LLM(rpm=3,p95avg=18s,p95max=18s,p95min=18s)"
+        f"{formatting.Colors.RESET}"
+    )
+
+
+def test_workspace_table_prints_no_llm_summary_when_no_row_is_running(capsys):
+    """A measured snapshot on a stopped row alone must not print a summary."""
+    item = row()
+    item["ctime"] = 1
+    item["workspace_status"] = "input"
+    bundle = available_bundle(rpm=3, p95=18.2).response["result"]
+
+    formatting.print_table([item], agent_stats_by_filename={item["filename"]: bundle})
 
     output = capsys.readouterr().out
     assert "LLM(rpm=" not in output

@@ -329,32 +329,45 @@ def _llm_stat_display(agent_stats: object) -> str:
 def _llm_summary_line(rows: List[dict]) -> str:
     """Aggregate the LLM column into one summary line below the table.
 
-    The request rate is summed because rates are additive. The p95 is the
-    highest session value rather than the average: a p95 is a per-process
-    quantile, so the mean of several p95 values is not a quantile of anything
-    and would describe a latency no session measured. It is labelled p95max so
-    the value cannot be read as an average. A component no row measured is
-    omitted instead of being reported as zero.
+    Only running rows contribute: a row that is not running is not issuing
+    model requests, so its last measured value would describe a process that is
+    no longer live. The request rate is summed because rates are additive. The
+    p95 values feed an arithmetic mean, with the maximum and minimum reported
+    beside it so the spread of the individual rows stays visible. A p95 is a
+    per-process quantile, so this mean is not a quantile of the merged samples;
+    the avg label keeps that reading honest. A component no running row measured
+    is omitted instead of being reported as zero.
 
-    One decimal second is kept here, the same precision the agent cluster
-    command uses, so a measured sub-second p95 is not rounded to "0s" and both
-    commands print the same summary text.
+    Durations are printed as whole seconds: only the display rounds, so a
+    measured value keeps its precision in the data.
     """
     rate_total = 0
     rate_measured = False
+    p95_sum = 0.0
+    p95_count = 0
     p95_max = None
+    p95_min = None
     for row in rows:
+        if not row.get("llm_running"):
+            continue
         rpm, p95 = row.get("llm_metrics") or (None, None)
         if rpm is not None:
             rate_total += rpm
             rate_measured = True
-        if p95 is not None and (p95_max is None or p95 > p95_max):
-            p95_max = p95
+        if p95 is not None:
+            p95_sum += p95
+            p95_count += 1
+            if p95_max is None or p95 > p95_max:
+                p95_max = p95
+            if p95_min is None or p95 < p95_min:
+                p95_min = p95
     parts = []
     if rate_measured:
         parts.append(f"rpm={rate_total:g}")
-    if p95_max is not None:
-        parts.append(f"p95max={p95_max:.1f}s")
+    if p95_count:
+        parts.append(f"p95avg={p95_sum / p95_count:.0f}s")
+        parts.append(f"p95max={p95_max:.0f}s")
+        parts.append(f"p95min={p95_min:.0f}s")
     if not parts:
         return ""
     return f"LLM({','.join(parts)})"
@@ -419,6 +432,10 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
                 "llm_metrics": _llm_stat_metrics(
                     agent_stats_by_filename.get(file_info.get("filename"))
                 ),
+                # Only a running row contributes to the LLM summary: a stopped or
+                # input-waiting row is not issuing model requests, so its last
+                # measured value would describe a process no longer live.
+                "llm_running": file_info.get("workspace_status") == "running",
                 "created": format_timestamp(file_info["ctime"]),
                 "project_workspace": file_info.get("project_workspace") or "-",
                 "color": Colors.YELLOW
