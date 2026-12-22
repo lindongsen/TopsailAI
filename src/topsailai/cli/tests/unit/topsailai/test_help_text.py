@@ -74,6 +74,8 @@ class TestPrintHelp(unittest.TestCase):
                 self.assertIn(f"{field}:", output)
         self.assertIn("requests per minute", output)
         self.assertIn("whole-second request-duration p95", output)
+        self.assertIn("aggregates the LLM column over running rows only", output)
+        self.assertIn("p95 average, maximum and minimum", output)
 
     def test_print_help_advertises_project_list_sessions_alias(self):
         """The ``history`` alias is discoverable in the CLI-scope help."""

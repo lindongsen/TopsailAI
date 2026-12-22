@@ -212,6 +212,8 @@ def print_help(
                 "Status: INPUT waiting for input, RUN active, DONE completed, or - idle/unknown; "
                 "Driver: verified session-driver state or PID, with - when absent/ineligible; "
                 "LLM: live requests per minute and whole-second request-duration p95, with - when unavailable; "
+                "below the table one summary line aggregates the LLM column over running rows only, "
+                "summing the request rates and reporting the p95 average, maximum and minimum as whole seconds; "
                 "Created: stdout-log creation time; "
                 "Project Workspace: project working directory recorded for the session."
             ),
