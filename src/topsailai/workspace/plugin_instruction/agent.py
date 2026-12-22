@@ -344,8 +344,28 @@ def _normalize_model_arguments(args: tuple, kwargs: dict) -> tuple[str | None, b
     return (positional[0] if positional else None), json_enabled, None
 
 
+def _current_registry_names(registry: dict, current_model: str) -> set:
+    """Return the registry names that represent the currently running model.
+
+    A registry entry carries two names: the display ``name`` used as the
+    registry key, and the API model id in ``model``. The running
+    ``model_name`` holds the API id, so matching on the registry key alone
+    reports a false "not in registry" whenever an entry declares a separate
+    ``model`` field. An exact display-name match wins so one entry is never
+    marked twice.
+    """
+    if current_model in registry:
+        return {current_model}
+    return {
+        name for name, config in registry.items()
+        if isinstance(config, dict)
+        and current_model in (config.get("model"), config.get("model_name"))
+    }
+
+
 def _models_list_payload(registry: dict, current_model: str, model_names: list) -> dict:
     """Build the structured model listing shared by the JSON output path."""
+    matched_names = _current_registry_names(registry, current_model)
     models = []
     for idx, name in enumerate(model_names, start=1):
         config = registry[name]
@@ -353,12 +373,12 @@ def _models_list_payload(registry: dict, current_model: str, model_names: list) 
             "index": idx,
             "name": name,
             "api_base": config.get("api_base") or config.get("base_url", ""),
-            "current": name == current_model,
+            "current": name in matched_names,
         })
     return {
         "ok": True,
         "current_model": current_model,
-        "current_in_registry": current_model in registry,
+        "current_in_registry": bool(matched_names),
         "registry_file": FILE_MODELS_REGISTRY,
         "models": models,
     }
@@ -416,13 +436,17 @@ def select_model(*args, **kwargs) -> str:
             return f"Current model: {current_model}\nNo models found in {FILE_MODELS_REGISTRY}"
 
         lines = []
-        if current_model not in registry:
+        matched_names = _current_registry_names(registry, current_model)
+        if not matched_names:
             lines.append(f"Current model: {current_model} (not in registry)")
+        elif current_model not in matched_names:
+            registry_names = ", ".join(sorted(matched_names))
+            lines.append(f"Current model: {current_model} (registry name: {registry_names})")
         lines.append("Available models:")
         for idx, name in enumerate(model_names, start=1):
             config = registry[name]
             api_base = config.get("api_base") or config.get("base_url", "")
-            marker = "* " if name == current_model else ""
+            marker = "* " if name in matched_names else ""
             lines.append(f"  {idx}. {marker}{name} ({api_base})")
         return "\n".join(lines)
 

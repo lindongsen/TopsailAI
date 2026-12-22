@@ -1353,5 +1353,93 @@ class TestInstructions(unittest.TestCase):
             self.assertTrue(callable(value), f"{key} is not callable")
 
 
+class TestSelectModelApiIdMatching(unittest.TestCase):
+    """Match the running API model id against a registry entry's model field."""
+
+    def _agent(self, model_name):
+        """Build an agent double carrying the requested running model name."""
+        agent = MagicMock()
+        agent.runtime.llm_model.model_name = model_name
+        return agent
+
+    def _registry(self):
+        """Build a registry whose display name differs from its API model id."""
+        return {
+            "ModelA": {"name": "ModelA", "api_base": "https://a.example.com"},
+            "qrew-dsv41": {
+                "name": "qrew-dsv41",
+                "model": "dsv41",
+                "api_base": "https://proxy.example.com/v1",
+            },
+        }
+
+    @patch("topsailai.workspace.plugin_instruction.agent.get_ai_agent")
+    @patch("topsailai.workspace.plugin_instruction.agent._load_models_registry")
+    def test_text_listing_matches_registry_model_field(self, mock_load_registry, mock_get_agent):
+        """A running API id marks its registry entry instead of reporting a miss."""
+        mock_get_agent.return_value = self._agent("dsv41")
+        mock_load_registry.return_value = self._registry()
+
+        from topsailai.workspace.plugin_instruction.agent import select_model
+        result = select_model()
+
+        self.assertEqual(
+            result,
+            "Current model: dsv41 (registry name: qrew-dsv41)\n"
+            "Available models:\n"
+            "  1. ModelA (https://a.example.com)\n"
+            "  2. * qrew-dsv41 (https://proxy.example.com/v1)",
+        )
+        self.assertNotIn("not in registry", result)
+
+    @patch("topsailai.workspace.plugin_instruction.agent.get_ai_agent")
+    @patch("topsailai.workspace.plugin_instruction.agent._load_models_registry")
+    def test_json_listing_matches_registry_model_field(self, mock_load_registry, mock_get_agent):
+        """The JSON listing reports the entry as current when the API id matches."""
+        mock_get_agent.return_value = self._agent("dsv41")
+        mock_load_registry.return_value = self._registry()
+
+        from topsailai.workspace.plugin_instruction.agent import select_model
+        payload = json.loads(select_model(json="1"))
+
+        self.assertTrue(payload["current_in_registry"])
+        self.assertEqual(payload["current_model"], "dsv41")
+        self.assertTrue(payload["models"][1]["current"])
+        self.assertFalse(payload["models"][0]["current"])
+
+    @patch("topsailai.workspace.plugin_instruction.agent.get_ai_agent")
+    @patch("topsailai.workspace.plugin_instruction.agent._load_models_registry")
+    def test_display_name_match_still_wins(self, mock_load_registry, mock_get_agent):
+        """An exact display-name match keeps the original listing text."""
+        mock_get_agent.return_value = self._agent("ModelA")
+        mock_load_registry.return_value = self._registry()
+
+        from topsailai.workspace.plugin_instruction.agent import select_model
+
+        self.assertEqual(
+            select_model(),
+            "Available models:\n"
+            "  1. * ModelA (https://a.example.com)\n"
+            "  2. qrew-dsv41 (https://proxy.example.com/v1)",
+        )
+
+    @patch("topsailai.workspace.plugin_instruction.agent.get_ai_agent")
+    @patch("topsailai.workspace.plugin_instruction.agent._load_models_registry")
+    def test_unknown_model_still_reports_registry_miss(self, mock_load_registry, mock_get_agent):
+        """A name that matches neither field remains a genuine registry miss."""
+        mock_get_agent.return_value = self._agent("CustomModel")
+        mock_load_registry.return_value = self._registry()
+
+        from topsailai.workspace.plugin_instruction.agent import select_model
+        result = select_model()
+        payload = json.loads(select_model(json="1"))
+
+        self.assertIn("Current model: CustomModel (not in registry)", result)
+        self.assertNotIn("* ", result)
+        self.assertFalse(payload["current_in_registry"])
+        self.assertFalse(payload["models"][0]["current"])
+        self.assertFalse(payload["models"][1]["current"])
+
+
 if __name__ == "__main__":
     unittest.main()
