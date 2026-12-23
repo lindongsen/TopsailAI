@@ -239,15 +239,29 @@ def test_missing_message_owners_never_delete(owners):
     assert probe.can_clean.call_count == len(owners) - 1
 
 
-def test_stopped_oldest_excess_is_evicted(tmp_path):
-    """Actual SQLite retention removes only the oldest excess stopped row."""
+def test_stopped_oldest_excess_is_evicted(tmp_path, monkeypatch):
+    """Actual SQLite retention removes old stopped rows only above the count gate."""
+    from topsailai.context import session_cleanup
+    monkeypatch.setattr(session_cleanup, "SESSION_RETENTION_LIMIT", 2)
+    monkeypatch.setenv("TOPSAILAI_SESSION_RETENTION_DAYS", "30")
+    mgr, task = manager(tmp_path, lambda pid: State.STOPPED)
+    for index in range(5):
+        add_session(mgr, tmp_path, f"s{index:03}", index + 1, task)
+    assert len(mgr.list_sessions()) == 1
+    assert not mgr.exists_session("s000")
+    assert mgr.exists_session("s004")
+
+
+def test_sessions_within_the_gate_are_never_deleted(tmp_path, monkeypatch):
+    """Count alone never removes a session while the gate is not exceeded."""
+    from topsailai.context import session_cleanup
+    monkeypatch.setattr(session_cleanup, "SESSION_RETENTION_LIMIT", 100)
     mgr, task = manager(tmp_path, lambda pid: State.STOPPED)
     for index in range(101):
-        add_session(mgr, tmp_path, f"s{index:03}", index + 1, task)
-    assert not mgr.exists_session("s000")
-    assert mgr.exists_session("s001")
-    assert mgr.exists_session("s100")
-    assert len(mgr.list_sessions()) == 100
+        add_session(mgr, tmp_path, f"g{index:03}", index + 1, task)
+    assert len(mgr.list_sessions()) == 101
+    assert mgr.exists_session("g000")
+    assert mgr.exists_session("g100")
 
 
 def test_retention_preserves_foreign_active_session_and_messages(tmp_path):

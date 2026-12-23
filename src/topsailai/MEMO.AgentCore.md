@@ -951,19 +951,24 @@ Human requires: “sql的相关逻辑必须保持纯净，只有sql的逻辑”.
 
 Human requires: sessions whose `session_category` is `agent_driver` must not be counted by the automatic session-retention threshold. With 120 stored sessions of which 50 are `agent_driver`, only the remaining 70 count, so nothing is evicted.
 
-`SessionCleanupManager.evict_sessions()` filters excluded categories **before** both the threshold computation and the candidate selection:
+`SessionCleanupManager.evict_sessions()` filters excluded categories **before** both the gate computation and the candidate selection, and then applies the age rule:
 
 ```python
 counted = [row for row in sessions if not _is_retention_excluded(row)]
-excess = len(counted) - SESSION_RETENTION_LIMIT
-candidates = [row for row in counted if row.session_id != new_id][:excess]
+if len(counted) <= SESSION_RETENTION_LIMIT:
+    return
+cutoff = datetime.now() - timedelta(days=days)
+candidates = [row for row in counted
+              if row.session_id != new_id and row.create_time < cutoff]
 ```
 
-Filtering only the count would be wrong: excluded rows would stay eligible as eviction victims, so a large driver backlog would push ordinary sessions out — the opposite of the requirement. The negative control proves this: with the filter disabled, the same 50-driver/70-counted input evicts 20 `agent_driver` sessions.
+The count gate is not an eviction target. `SESSION_RETENTION_LIMIT` is now a gate at `10000`: a counted population at or below it is never deleted, and crossing it deletes only sessions older than the configured age instead of trimming the population down to `10000`. The age is read from `TOPSAILAI_SESSION_RETENTION_DAYS` (default `367`, see `docs/Environment_Variables.md` and `env_template`); `0` or a negative value disables age-based automatic retention before any listing. The two thresholds are independent inputs: the gate decides *whether* retention runs, the age decides *which* rows qualify.
 
-Scope is the count-based automatic eviction only. The age-based `clean_sessions(before_seconds)` path and the `ai_clean_sessions` CLI are explicit operator actions with an explicit time argument and are intentionally unchanged. `SESSION_RETENTION_LIMIT` is a module-level constant; no environment variable was added, so `docs/Environment_Variables.md` needs no update.
+Filtering only the count would be wrong: excluded rows would stay eligible as eviction victims, while the gate would be consumed by a driver backlog — the opposite of the requirement. The negative control proves this: with the filter disabled, the same 50-driver/70-counted input evicts 20 `agent_driver` sessions.
 
-All existing protections are preserved unchanged: RUNNING/UNKNOWN owners remain protected, the just-created session is excluded from candidates, candidates are screened in batches grouped by recorded home, and each deletion is freshly revalidated through `delete_session` → `_can_clean`.
+Scope is this automatic retention only. The age-based `clean_sessions(before_seconds)` path and the `ai_clean_sessions` CLI are explicit operator actions with an explicit time argument and are intentionally unchanged.
+
+All existing protections are preserved unchanged: RUNNING/UNKNOWN owners remain protected, the just-created session is excluded from candidates, candidates are screened in batches grouped by recorded home, and each deletion is freshly revalidated through `delete_session` → `_can_clean`. Sessions already deleted by any past run are physically removed and cannot be restored by raising the defaults.
 
 ## MEMO: Session Category Constants
 

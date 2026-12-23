@@ -551,6 +551,12 @@ These variables control the subprocess-based model-specific LLM mistake hook scr
 | `TOPSAILAI_LLM_MISTAKE_RESPONSE_MAX_FILE` | `10485760` | Hard cap in bytes for the raw response passed to hook scripts. Responses above this cap skip all hook scripts and fall back to the model parser. |
 | `TOPSAILAI_LLM_MISTAKE_OUTPUT_MAX` | `1048576` | Maximum stdout bytes accepted from a hook script. Output above this cap is treated as a failure. |
 
+## Session Retention
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `TOPSAILAI_SESSION_RETENTION_DAYS` | `367` | Age in days beyond which stored sessions become eligible for automatic deletion when the counted session population exceeds 10000. Sessions at or below 10000 counted records are never deleted, and crossing 10000 deletes only sessions older than this age; the population is not trimmed down to 10000. Set to `0` (or a negative value) to disable age-based automatic deletion. |
+
 ## Session Metadata
 
 | Variable | Default | Description |

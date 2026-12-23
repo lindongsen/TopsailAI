@@ -3,11 +3,15 @@
 from datetime import datetime, timedelta
 
 from topsailai.logger import logger
+from topsailai.utils import env_tool
 from topsailai.context.session_activity import ActivityState
 from topsailai.ai_base.constants import SESSION_CATEGORY_AGENT_DRIVER
 
-# Soft count limit for automatically retained historical sessions.
-SESSION_RETENTION_LIMIT = 100
+# Count gate: automatic retention runs only while counted sessions exceed this.
+SESSION_RETENTION_LIMIT = 10000
+
+# Age in days beyond which counted sessions become eligible for automatic retention.
+SESSION_RETENTION_DAYS = 367
 
 # Categories that never consume the retention budget and are never evicted by it.
 RETENTION_EXCLUDED_CATEGORIES = frozenset({SESSION_CATEGORY_AGENT_DRIVER})
@@ -79,17 +83,35 @@ class SessionCleanupManager:
             return False
         return self.storage.delete_session(session_id)
 
+    def _retention_days(self):
+        """Resolve the configured age in days, defaulting to the module default."""
+        return env_tool.EnvReaderInstance.get(
+            "TOPSAILAI_SESSION_RETENTION_DAYS",
+            default=SESSION_RETENTION_DAYS,
+            formatter=int,
+        )
+
     def evict_sessions(self, new_id):
-        """Check only oldest excess rows; protected rows keep the limit soft."""
+        """Check old counted rows once the count gate is exceeded.
+
+        Sessions are never deleted by count alone: a counted population at or
+        below the gate is left untouched, and rows above the gate are eligible
+        only when they are older than the configured retention age. Protected
+        owners keep the limit soft.
+        """
+        days = self._retention_days()
+        if days <= 0:
+            return
         sessions = self.storage.list_sessions(order_by="create_time")
         # Excluded categories never consume the retention budget, so they are
-        # removed before the threshold is computed and before candidates are
+        # removed before the gate is computed and before candidates are
         # selected; otherwise a driver backlog would evict ordinary sessions.
         counted = [row for row in sessions if not _is_retention_excluded(row)]
-        excess = len(counted) - SESSION_RETENTION_LIMIT
-        if excess <= 0:
+        if len(counted) <= SESSION_RETENTION_LIMIT:
             return
-        candidates = [row for row in counted if row.session_id != new_id][:excess]
+        cutoff = datetime.now() - timedelta(days=days)
+        candidates = [row for row in counted
+                      if row.session_id != new_id and row.create_time < cutoff]
         by_home = {}
         for candidate in candidates:
             by_home.setdefault(candidate.topsailai_home or "", []).append(candidate.session_id)

@@ -1129,6 +1129,18 @@ TOPSAILAI_EVENTS_FILE_FSYNC=1
 
 
 # =============================================================================
+# Session Retention
+# =============================================================================
+
+# Age in days beyond which stored sessions become eligible for automatic
+# deletion when the counted session population exceeds 10000. Sessions at or
+# below 10000 counted records are never deleted, and crossing that gate deletes
+# only sessions older than this age instead of trimming the population down to
+# 10000. Set to 0 (or a negative value) to disable age-based automatic deletion.
+TOPSAILAI_SESSION_RETENTION_DAYS=367
+
+
+# =============================================================================
 # Session Metadata
 # =============================================================================
 
