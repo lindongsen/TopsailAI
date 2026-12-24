@@ -269,7 +269,7 @@ class TestPrintTableProjectWorkspace(unittest.TestCase):
                 if not unicodedata.combining(character)
             )
 
-        expected_widths = [4, 25, 20, 5, 10, 8, 8, 5, 15, 26]
+        expected_widths = [4, 33, 20, 5, 10, 8, 5, 15, 26]
         for line in (header, row):
             plain_line = ansi_escape.sub("", line)
             column_widths = [display_width(column) for column in plain_line.split("|")]
@@ -378,13 +378,14 @@ class TestPrintTableProjectWorkspace(unittest.TestCase):
         self.assertNotIn("/very/long", workspace_cell)
 
 
-def test_driver_display_invalid_pid_shows_question_mark_and_keeps_boundaries():
-    """An ON snapshot without a valid driver PID is uncertain, not a row PID."""
+def test_driver_marker_prefixed_on_running_driver_and_keeps_boundaries():
+    """A verified running driver prefixes Session Name instead of a Driver column."""
     from cli_topsailai.session_driver import DriverObservation
 
     ansi_escape = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
     row = {
         "session_id": "s1",
+        "session_name": "alpha",
         "ctime": 1700000000.0,
         "workspace_pid": 123456789,
         "workspace_status": "running",
@@ -392,22 +393,23 @@ def test_driver_display_invalid_pid_shows_question_mark_and_keeps_boundaries():
     }
     output = ansi_escape.sub("", format_file_table([row]))
     header, _, rendered = output.splitlines()[:3]
-    assert rendered.split("|")[6].strip() == "?"
+    assert header.split("|")[6].strip() == "LLM"
+    assert rendered.split("|")[1].strip() == "[drive] alpha"
     assert [offset for offset, char in enumerate(rendered) if char == "|"] == [
         offset for offset, char in enumerate(header) if char == "|"
     ]
 
 
-def test_driver_display_preserves_json_states():
-    """Render every marker without mutating shared observations or JSON states."""
+def test_driver_marker_preserves_json_states():
+    """Only ON prefixes Session Name; JSON states and snapshots stay unchanged."""
     from cli_topsailai.core import _workspace_json_item
     from cli_topsailai.session_driver import DriverMetadata, DriverObservation
 
     ansi_escape = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
-    cases = (("ON", "987654321"), ("STALE", ":("), ("EXIT", "x("),
-             ("FAIL", "x("), ("-", "-"), ("?", "?"), (None, "-"))
+    cases = (("ON", "[drive] s0"), ("STALE", "s1"), ("EXIT", "s2"),
+             ("FAIL", "s3"), ("-", "s4"), ("?", "s5"), (None, "s6"))
     rows = [
-        {"session_id": f"s{index}", "ctime": 1700000000.0,
+        {"session_id": f"s{index}", "session_name": f"s{index}", "ctime": 1700000000.0,
          "workspace_pid": 1234, "workspace_status": "running",
          "driver_observation": DriverObservation(state, "fixture", DriverMetadata(1, f"s{index}", 987654321, "a" * 32, "running")) if state else None,
          "driver_display_observation": DriverObservation(state, "fixture", DriverMetadata(1, f"s{index}", 987654321, "a" * 32, "running")) if state else None}
@@ -417,11 +419,11 @@ def test_driver_display_preserves_json_states():
     output = ansi_escape.sub("", format_file_table(rows))
     lines = output.splitlines()
     header = lines[0]
-    assert header.split("|")[6].strip() == "Driver"
+    assert header.split("|")[6].strip() == "LLM"
     boundaries = [index for index, char in enumerate(header) if char == "|"]
     for index, ((state, marker), row) in enumerate(zip(cases, rows), 1):
         rendered = lines[index + 1]
-        assert rendered.split("|")[6].strip() == marker
+        assert rendered.split("|")[1].strip() == marker
         assert [offset for offset, char in enumerate(rendered) if char == "|"] == boundaries
         payload = _workspace_json_item(row, index)
         assert payload == before[index - 1]

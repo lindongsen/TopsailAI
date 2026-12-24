@@ -157,8 +157,9 @@ def print_help(
             "cmd": "/driver start <number>",
             "desc": (
                 "Start a session driver for an unambiguous RUN/INPUT session in the ordinary workspace task list only."
-                + (" Driver: - no record/ineligible; numeric PID means ON with a verified driver; "
-                   "same-session rows share that display, but may remain ineligible for driver operations; "
+                + (" [drive] in Session Name means a verified running driver (ON); "
+                   "same-session rows share that observation, but may remain ineligible for driver operations; "
+                   "use /driver status for other states: - no record/ineligible; "
                    ":( STALE absent process; x( EXIT/FAIL residual terminal record; ? unverified"
                    if current_scope == "workspace" else "")
             ),
@@ -205,12 +206,11 @@ def print_help(
             "cmd": "Workspace table columns",
             "desc": (
                 "No: displayed row number used by numbered commands; "
-                "Session Name: human-readable session name; "
+                "Session Name: human-readable session name, prefixed with [drive] while that session's driver is ON; "
                 "Session ID: session identity, prefixed with (task) for a member-agent row; "
                 "PID: process ID represented by the row; "
                 "Hostname: host recorded for the session; "
                 "Status: INPUT waiting for input, RUN active, DONE completed, or - idle/unknown; "
-                "Driver: verified session-driver state or PID, with - when absent/ineligible; "
                 "LLM: live requests per minute and whole-second request-duration p95, with - when unavailable; "
                 "below the table one summary line aggregates the LLM column over running rows only, "
                 "summing the request rates and reporting the p95 average, maximum and minimum as whole seconds; "

@@ -68,10 +68,12 @@ class TestPrintHelp(unittest.TestCase):
         output = self._capture(print_help, [], "workspace")
         for field in (
             "No", "Session Name", "Session ID", "PID", "Hostname", "Status",
-            "Driver", "LLM", "Created", "Project Workspace",
+            "LLM", "Created", "Project Workspace",
         ):
             with self.subTest(field=field):
                 self.assertIn(f"{field}:", output)
+        self.assertIn("Session Name: human-readable session name, prefixed with [drive]", output)
+        self.assertNotIn("Driver: verified session-driver state or PID", output)
         self.assertIn("requests per minute", output)
         self.assertIn("whole-second request-duration p95", output)
         self.assertIn("aggregates the LLM column over running rows only", output)
@@ -209,8 +211,9 @@ def test_driver_help_scope(capsys):
 
 def test_driver_legend_in_workspace_help_only(capsys):
     """Keep the detailed driver legend inside the start-command description."""
-    legend = ("Driver: - no record/ineligible; numeric PID means ON with a verified driver; "
-              "same-session rows share that display, but may remain ineligible for driver operations; "
+    legend = ("[drive] in Session Name means a verified running driver (ON); "
+              "same-session rows share that observation, but may remain ineligible for driver operations; "
+              "use /driver status for other states: - no record/ineligible; "
               ":( STALE absent process; x( EXIT/FAIL residual terminal record; ? unverified")
     for keyword in (None, "driver"):
         print_help([], "workspace", keyword=keyword)
@@ -219,15 +222,15 @@ def test_driver_legend_in_workspace_help_only(capsys):
         driver_entry = output.split("/driver start <number>", 1)[1].split("Example: /driver start 3", 1)[0]
         assert "Start a session driver" in driver_entry
         assert legend in driver_entry
-        assert "task list only. Driver:" in driver_entry
+        assert "task list only. [drive]" in driver_entry
         assert legend not in output.split("Example: /driver start 3", 1)[1]
     for scope in ("runtime", "project", "session", "doc"):
         print_help([], scope)
-        assert "Driver:" not in capsys.readouterr().out
+        assert "[drive]" not in capsys.readouterr().out
         print_help([], scope, keyword="driver")
         assert legend not in capsys.readouterr().out
     print_help([], "workspace", keyword="refresh")
-    assert "Driver:" not in capsys.readouterr().out
+    assert "[drive]" not in capsys.readouterr().out
 
 
 def test_bare_driver_help_is_the_metadata_reader(capsys):

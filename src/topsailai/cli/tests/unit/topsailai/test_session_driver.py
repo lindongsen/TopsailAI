@@ -225,9 +225,10 @@ def test_workspace_snapshot_table_json_parity(tmp_path, monkeypatch, state, caps
     monkeypatch.setattr(fmt, "is_session_pipe_open", lambda _: pytest.fail("renderer probed"))
     fmt.print_table([row])
     lines = capsys.readouterr().out.splitlines()
-    assert [cell.strip() for cell in lines[0].split("|")][5:7] == ["Status", "Driver"]
-    display = {"ON": "123", "STALE": ":(", "EXIT": "x(", "FAIL": "x("}.get(state, state)
-    assert [cell.strip() for cell in lines[2].split("|")][5:7] == ["INPUT", display]
+    assert [cell.strip() for cell in lines[0].split("|")][5:7] == ["Status", "LLM"]
+    name_cell = lines[2].split("|")[1].strip()
+    assert name_cell == ("[drive] -" if state == "ON" else "-")
+    assert lines[2].split("|")[5].strip() == "INPUT"
     item = _workspace_json_item(row, 1)
     assert item["status"] == "input" and item["pid"] == 456
     assert item["driver"] == dict(state=state, reason="fixture", driver_pid=123,

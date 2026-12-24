@@ -35,16 +35,23 @@ def sanitize_terminal_text(text: str) -> str:
     return _CONTROL_CHAR_RE.sub("", _ANSI_ESCAPE_RE.sub("", text))
 
 
-def _driver_display(observation) -> str:
-    """Map a driver observation to its session-level table display."""
-    if observation is None:
-        return "-"
-    if observation.state == "ON":
-        driver_pid = observation.driver_pid
-        return str(driver_pid) if type(driver_pid) is int and driver_pid > 0 else "?"
-    return {"STALE": ":(", "EXIT": "x(", "FAIL": "x("}.get(
-        observation.state, observation.state
-    )
+_DRIVER_MARKER = "[drive] "
+
+
+def _session_name_display(file_info: dict) -> str:
+    """Prefix the session name while that session's driver is running.
+
+    A verified running driver is the session-level ``ON`` observation, so the
+    marker is gated on the driver state and never on the session status: a
+    session waiting for input whose driver is running still shows the marker.
+    Other driver states, and the driver PID, stay available through
+    ``/driver status``, ``/driver meta`` and the JSON ``driver`` field.
+    """
+    name = file_info.get("session_name") or "-"
+    observation = file_info.get("driver_display_observation")
+    if observation is not None and observation.state == "ON":
+        return _DRIVER_MARKER + name
+    return name
 
 
 def format_size(size_bytes: int) -> str:
@@ -399,7 +406,9 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
     w_session = 18
     w_created = 13
     w_project = 24
-    w_name = 23
+    # The driver marker is part of the Session Name cell, so the cell keeps the
+    # name's original width plus the marker instead of truncating the name.
+    w_name = 23 + len(_DRIVER_MARKER)
     rows = []
     agent_stats_by_filename = agent_stats_by_filename or {}
 
@@ -416,16 +425,14 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         # so INPUT/RUN precedence and their colors stay unchanged.
         if status_str == "-" and file_info.get("workspace_completed"):
             status_str = "DONE"
-        observation = file_info.get("driver_display_observation")
         rows.append(
             {
                 "no": str(idx),
-                "session_name": file_info.get("session_name") or "-",
+                "session_name": _session_name_display(file_info),
                 "session": session,
                 "pid": pid_str,
                 "hostname": _hostname_display(file_info.get("hostname")),
                 "status": status_str,
-                "driver": _driver_display(observation),
                 "llm": _llm_stat_display(
                     agent_stats_by_filename.get(file_info.get("filename"))
                 ),
@@ -456,7 +463,6 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
     w_pid = dynamic_width("PID", "pid")
     w_hostname = dynamic_width("Hostname", "hostname")
     w_status = dynamic_width("Status", "status")
-    w_driver = dynamic_width("Driver", "driver")
     w_llm = dynamic_width("LLM", "llm")
 
     header = (
@@ -467,7 +473,6 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         f" {_fit_table_cell('PID', w_pid, 'center')} |"
         f" {_fit_table_cell('Hostname', w_hostname, 'center')} |"
         f" {_fit_table_cell('Status', w_status, 'center')} |"
-        f" {_fit_table_cell('Driver', w_driver, 'center')} |"
         f" {_fit_table_cell('LLM', w_llm, 'center')} |"
         f" {_fit_table_cell('Created', w_created, 'center')} |"
         f" {_fit_table_cell('Project Workspace', w_project, 'center')} "
@@ -481,7 +486,6 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         f"{'-' * (w_pid + 2)}+"
         f"{'-' * (w_hostname + 2)}+"
         f"{'-' * (w_status + 2)}+"
-        f"{'-' * (w_driver + 2)}+"
         f"{'-' * (w_llm + 2)}+"
         f"{'-' * (w_created + 2)}+"
         f"{'-' * (w_project + 1)}"
@@ -502,7 +506,6 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
             f" {_fit_table_cell(row_info['pid'], w_pid, 'center')} |"
             f" {_fit_table_cell(row_info['hostname'], w_hostname)} |"
             f" {_fit_table_cell(row_info['status'], w_status, 'center')} |"
-            f" {_fit_table_cell(row_info['driver'], w_driver, 'center')} |"
             f" {llm_cell} |"
             f" {_fit_table_cell(row_info['created'], w_created, 'center')} |"
             f" {_fit_table_cell(row_info['project_workspace'], w_project, truncate_from='head')} "

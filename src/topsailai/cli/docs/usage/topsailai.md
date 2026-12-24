@@ -454,12 +454,11 @@ When the CLI starts, it prints the workspace task list built by scanning `{TOPSA
 | Column | Description |
 |---|---|
 | `No` | Row number used to select the file |
-| `Session Name` | Session name, or `-` when no source resolves one |
+| `Session Name` | Session name, or `-` when no source resolves one; prefixed with `[drive] ` while that session's driver is `ON` |
 | `Session ID` | Session ID, or `(temp)` for temporary sessions |
 | `PID` | Process ID for the row; see [Field resolution and metadata fallback](#field-resolution-and-metadata-fallback) |
 | `Hostname` | Host recorded in the session metadata, or empty |
 | `Status` | `INPUT`, `RUN`, `DONE`, or `-` |
-| `Driver` | Driver observation, or `-` |
 | `LLM` | Current request rate, request-duration p95, and nonzero trailing-five-minute failure counts |
 | `Created` | Creation time |
 | `Project Workspace` | Recorded project workspace, or `-` |
@@ -1142,18 +1141,18 @@ the first use of an old name prints one `[WARN]` deprecation notice on stderr.
 
 The CLI validates these files once at its configuration boundary. An invalid explicit override is rejected rather than silently replaced with a default. Missing default files or an invalid interpreter print an `[ERROR]` with correction guidance and safely block launch. The chosen interpreter must have the driver dependencies installed; file validation alone does not prove import compatibility. Read-only metadata remains available, but unverifiable running evidence shows `?`. Configuration changes require restarting the CLI. The driver receives the resolved `TOPSAILAI_HOME` explicitly, with noninteractive detached standard streams. Environment contents and process command lines are not printed.
 
-### Driver column and outcomes
+### Driver marker and outcomes
 
-The Driver column follows Status and is independent of the target session status. It uses one read-only observation per valid session ID, so every associated row for that session shares the same display. This table-level sharing does not make every row eligible for driver commands; start/status/stop retain their existing target-selection rules. Its legend is part of the `/driver start <number>` command description in workspace `/help` and `/help driver`, not a separate help footer or a line beneath the task list:
+The Session Name cell is prefixed with `[drive] ` while the session's driver observation is `ON`, independent of the target session status. It uses one read-only observation per valid session ID, so every associated row for that session shares the same marker. This table-level sharing does not make every row eligible for driver commands; start/status/stop retain their existing target-selection rules. The other driver states are not shown in the table; their legend is part of the `/driver start <number>` command description in workspace `/help` and `/help driver`, not a separate help footer or a line beneath the task list:
 
-| Driver display | Semantic state | Meaning |
+| Table display | Semantic state | Meaning |
 |---|---|---|
-| `-` | `-` | Metadata absent, normally also after clean exit. |
-| numeric driver PID | `ON` | Running metadata with verified driver process identity; the number is the driver PID, not the session-row PID. |
-| `:(` | `STALE` | Running metadata whose recorded driver PID is confirmed absent. |
-| `x(` | `EXIT` | Residual stopped metadata without a contradictory live process. |
-| `x(` | `FAIL` | Residual failed metadata without a contradictory live process. |
-| `?` | `?` | Invalid, inaccessible, conflicting or unverifiable evidence, including an ON observation without a valid PID. |
+| `[drive]` prefix | `ON` | Running metadata with verified driver process identity. |
+| none | `-` | Metadata absent, normally also after clean exit. |
+| none | `STALE` | Running metadata whose recorded driver PID is confirmed absent. |
+| none | `EXIT` | Residual stopped metadata without a contradictory live process. |
+| none | `FAIL` | Residual failed metadata without a contradictory live process. |
+| none | `?` | Invalid, inaccessible, conflicting or unverifiable evidence, including an ON observation without a valid PID. |
 
 Workspace JSON adds nullable `driver` with `state`, `reason`, `driver_pid`, `run_id`, `metadata_status` and `verification`. Ineligible rows have `driver: null`. Table display uses a session-level observation, while JSON and status retain their existing operational eligibility and shared read-only observation rules. JSON `driver.state` and `/driver status` retain semantic values (`ON`, `STALE`, `EXIT`, `FAIL`, `-`, `?`); the PID is not written into that state. Driver start/status/stop commands refresh the table afterward; the log/meta readers do not; there is no automatic refresh polling.
 
@@ -1198,7 +1197,7 @@ When no control channel exists, the previous message is kept unchanged: `[ERROR]
 
 Interactive `/kill 3` targets row 3 of the currently displayed ordinary workspace task list. Exactly one positive row number is required. Project, runtime, session, doc and managed-project views reject this command. Rows whose PID column is `-` are not eligible; PID 1 and the CLI's own PID are also rejected.
 
-The interactive confirmation identifies the row, session and exact PID and warns that unsaved work may be lost. Enter `y` or `yes` to send SIGTERM; Enter, other answers, EOF or Ctrl+C cancel without signaling. The target is only the PID column, including a task child PID when selecting a task row, never the Driver column or an inferred parent session PID. No process group or descendant traversal is performed. This interactive legacy path does not verify process-instance identity, so refresh stale lists before use.
+The interactive confirmation identifies the row, session and exact PID and warns that unsaved work may be lost. Enter `y` or `yes` to send SIGTERM; Enter, other answers, EOF or Ctrl+C cancel without signaling. The target is only the PID column, including a task child PID when selecting a task row, never the driver marker in Session Name or an inferred parent session PID. No process group or descendant traversal is performed. This interactive legacy path does not verify process-instance identity, so refresh stale lists before use.
 
 Non-interactive termination uses a stricter contract:
 
