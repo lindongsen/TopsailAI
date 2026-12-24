@@ -68,7 +68,7 @@ class TestPrintHelp(unittest.TestCase):
         output = self._capture(print_help, [], "workspace")
         for field in (
             "No", "Session Name", "Session ID", "PID", "Hostname", "Status",
-            "LLM", "Created", "Project Workspace",
+            "LLM", "Model", "Created", "Project Workspace",
         ):
             with self.subTest(field=field):
                 self.assertIn(f"{field}:", output)

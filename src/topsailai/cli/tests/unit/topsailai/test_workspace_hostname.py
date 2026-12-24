@@ -191,7 +191,7 @@ def test_sanitized_bounded_display(tmp_path, value, expected):
     rows = [row()]
     formatting.enrich_workspace_rows(rows, str(tmp_path))
     header, rendered = cells(rows)
-    assert len(header) == len(rendered) == 9
+    assert len(header) == len(rendered) == 10
     assert rendered[4] == expected
     assert sum(formatting._character_display_width(c) for c in rendered[4]) <= 32
 

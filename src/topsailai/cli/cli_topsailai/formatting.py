@@ -137,6 +137,32 @@ def _hostname_display(value: object) -> str:
     return _fit_table_cell(text.strip(), 32).rstrip()
 
 
+def _model_display(file_info: dict, runtime_record: object) -> str:
+    """Return the model name shown in the Model column, or ``-``.
+
+    The live process is the authority: when its runtime record resolved to
+    ``ok`` and reports a real model name, that value wins. The literal
+    ``unavailable`` is the runtime payload's own placeholder for a missing or
+    null ``llm_model.model_name``, so it is treated as "no value" and falls
+    through to the row's exact session metadata record. Only when neither
+    source yields a non-empty string does the cell render ``-``.
+    """
+    if isinstance(runtime_record, dict) and runtime_record.get("state") == "ok":
+        data = runtime_record.get("data")
+        if isinstance(data, dict):
+            model = data.get("model")
+            if isinstance(model, dict):
+                name = model.get("name")
+                if isinstance(name, str) and name.strip() and name != "unavailable":
+                    return _hostname_display(name)
+    meta = file_info.get("_workspace_session_meta_data")
+    if isinstance(meta, dict):
+        name = meta.get("model_name")
+        if isinstance(name, str) and name.strip():
+            return _hostname_display(name)
+    return "-"
+
+
 def _meta_display_pid(file_info: dict) -> int | None:
     """Return the PID recorded in the row's exact metadata record, if any.
 
@@ -397,7 +423,8 @@ def _render_llm_cell(value: str, width: int, row_color: str) -> str:
     )
 
 
-def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
+def print_table(files: List[dict], *, agent_stats_by_filename=None,
+                runtime_by_filename=None) -> None:
     """Print discovered logs with one optional live-stat bundle per row."""
     if not files:
         print(f"{Colors.YELLOW}[WARN] No log files found.{Colors.RESET}")
@@ -411,6 +438,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
     w_name = 23 + len(_DRIVER_MARKER)
     rows = []
     agent_stats_by_filename = agent_stats_by_filename or {}
+    runtime_by_filename = runtime_by_filename or {}
 
     for idx, file_info in enumerate(files, start=1):
         pid = file_info.get("workspace_display_pid", file_info.get("workspace_pid"))
@@ -443,6 +471,9 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
                 # input-waiting row is not issuing model requests, so its last
                 # measured value would describe a process no longer live.
                 "llm_running": file_info.get("workspace_status") == "running",
+                "model": _model_display(
+                    file_info, runtime_by_filename.get(file_info.get("filename"))
+                ),
                 "created": format_timestamp(file_info["ctime"]),
                 "project_workspace": file_info.get("project_workspace") or "-",
                 "color": Colors.YELLOW
@@ -464,6 +495,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
     w_hostname = dynamic_width("Hostname", "hostname")
     w_status = dynamic_width("Status", "status")
     w_llm = dynamic_width("LLM", "llm")
+    w_model = dynamic_width("Model", "model")
 
     header = (
         f"{Colors.BOLD}{Colors.BG_BLUE}{Colors.WHITE}"
@@ -474,6 +506,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         f" {_fit_table_cell('Hostname', w_hostname, 'center')} |"
         f" {_fit_table_cell('Status', w_status, 'center')} |"
         f" {_fit_table_cell('LLM', w_llm, 'center')} |"
+        f" {_fit_table_cell('Model', w_model, 'center')} |"
         f" {_fit_table_cell('Created', w_created, 'center')} |"
         f" {_fit_table_cell('Project Workspace', w_project, 'center')} "
         f"{Colors.RESET}"
@@ -487,6 +520,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         f"{'-' * (w_hostname + 2)}+"
         f"{'-' * (w_status + 2)}+"
         f"{'-' * (w_llm + 2)}+"
+        f"{'-' * (w_model + 2)}+"
         f"{'-' * (w_created + 2)}+"
         f"{'-' * (w_project + 1)}"
         f"{Colors.RESET}"
@@ -507,6 +541,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
             f" {_fit_table_cell(row_info['hostname'], w_hostname)} |"
             f" {_fit_table_cell(row_info['status'], w_status, 'center')} |"
             f" {llm_cell} |"
+            f" {_fit_table_cell(row_info['model'], w_model)} |"
             f" {_fit_table_cell(row_info['created'], w_created, 'center')} |"
             f" {_fit_table_cell(row_info['project_workspace'], w_project, truncate_from='head')} "
             f"{Colors.RESET}"
@@ -525,7 +560,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None) -> None:
         print(f"{Colors.DIM}{summary}{Colors.RESET}")
 
 
-def format_file_table(files: List[dict]) -> str:
+def format_file_table(files: List[dict], *, runtime_by_filename=None) -> str:
     """Return a formatted table of log files as a string.
 
     This is a string-returning variant of :func:`print_table` for callers
@@ -533,7 +568,7 @@ def format_file_table(files: List[dict]) -> str:
     """
     captured = io.StringIO()
     with contextlib_redirect_stdout(captured):
-        print_table(files)
+        print_table(files, runtime_by_filename=runtime_by_filename)
     return captured.getvalue()
 
 

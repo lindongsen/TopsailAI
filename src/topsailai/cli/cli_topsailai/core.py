@@ -1527,7 +1527,9 @@ def _print_workspace_table(
         from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
         agent_stats = collect_workspace_agent_stats(log_files, task_dir)
-        print_table(log_files, agent_stats_by_filename=agent_stats)
+        runtime_by_filename = _collect_workspace_runtime_for_table(log_files, task_dir)
+        print_table(log_files, agent_stats_by_filename=agent_stats,
+                    runtime_by_filename=runtime_by_filename)
     elif session_ids is not None:
         print(
             f"\n{Colors.YELLOW}[WARN] No log files found for the selected "
@@ -1735,6 +1737,27 @@ def _workspace_json_item(file_info: dict, index: int,
         if "status" in record:
             item["status_raw"] = record["status"]
     return item
+
+
+def _collect_workspace_runtime_for_table(
+    log_files: List[dict],
+    task_dir: str,
+) -> dict:
+    """Best-effort runtime collection for the workspace table's Model column.
+
+    The table shows the live model name when a row's runtime record resolved to
+    ``ok`` and falls back to the row's own session metadata otherwise. Collection
+    is display-only and never aborts the table: any failure yields an empty
+    mapping so every row degrades to its metadata fallback. This lives in the
+    command layer, not in ``print_table``, so the formatter stays free of any
+    control-channel call.
+    """
+    try:
+        from cli_topsailai.workspace_runtime import collect_workspace_runtime
+
+        return collect_workspace_runtime(log_files, task_dir)
+    except Exception:
+        return {}
 
 
 def _collect_workspace_item_enrichments(
@@ -2243,7 +2266,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
         agent_stats = collect_workspace_agent_stats(log_files, task_dir)
-        print_table(log_files, agent_stats_by_filename=agent_stats)
+        runtime_by_filename = _collect_workspace_runtime_for_table(log_files, task_dir)
+        print_table(log_files, agent_stats_by_filename=agent_stats,
+                    runtime_by_filename=runtime_by_filename)
 
     def _refresh_managed_projects() -> None:
         nonlocal managed_project_entries
@@ -2328,7 +2353,9 @@ def main(argv: Optional[List[str]] = None) -> None:
             from cli_topsailai.workspace_llm_stats import collect_workspace_agent_stats
 
             agent_stats = collect_workspace_agent_stats(log_files, task_dir)
-            print_table(log_files, agent_stats_by_filename=agent_stats)
+            runtime_by_filename = _collect_workspace_runtime_for_table(log_files, task_dir)
+            print_table(log_files, agent_stats_by_filename=agent_stats,
+                        runtime_by_filename=runtime_by_filename)
         else:
             print(f"\n{Colors.YELLOW}[WARN] No .stdout log files found in:{Colors.RESET}")
             print(f"  {task_dir}")

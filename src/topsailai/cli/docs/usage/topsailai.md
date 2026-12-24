@@ -460,6 +460,7 @@ When the CLI starts, it prints the workspace task list built by scanning `{TOPSA
 | `Hostname` | Host recorded in the session metadata, or empty |
 | `Status` | `INPUT`, `RUN`, `DONE`, or `-` |
 | `LLM` | Current request rate, request-duration p95, and nonzero trailing-five-minute failure counts |
+| `Model` | Model name in use, from the live process when its runtime data resolved, otherwise from the session metadata record, or `-` |
 | `Created` | Creation time |
 | `Project Workspace` | Recorded project workspace, or `-` |
 
@@ -473,6 +474,7 @@ When the CLI starts, it prints the workspace task list built by scanning `{TOPSA
 | `Project Workspace` | the same lookup, then the recorded project-workspace index | `project_workspace` from the exact metadata record, only when it is an absolute path |
 | `Hostname` | metadata only | `hostname` from the exact metadata record |
 | `PID` | the PID embedded in the filename, kept only while that process is alive | `pid` from the exact metadata record, display only |
+| `Model` | the live process's `runtime.data.model.name` when its runtime record resolved to `ok` and reports a real name | `model_name` from the exact metadata record |
 
 The fallback binds to the row's own `(session_id, pid)` pair and re-validates both against the record's stored `session_id` and `pid`. A record for another session or another PID is never substituted, and one session ID may own several metadata files, so no newest-file selection is made. A blank `session_name` or a relative `project_workspace` is treated as absent. Temporary rows are displayed as `(temp)` but stored under the reserved `topsailai` prefix, so their `Hostname` is read through that prefix; their `Session Name`, `Project Workspace`, and `PID` stay unresolved because a temporary session has no real identifier.
 

@@ -214,6 +214,8 @@ def print_help(
                 "LLM: live requests per minute and whole-second request-duration p95, with - when unavailable; "
                 "below the table one summary line aggregates the LLM column over running rows only, "
                 "summing the request rates and reporting the p95 average, maximum and minimum as whole seconds; "
+                "Model: the model name in use, taken from the live process when its runtime data resolved, "
+                "otherwise from the session metadata record, or - when neither has one; "
                 "Created: stdout-log creation time; "
                 "Project Workspace: project working directory recorded for the session."
             ),
