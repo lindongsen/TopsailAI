@@ -616,6 +616,10 @@ TOPSAILAI_HEAVY_TASK_PROMPT=""
 TOPSAILAI_SUMMARY_WINDOW_SIZE=10
 TOPSAILAI_SUMMARY_WINDOW_MAX_SUMMARIES=3
 
+# Attempt budget of one summary LLM request (default 60). Applies only to
+# transient timeout/connection/read failures; other failures keep 18 attempts.
+TOPSAILAI_SUMMARY_RETRY_MAX_ATTEMPTS=60
+
 
 # =============================================================================
 # Feature Flags

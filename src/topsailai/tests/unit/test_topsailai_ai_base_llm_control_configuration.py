@@ -11,6 +11,7 @@ import pytest
 
 from topsailai.ai_base.llm_control.configuration import (
     get_first_byte_timeout_config,
+    get_summary_retry_max_attempts,
 )
 
 
@@ -72,3 +73,38 @@ class TestGetFirstByteTimeoutConfig:
         timeout, raise_on_timeout = get_first_byte_timeout_config()
         assert timeout == 180
         assert raise_on_timeout is True
+
+
+class TestGetSummaryRetryMaxAttempts:
+    """Tests for get_summary_retry_max_attempts function."""
+
+    def test_default_is_sixty(self):
+        """An unset variable falls back to the default 60 attempts."""
+        reader = SimpleNamespace(get=lambda name, default=None: default)
+        assert get_summary_retry_max_attempts(reader) == 60
+
+    def test_positive_value_overrides(self):
+        """A positive integer overrides the default."""
+        reader = SimpleNamespace(get=lambda name, default=None: "25")
+        assert get_summary_retry_max_attempts(reader) == 25
+
+    def test_non_positive_value_falls_back(self):
+        """Zero and negative values fall back to the default."""
+        for raw in ("0", "-3"):
+            reader = SimpleNamespace(get=lambda name, default=None, _r=raw: _r)
+            assert get_summary_retry_max_attempts(reader) == 60
+
+    def test_invalid_value_falls_back(self):
+        """A non-numeric value falls back to the default."""
+        reader = SimpleNamespace(get=lambda name, default=None: "many")
+        assert get_summary_retry_max_attempts(reader) == 60
+
+    def test_boolean_value_falls_back(self):
+        """A boolean reader value must not be treated as a number."""
+        reader = SimpleNamespace(get=lambda name, default=None: True)
+        assert get_summary_retry_max_attempts(reader) == 60
+
+    def test_uses_default_env_reader_when_none(self, monkeypatch):
+        """The default EnvReaderInstance is used when env_reader is None."""
+        monkeypatch.setenv("TOPSAILAI_SUMMARY_RETRY_MAX_ATTEMPTS", "12")
+        assert get_summary_retry_max_attempts() == 12

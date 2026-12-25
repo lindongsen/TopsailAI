@@ -151,6 +151,42 @@ def get_llm_request_wall_clock_budget(env_reader=None):
     return budget
 
 
+SUMMARY_RETRY_MAX_ATTEMPTS_DEFAULT = 60
+
+
+def get_summary_retry_max_attempts(env_reader=None):
+    """Return the attempt budget of one summary LLM request.
+
+    A summary request is retried far more times than an ordinary request
+    because a transient provider outage during summarization otherwise ends the
+    turn after a handful of attempts. The value is read at call time so an
+    operator can tune it on a running process.
+
+    Args:
+        env_reader: Optional reader exposing ``get``. Defaults to
+            ``EnvReaderInstance``.
+
+    Returns:
+        int: Positive attempt budget. A non-positive, boolean, or invalid value
+        falls back to the default.
+    """
+    if env_reader is None:
+        env_reader = EnvReaderInstance
+    raw = env_reader.get(
+        "TOPSAILAI_SUMMARY_RETRY_MAX_ATTEMPTS",
+        default=SUMMARY_RETRY_MAX_ATTEMPTS_DEFAULT,
+    )
+    if isinstance(raw, bool):
+        return SUMMARY_RETRY_MAX_ATTEMPTS_DEFAULT
+    try:
+        attempts = int(raw)
+    except (TypeError, ValueError):
+        return SUMMARY_RETRY_MAX_ATTEMPTS_DEFAULT
+    if attempts <= 0:
+        return SUMMARY_RETRY_MAX_ATTEMPTS_DEFAULT
+    return attempts
+
+
 def get_configured_extra_body():
     """Parse provider-specific fields from TOPSAILAI_LLM_EXTRA_BODY."""
     return get_json_object_from_env("TOPSAILAI_LLM_EXTRA_BODY")

@@ -455,6 +455,11 @@ class AgentRun(AgentBase):
         Returns:
             The final result of the task or None if failed
         """
+        # The turn's retry interaction policy is kept on the agent so a
+        # context-summary request issued from a pre-chat hook can offer the
+        # same retry choice as a mainline request.
+        self._llm_retry_policy = getattr(step_call, "llm_retry_policy", None)
+
         # tools
         # Available tools for the agent
         all_tools = self.available_tools

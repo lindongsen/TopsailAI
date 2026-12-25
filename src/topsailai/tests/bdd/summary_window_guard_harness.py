@@ -183,19 +183,11 @@ class SummaryWindowGuardScenario:
         """Send one summary request that the provider fails many times.
 
         This reproduces the incident shape: a single logical summary request
-        retried repeatedly. Counting only the logical request recorded it once,
-        so the window never exceeded the limit and the turn never ended. The
-        provider really returns the scripted errors, so every retry is a real
-        HTTP attempt, and only the backoff wait is skipped to keep the scenario
-        fast.
-
-        The provider sees nine requests, not four, because the OpenAI SDK
-        retries each failed HTTP attempt internally before the outer retry loop
-        observes the failure. Three outer attempts therefore reach the provider
-        three times each. The fourth outer attempt is stopped by the guard
-        before it is sent, so the provider never receives the remaining nine
-        scripted failures. That difference is exactly what the guard
-        contributes, and it is why the scenario asserts the provider count.
+        retried repeatedly. The guard counts logical requests, so retrying one
+        summary request records one summary entry and must not end the turn.
+        The provider really returns the scripted errors, so every retry is a
+        real HTTP attempt, and only the backoff wait is skipped to keep the
+        scenario fast.
         """
         assert self.model is not None
         assert self.agent is not None

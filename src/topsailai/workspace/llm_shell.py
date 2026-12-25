@@ -91,6 +91,7 @@ class LLMChat(object):
             tools: list = None,
             tool_choice: str = "auto",
             is_summary_request: bool = False,
+            retry_interaction_policy=None,
         ) -> str:
         """Send a message to the LLM and receive a response.
 
@@ -103,6 +104,9 @@ class LLMChat(object):
             is_summary_request: Explicit marker set by the context-summary
                 caller. It is forwarded unchanged so the summary-window guard
                 counts only requests that really are summaries.
+            retry_interaction_policy: Per-run LLM retry interaction policy,
+                forwarded unchanged so a summary request offers the same
+                retry choice as a mainline request.
 
         Returns:
             The LLM response message, or an empty value if no response.
@@ -120,6 +124,7 @@ class LLMChat(object):
             tools=tools,
             tool_choice=tool_choice,
             is_summary_request=is_summary_request,
+            retry_interaction_policy=retry_interaction_policy,
         )
         if answer:
             answer = str(answer).strip()

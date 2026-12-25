@@ -375,3 +375,51 @@ class TestBudgetBaselineWiring:
         reset = source.index("budget_started_at = time.monotonic()", prompt)
         retry_branch = source.index('if action == "retry":', prompt)
         assert prompt < reset < retry_branch
+
+
+class TestSummaryRequestBudgetScaling:
+    """A summary request scales its wall-clock budget with its attempt budget."""
+
+    def test_summary_budget_scales_with_the_attempt_budget(self, monkeypatch):
+        """The larger summary attempt budget must be reachable in time."""
+        clock = _FakeClock()
+        model = _make_retry_model(monkeypatch, clock, budget=100.0)
+        monkeypatch.setattr(
+            "topsailai.ai_base.llm_base._get_summary_retry_max_attempts",
+            lambda: 36,
+        )
+
+        def slow_failure(*_args, **_kwargs):
+            """Fail slowly so the accumulated provider work exceeds the budget."""
+            clock.now += 60.0
+            raise TypeError("slow failure")
+
+        model.call_llm_model.side_effect = slow_failure
+
+        with pytest.raises(LLMRequestTimeoutError):
+            model.chat([], for_raw=True, is_summary_request=True)
+
+        # The scaled budget is 200s: attempts start at 0, 60, 120, 180, 240.
+        assert model.call_llm_model.call_count == 4
+
+    def test_ordinary_request_budget_is_not_scaled(self, monkeypatch):
+        """An ordinary request keeps the configured budget unchanged."""
+        clock = _FakeClock()
+        model = _make_retry_model(monkeypatch, clock, budget=100.0)
+        monkeypatch.setattr(
+            "topsailai.ai_base.llm_base._get_summary_retry_max_attempts",
+            lambda: 36,
+        )
+
+        def slow_failure(*_args, **_kwargs):
+            """Fail slowly so the accumulated provider work exceeds the budget."""
+            clock.now += 60.0
+            raise TypeError("slow failure")
+
+        model.call_llm_model.side_effect = slow_failure
+
+        with pytest.raises(LLMRequestTimeoutError):
+            model.chat([], for_raw=True)
+
+        # Attempts start at 0, 60, 120; 120 > 100 stops the request.
+        assert model.call_llm_model.call_count == 2

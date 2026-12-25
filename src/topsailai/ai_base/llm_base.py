@@ -15,6 +15,11 @@ _LLM_SERVICE_SPECIAL_RESPONSE_SLEEP_SECONDS = (
     5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97
 )
 
+# Retry reasons that describe a transient timeout/network failure. Only these
+# may use the larger summary attempt budget; every other failure keeps the
+# ordinary cycle budget.
+_SUMMARY_TRANSIENT_RETRY_REASONS = ("timeout", "connection", "read_error")
+
 from topsailai.logger.log_chat import logger
 from topsailai.hooks.points.aibase.before_llm_chat_attempt import (
     hook__aibase__before__llm_chat_attempt,
@@ -77,6 +82,7 @@ from .llm_control.message import get_response_message, format_response
 from .llm_control.configuration import (
     get_first_byte_timeout_config as _get_first_byte_timeout_config,
     get_llm_request_wall_clock_budget as _get_llm_request_wall_clock_budget,
+    get_summary_retry_max_attempts as _get_summary_retry_max_attempts,
 )
 from .llm_control.base_class import (
     LLMModelBase,
@@ -725,7 +731,28 @@ class LLMModel(
         policy = retry_interaction_policy or LLMRetryInteractionPolicy()
         prompt_allowed = policy.can_prompt() and thread_tool.is_main_thread()
         attempts_per_cycle = 18
-        max_total_attempts = attempts_per_cycle * (
+        # A summary request gets its own attempt budget because a transient
+        # provider outage during summarization otherwise ends the turn after a
+        # handful of attempts. The larger budget applies only to transient
+        # timeout/connection/read failures: any other failure keeps the
+        # ordinary cycle budget, so a permanent error is never retried dozens
+        # of times.
+        summary_attempts = (
+            _get_summary_retry_max_attempts()
+            if is_summary_request else attempts_per_cycle
+        )
+        if is_summary_request and request_wall_clock_budget > 0:
+            # The wall-clock budget is the outer bound of one logical request.
+            # Scaling it with the attempt budget keeps the larger attempt
+            # budget reachable; the base value stays tuned by its own variable.
+            request_wall_clock_budget = request_wall_clock_budget * (
+                summary_attempts / attempts_per_cycle
+            )
+        # The cycle length stays the ordinary 18 so the cycle-exhaustion prompt
+        # appears at the same place as a mainline request. The request's own
+        # attempt budget is what a non-prompting run may spend.
+        cycle_attempts = attempts_per_cycle
+        max_total_attempts = cycle_attempts * (
             policy.max_manual_retry_cycles + 1
         )
         manual_cycle_count = 0
@@ -733,10 +760,45 @@ class LLMModel(
         retry_reason = "unknown"
         manual_retry_requested = False
 
-        loop_attempts = max_total_attempts if prompt_allowed else attempts_per_cycle
+        # Bottom-line guard: stop a turn whose recent LLM traffic is dominated
+        # by summary requests. It is recorded once per logical request, before
+        # the request is sent, because retrying one summary request is still
+        # one summary request; counting every provider attempt would end the
+        # turn at the fourth attempt and make the attempt budget unreachable.
+        # The guard lives on the agent because the default summary processor
+        # builds an independent model that a per-model window would never
+        # observe. Only the explicit caller marker is counted; the return shape
+        # of a request is shared by unrelated callers such as multimodal
+        # recognition and session naming, so it cannot identify a summary
+        # request.
+        summary_guard = _get_agent_summary_window_guard(get_agent_object())
+        if summary_guard is not None:
+            exceeded, summary_count, window_size, max_summaries = (
+                summary_guard.record(is_summary_request)
+            )
+            if exceeded:
+                raise SummaryWindowLimitError(
+                    "Summary window limit reached: "
+                    f"{summary_count} summary requests in the last "
+                    f"{window_size} LLM requests exceeds the limit of "
+                    f"{max_summaries}."
+                )
+
+        loop_attempts = max_total_attempts if prompt_allowed else summary_attempts
         for total_attempt in range(1, loop_attempts + 1):
-            attempt_in_cycle = (total_attempt - 1) % attempts_per_cycle + 1
+            attempt_in_cycle = (total_attempt - 1) % cycle_attempts + 1
             i = attempt_in_cycle - 1
+            if (
+                    is_summary_request
+                    and not prompt_allowed
+                    and total_attempt > attempts_per_cycle
+                    and retry_reason not in _SUMMARY_TRANSIENT_RETRY_REASONS
+                ):
+                # Only transient failures may use the larger automatic summary
+                # budget. An interactive run follows the mainline cycle prompt
+                # instead, so the human decides whether to keep retrying.
+                loop_attempts = total_attempt - 1
+                break
             # Check the budget before any cycle-exhaustion prompt or backoff
             # sleep, so a stalled request stops instead of paying another wait
             # and asking the human to continue a request that cannot recover.
@@ -746,32 +808,13 @@ class LLMModel(
             self._check_request_wall_clock_budget(
                 budget_started_at, request_wall_clock_budget, total_attempt,
             )
-            # Bottom-line guard: stop a turn whose recent LLM traffic is
-            # dominated by summary requests. It is recorded once per provider
-            # attempt, inside the retry loop, because one logical request can
-            # resend itself many times: counting only the logical request would
-            # hide a summary request that retried twelve times and stalled for
-            # over an hour. The guard lives on the agent because the default
-            # summary processor builds an independent model that a per-model
-            # window would never observe. Only the explicit caller marker is
-            # counted; the return shape of a request is shared by unrelated
-            # callers such as multimodal recognition and session naming, so it
-            # cannot identify a summary request.
-            summary_guard = _get_agent_summary_window_guard(get_agent_object())
-            if summary_guard is not None:
-                exceeded, summary_count, window_size, max_summaries = (
-                    summary_guard.record(is_summary_request)
-                )
-                if exceeded:
-                    raise SummaryWindowLimitError(
-                        "Summary window limit reached: "
-                        f"{summary_count} summary requests in the last "
-                        f"{window_size} LLM requests exceeds the limit of "
-                        f"{max_summaries}."
-                    )
             if attempt_in_cycle == 1:
                 err_count_map = {}
-                if total_attempt > 1:
+                # The cycle-exhaustion prompt is only reachable when the run
+                # permits input. A non-interactive summary request spends its
+                # larger budget across several ordinary cycles, so the prompt
+                # must stay off instead of calling a missing input function.
+                if total_attempt > 1 and prompt_allowed:
                     exhausted_error = LLMRetryExhaustedError(
                         attempts=total_attempt - 1,
                         manual_cycle_count=manual_cycle_count,

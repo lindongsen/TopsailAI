@@ -8,6 +8,7 @@ Purpose: Context runtime base module for managing chat sessions and message hand
 import math
 import copy
 import random
+from dataclasses import replace as _replace_dataclass
 
 from topsailai.logger import logger
 from topsailai.ai_base.constants import (
@@ -34,6 +35,7 @@ from topsailai.utils import (
 )
 from topsailai.utils.history_replay_message import history_replay_semantic_projection
 from topsailai.ai_base.prompt_base import PromptBase
+from topsailai.ai_base.llm_control.llm_retry import LLMRetryInteractionPolicy
 from topsailai.workspace.llm_shell import LLMChat, get_llm_chat
 from topsailai.hooks.points.context.summary_adapter import (
     SUMMARY_CONTROL_EXCEPTIONS as HOOK__SUMMARY_CONTROL_EXCEPTIONS,
@@ -1532,6 +1534,18 @@ class ContextRuntimeBase(object):
         # it must never infer a summary from the request's return shape, which
         # unrelated callers such as multimodal recognition also use.
         kwargs["is_summary_request"] = True
+        # A summary request offers the same retry choice as a mainline request
+        # when the turn is interactive. Back to chat is forced off because the
+        # pre-chat hook boundary swallows non-control exceptions, so a
+        # back-to-chat answer would be lost instead of returning to the chat.
+        turn_policy = getattr(self.ai_agent, "_llm_retry_policy", None)
+        if (
+                isinstance(turn_policy, LLMRetryInteractionPolicy)
+                and "retry_interaction_policy" not in kwargs
+            ):
+            kwargs["retry_interaction_policy"] = _replace_dataclass(
+                turn_policy, allow_back_to_chat=False,
+            )
         answer = llm_chat.chat(*args, **kwargs)
         cached_tokens_after = getattr(token_stat, "current_cached_tokens", None)
         if (

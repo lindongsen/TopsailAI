@@ -390,13 +390,12 @@ def _retrying_llm_stack(failures):
     return stack
 
 
-def test_one_logical_request_retried_twelve_times_fires_the_guard():
-    """A single summary request retried twelve times must trip the guard.
+def test_one_logical_request_retried_many_times_records_one_entry():
+    """Retrying one summary request is still one summary request.
 
-    This is the exact shape of the incident that motivated attempt-level
-    counting: one logical summary request retried twelve times and stalled for
-    over an hour. Counting only the logical request recorded it once, so the
-    window never exceeded the limit and the turn never ended.
+    The guard counts logical requests, not provider attempts: retrying one
+    summary request twelve times records one summary entry and must not end
+    the turn, otherwise the larger summary attempt budget is unreachable.
     """
     from unittest.mock import patch
 
@@ -414,15 +413,11 @@ def test_one_logical_request_retried_twelve_times_fires_the_guard():
     with _retrying_llm_stack(failures=12), patch(
         "topsailai.ai_base.llm_base.get_agent_object", return_value=agent
     ):
-        with pytest.raises(SummaryWindowLimitError) as excinfo:
-            model.chat([{"role": "user", "content": "hi"}], is_summary_request=True)
+        assert model.chat(
+            [{"role": "user", "content": "hi"}], is_summary_request=True
+        ) == "ok"
 
-    message = str(excinfo.value)
-    assert "4 summary requests" in message
-    assert "last 10 LLM requests" in message
-    # Four attempts were recorded before the guard stopped the request, so the
-    # window proves the retries were counted individually.
-    assert agent._summary_window_guard.snapshot() == [True] * 4
+    assert agent._summary_window_guard.snapshot() == [True]
 
 
 def test_retries_of_ordinary_requests_never_fire_the_guard():
@@ -449,11 +444,11 @@ def test_retries_of_ordinary_requests_never_fire_the_guard():
             pytest.fail("ordinary retries must never trip the guard")
 
     snapshot = agent._summary_window_guard.snapshot()
-    assert snapshot == [False] * 10, snapshot
+    assert snapshot == [False], snapshot
 
 
-def test_attempt_level_window_evicts_older_attempts():
-    """The window must slide over attempts, not over logical requests."""
+def test_logical_request_window_evicts_older_requests():
+    """The window must slide over logical requests, one entry per request."""
     guard = _guard(window_size=4, max_summaries=1)
 
     # One summary attempt is tolerated; the second one exceeds the limit.
@@ -518,3 +513,219 @@ def test_an_existing_real_guard_is_reused_without_logging(caplog):
 
     assert guard is installed
     assert "replaced a non-guard attribute" not in caplog.text
+
+
+def _counting_llm_stack(failures, error_factory):
+    """Patch the provider seam with a counting mock that fails N times.
+
+    Args:
+        failures (int): Number of leading attempts that must fail.
+        error_factory: Callable returning the error raised by each failure.
+
+    Returns:
+        tuple: ``(stack, mock)`` where ``mock`` counts provider calls.
+    """
+    from contextlib import ExitStack
+    from unittest.mock import MagicMock, patch
+
+    from topsailai.ai_base.llm_base import LLMModel
+    from topsailai.ai_base import llm_base as llm_base_module
+    from tests.unit.utils.time_recorder import module_time
+
+    state = {"remaining": failures}
+
+    def _flaky(*_args, **_kwargs):
+        """Fail while the budget lasts, then return a normal result."""
+        if state["remaining"] > 0:
+            state["remaining"] -= 1
+            raise error_factory()
+        return (None, "ok")
+
+    mock = MagicMock(side_effect=_flaky)
+    stack = ExitStack()
+    stack.enter_context(patch.object(LLMModel, "call_llm_model", mock))
+    stack.enter_context(patch.object(LLMModel, "call_llm_model_by_stream", mock))
+    stack.enter_context(
+        patch.object(
+            LLMModel,
+            "_split_native_tool_call_response",
+            return_value=(None, "ok", 1, 1),
+        )
+    )
+    stack.enter_context(patch.object(LLMModel, "_return_chat_response", return_value="ok"))
+    stack.enter_context(module_time(llm_base_module))
+    return stack, mock
+
+
+def test_summary_request_survives_more_than_eighteen_transient_failures():
+    """A summary request must retry past the ordinary 18-attempt budget."""
+    from unittest.mock import patch
+
+    from topsailai.ai_base.llm_base import LLMModel
+    from topsailai.ai_base.llm_control.exception import LLMProviderTimeoutError
+
+    class _Agent(object):
+        """Minimal agent that owns the guard."""
+
+    agent = _Agent()
+    agent._summary_window_guard = SummaryWindowGuard(
+        window_size=10, max_summaries=3
+    )
+    model = LLMModel()
+    stack, mock = _counting_llm_stack(
+        25, lambda: LLMProviderTimeoutError("first byte timeout")
+    )
+
+    with stack, patch(
+        "topsailai.ai_base.llm_base.get_agent_object", return_value=agent
+    ):
+        assert model.chat(
+            [{"role": "user", "content": "hi"}], is_summary_request=True
+        ) == "ok"
+
+    assert mock.call_count == 26
+
+
+def test_summary_request_non_transient_failure_still_exhausts_at_eighteen():
+    """A permanent failure on a summary request keeps the ordinary budget."""
+    from unittest.mock import patch
+
+    from topsailai.ai_base.exception import LLMRetryExhaustedError
+    from topsailai.ai_base.llm_base import LLMModel
+
+    class _Agent(object):
+        """Minimal agent that owns the guard."""
+
+    agent = _Agent()
+    agent._summary_window_guard = SummaryWindowGuard(
+        window_size=10, max_summaries=3
+    )
+    model = LLMModel()
+    stack, mock = _counting_llm_stack(100, lambda: RuntimeError("permanent failure"))
+
+    with stack, patch(
+        "topsailai.ai_base.llm_base.get_agent_object", return_value=agent
+    ):
+        with pytest.raises(LLMRetryExhaustedError) as excinfo:
+            model.chat([{"role": "user", "content": "hi"}], is_summary_request=True)
+
+    assert excinfo.value.attempts == 18
+    assert mock.call_count == 18
+
+
+def test_ordinary_request_still_exhausts_at_eighteen():
+    """An ordinary request keeps its 18-attempt budget."""
+    from unittest.mock import patch
+
+    from topsailai.ai_base.exception import LLMRetryExhaustedError
+    from topsailai.ai_base.llm_base import LLMModel
+
+    model = LLMModel()
+    stack, mock = _counting_llm_stack(100, lambda: RuntimeError("permanent failure"))
+
+    with stack, patch(
+        "topsailai.ai_base.llm_base.get_agent_object", return_value=None
+    ):
+        with pytest.raises(LLMRetryExhaustedError) as excinfo:
+            model.chat([{"role": "user", "content": "hi"}], for_response=True)
+
+    assert excinfo.value.attempts == 18
+    assert mock.call_count == 18
+
+
+def test_normal_return_performs_exactly_one_attempt():
+    """A normal return must never retry."""
+    from unittest.mock import patch
+
+    from topsailai.ai_base.llm_base import LLMModel
+
+    model = LLMModel()
+    stack, mock = _counting_llm_stack(0, lambda: RuntimeError("unused"))
+
+    with stack, patch(
+        "topsailai.ai_base.llm_base.get_agent_object", return_value=None
+    ):
+        assert model.chat(
+            [{"role": "user", "content": "hi"}], is_summary_request=True
+        ) == "ok"
+
+    assert mock.call_count == 1
+
+
+def test_summary_funnel_passes_turn_policy_without_back_to_chat():
+    """A summary request inherits the turn policy but never offers back-to-chat."""
+    from unittest.mock import MagicMock
+
+    from topsailai.ai_base.llm_control.llm_retry import LLMRetryInteractionPolicy
+    from topsailai.workspace.context.base import ContextRuntimeBase
+
+    runtime = ContextRuntimeBase()
+    runtime.ai_agent = MagicMock()
+    runtime.ai_agent._llm_retry_policy = LLMRetryInteractionPolicy(
+        interactive_enabled=True,
+        allow_back_to_chat=True,
+        input_func=lambda _: "1",
+    )
+    llm_chat = MagicMock()
+    llm_chat.llm_model.tokenStat = MagicMock(current_cached_tokens=None)
+    llm_chat.chat.return_value = "summary"
+
+    runtime._chat_for_summary(llm_chat, need_print=False)
+
+    _, kwargs = llm_chat.chat.call_args
+    policy = kwargs["retry_interaction_policy"]
+    assert policy.interactive_enabled is True
+    assert policy.allow_back_to_chat is False
+    assert policy.input_func is not None
+
+
+def test_interactive_summary_request_prompts_at_cycle_exhaustion():
+    """An interactive summary request asks the human at the ordinary cycle end.
+
+    The cycle length stays 18 so the prompt appears at the same place as a
+    mainline request, and the human's Retry answer continues the same request.
+    """
+    from unittest.mock import patch
+
+    from topsailai.ai_base.llm_base import LLMModel
+    from topsailai.ai_base.llm_control.exception import LLMProviderTimeoutError
+    from topsailai.ai_base.llm_control.llm_retry import LLMRetryInteractionPolicy
+
+    class _Agent(object):
+        """Minimal agent that owns the guard."""
+
+    agent = _Agent()
+    agent._summary_window_guard = SummaryWindowGuard(
+        window_size=10, max_summaries=3
+    )
+    model = LLMModel()
+    stack, mock = _counting_llm_stack(
+        19, lambda: LLMProviderTimeoutError("first byte timeout")
+    )
+    prompts = []
+
+    def decide(policy, *, allow_retry, warning_func):
+        """Record the prompt and answer Retry once."""
+        prompts.append((allow_retry, policy.allow_back_to_chat))
+        return "retry"
+
+    policy = LLMRetryInteractionPolicy(
+        interactive_enabled=True,
+        allow_back_to_chat=False,
+        input_func=lambda _: "1",
+        max_manual_retry_cycles=1,
+    )
+
+    with stack, patch(
+        "topsailai.ai_base.llm_base.get_agent_object", return_value=agent
+    ), patch(
+        "topsailai.ai_base.llm_base._read_retry_exhaustion_action", decide
+    ):
+        assert model.chat(
+            [{"role": "user", "content": "hi"}],
+            is_summary_request=True,
+            retry_interaction_policy=policy,
+        ) == "ok"
+
+    assert prompts == [(True, False)]
+    assert mock.call_count == 20
