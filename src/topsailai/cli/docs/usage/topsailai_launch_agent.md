@@ -374,6 +374,7 @@ Context sources are read in the same order: `_` first, then `_default` for legac
 - Launches the configured `ai_agent_driver` using `os.system` by default, or `subprocess.run` when `--subprocess` is passed.
 - Cleans up the temporary context file on exit, uncaught exceptions, and `SIGINT`/`SIGTERM`.
 - Loads the optional top-level `self_environs` section into the launcher's own process environment (`os.environ`) at startup as initial settings. These variables are NOT merged into the launched driver's environment.
+- Loads the optional top-level `env_file` file(s) into the launcher's own process environment (`os.environ`) at startup, without replacing a value already present. See "Environment File (`env_file`)".
 
 ## Context Item Selection
 
@@ -521,6 +522,7 @@ The settings file is `.topsailai/settings.yaml` in the current working directory
 ```yaml
 ai_agent_driver: "topsailai_agent_chats"
 workspace: "."
+env_file: "path.env.local"
 scan:
   include_files: false
   preferred_extensions: [".md"]
@@ -630,4 +632,35 @@ self_environs:
   TOPSAILAI_HOME: "/custom/home"
   HTTPS_PROXY: "http://proxy.example:3128"
 ```
+
+### Environment File (`env_file`)
+
+The optional top-level `env_file` key names one environment-variable file, or a
+list of them, that the launcher loads into its OWN process environment
+(`os.environ`) at startup. Use it to keep local values such as workspace paths
+out of the settings file itself.
+
+```yaml
+env_file: "path.env.local"
+```
+
+```yaml
+env_file:
+  - "path.env.local"
+  - "secrets.env.local"
+```
+
+- A relative path is resolved against the configured `workspace`, matching the
+  rule for context file paths; an absolute path is used as given.
+- Files are loaded in the listed order with `override=False`, so a value already
+  present in the process environment is never replaced. A caller's exported
+  value therefore outranks the file, and `self_environs` (applied first) outranks
+  the file as well.
+- A missing file is ignored. A malformed value (not a path or a list of paths, or
+  a blank entry) prints a warning and the launch continues.
+- Like `self_environs`, these variables seed the launcher process environment.
+  The launched driver inherits them because its environment is built from the
+  launcher's process environment, and the `environment` section still outranks
+  them for a name it also sets.
+- The key is honored on the `--scan` path as well as the normal launch path.
 

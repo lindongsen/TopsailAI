@@ -334,6 +334,81 @@ def _apply_self_environs(settings):
     for key, value in self_environs.items():
         os.environ[str(key)] = str(value)
 
+
+def _resolve_workspace(settings):
+    """Return the absolute workspace directory configured in settings.yaml."""
+    workspace = settings.get("workspace", os.getcwd()) or "."
+    if not os.path.isabs(workspace):
+        workspace = os.path.abspath(workspace)
+    return workspace
+
+
+def _resolve_env_file_paths(settings, workspace):
+    """Return the absolute env-file paths named by the top-level ``env_file`` key.
+
+    ``env_file`` accepts one path string or a list of path strings. A relative
+    path is resolved against ``workspace``, matching the launcher's rule for
+    context file paths. A malformed value warns and yields no path.
+    """
+    raw = settings.get("env_file") if isinstance(settings, dict) else None
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        entries = [raw]
+    elif isinstance(raw, list):
+        entries = raw
+    else:
+        print(
+            "[TopsailAI-Launcher] Warning: 'env_file' must be a path or a list "
+            "of paths; ignoring.",
+            file=sys.stderr,
+        )
+        return []
+    paths = []
+    for entry in entries:
+        if not isinstance(entry, str) or not entry.strip():
+            print(
+                "[TopsailAI-Launcher] Warning: 'env_file' entries must be "
+                "non-empty path strings; ignoring entry.",
+                file=sys.stderr,
+            )
+            continue
+        path = entry.strip()
+        if not os.path.isabs(path):
+            path = os.path.join(workspace, path)
+        paths.append(os.path.abspath(path))
+    return paths
+
+
+def _apply_env_file(settings, workspace):
+    """Load the top-level ``env_file`` files into the process environment.
+
+    Values already present in the process environment are never replaced, so a
+    caller's exported value outranks the file and ``self_environs`` (applied
+    earlier) keeps its precedence. A missing file is ignored and a load failure
+    warns, matching the project's script-env convention.
+    """
+    for path in _resolve_env_file_paths(settings, workspace):
+        if not os.path.isfile(path):
+            continue
+        try:
+            from dotenv import load_dotenv
+        except ImportError:
+            print(
+                "[TopsailAI-Launcher] Warning: python-dotenv is required to "
+                "load 'env_file'; ignoring.",
+                file=sys.stderr,
+            )
+            return
+        try:
+            load_dotenv(path, override=False)
+        except Exception as exc:
+            print(
+                f"[TopsailAI-Launcher] Warning: Failed to load env file "
+                f"'{path}': {exc}",
+                file=sys.stderr,
+            )
+
 @dataclasses.dataclass(frozen=True)
 class ContextSource:
     """A single context source: either a file path or a shell command."""
@@ -691,6 +766,12 @@ ai_agent_driver: "topsailai_agent_chats"
 # Working directory for the launched driver.
 workspace: "."
 
+# Optional environment-variable file(s) loaded at startup. One path or a list
+# of paths; a relative path is resolved against `workspace`. Values already in
+# the process environment are never replaced, and `self_environs` outranks the
+# file. A missing file is ignored.
+# env_file: "path.env.local"
+
 # Workspace scan configuration for the folder tree appended to the agent context.
 #   include_files:         when true, list files as well as folders. Default: false
 #                          (folders only), which keeps the first-turn context small.
@@ -817,6 +898,12 @@ ai_agent_driver: {ai_agent_driver}
 
 # Working directory for the launched driver.
 workspace: {workspace}
+
+# Optional environment-variable file(s) loaded at startup. One path or a list
+# of paths; a relative path is resolved against `workspace`. Values already in
+# the process environment are never replaced, and `self_environs` outranks the
+# file. A missing file is ignored.
+# env_file: "path.env.local"
 
 # Workspace scan configuration for the folder tree appended to the agent context.
 #   include_files:         when true, list files as well as folders. Default: false
@@ -2508,6 +2595,7 @@ def main():
             os.path.join(os.getcwd(), ".topsailai", "settings.yaml")
         )
         _apply_self_environs(scan_settings)
+        _apply_env_file(scan_settings, _resolve_workspace(scan_settings))
         scan_include_setting, scan_preferred = _resolve_scan_settings(scan_settings)
         scan_include_files = _resolve_scan_include_files(
             args.include_files, settings_flag=scan_include_setting
@@ -2534,9 +2622,10 @@ def main():
     # environment as initial settings (they are not merged into the driver env).
     _apply_self_environs(settings)
 
-    workspace = settings.get("workspace", os.getcwd()) or "."
-    if workspace[0] != "/":
-        workspace = os.path.abspath(workspace)
+    workspace = _resolve_workspace(settings)
+    # Load the optional top-level env_file files after self_environs, so an
+    # inline self_environs value outranks a value from the file.
+    _apply_env_file(settings, workspace)
 
     env_map = settings.get("environment", {}) or {}
     # Interactive selection results. The driver chosen from the item page or
