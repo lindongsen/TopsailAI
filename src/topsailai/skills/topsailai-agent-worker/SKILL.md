@@ -594,8 +594,10 @@ appears to do nothing.
 
 ## Environment variables
 
-- Agent environment variables are stored in `~/.topsailai/.env.local` and
-  `~/.topsailai/.env`. `.env.local` is loaded first and takes precedence.
+- Agent environment variables are stored in `TOPSAILAI_HOME/.env.local` and
+  `TOPSAILAI_HOME/.env` (default `TOPSAILAI_HOME` is `~/.topsailai`). `.env.local`
+  is loaded first and takes precedence. These are also called the topsailai
+  agent's global default environment variables.
 - `.env` is the reference list of every supported variable and its default
   value. Treat it as read-only documentation.
 - `.env.local` holds user-specific overrides and secrets.
