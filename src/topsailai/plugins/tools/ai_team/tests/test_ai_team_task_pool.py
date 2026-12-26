@@ -896,6 +896,101 @@ def test_build_agent_environment_uses_supplied_task_id(monkeypatch):
     assert default["TOPSAILAI_TASK_ID"] == "topsailai.123"
 
 
+def test_build_agent_environment_removes_only_manager_settings(monkeypatch):
+    """Manifest-listed values stop while unrelated inherited values pass."""
+    module = _load("ai_team_tool_manager_env", SRC_ROOT / "ai_team_tool.py")
+    monkeypatch.setenv(
+        "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST",
+        json.dumps({
+            "version": 1,
+            "names": ["TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP", "MANAGER_ONLY"],
+        }),
+    )
+    monkeypatch.setenv("TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP", "0")
+    monkeypatch.setenv("MANAGER_ONLY", "settings-value")
+    monkeypatch.setenv("MEMBER_REQUIRED", "inherited-value")
+
+    environment = module._build_agent_environment(
+        "one", "/p", "/tmp/topsailai.123", "/tmp/r"
+    )
+
+    assert "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST" not in environment
+    assert "TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP" not in environment
+    assert "MANAGER_ONLY" not in environment
+    assert environment["MEMBER_REQUIRED"] == "inherited-value"
+
+
+def test_build_agent_environment_keeps_legacy_behavior_without_manifest(monkeypatch):
+    """Managers not started by the new launcher keep ordinary inheritance."""
+    module = _load("ai_team_tool_legacy_env", SRC_ROOT / "ai_team_tool.py")
+    monkeypatch.delenv("TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST", raising=False)
+    monkeypatch.setenv("LEGACY_INHERITED", "present")
+
+    environment = module._build_agent_environment(
+        "one", "/p", "/tmp/topsailai.123", "/tmp/r"
+    )
+
+    assert environment["LEGACY_INHERITED"] == "present"
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        "not-json",
+        json.dumps({"version": 2, "names": ["SETTING"]}),
+        json.dumps({"version": 1, "names": "SETTING"}),
+        json.dumps({"version": 1, "names": [""]}),
+    ],
+)
+def test_build_agent_environment_rejects_invalid_manifest(monkeypatch, manifest):
+    """Present but invalid ownership metadata fails closed."""
+    module = _load("ai_team_tool_invalid_env", SRC_ROOT / "ai_team_tool.py")
+    monkeypatch.setenv("TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST", manifest)
+
+    with pytest.raises(ValueError, match="TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST"):
+        module._build_agent_environment("one", "/p", "/tmp/topsailai.123", "/tmp/r")
+
+
+def test_filtered_member_loads_current_dotenv_value(tmp_path, monkeypatch):
+    """A fresh member dynamically loads the filtered name from .env.local."""
+    module = _load("ai_team_tool_dynamic_env", SRC_ROOT / "ai_team_tool.py")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env.local").write_text(
+        "TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP=dynamic-member-value\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TOPSAILAI_HOME", str(home))
+    monkeypatch.setenv(
+        "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST",
+        json.dumps({
+            "version": 1,
+            "names": ["TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP"],
+        }),
+    )
+    monkeypatch.setenv("TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP", "0")
+
+    environment = module._build_agent_environment(
+        "one", "/p", "/tmp/topsailai.123", "/tmp/r"
+    )
+    result = subprocess.run(
+        [
+            os.fspath(Path(os.sys.executable)),
+            "-c",
+            "import os, topsailai; print(os.environ.get("
+            "'TOPSAILAI_CONTEXT_MESSAGES_TAIL_OFFSET_TO_KEEP', ''))",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=environment,
+        cwd=PROJECT_ROOT,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "dynamic-member-value"
+
+
 def test_build_agent_environment_keeps_only_the_recursion_guard(monkeypatch):
     """The manager's denylist is not forwarded; only ai_team is disabled."""
     # A manager-only exclusion such as cmd_tool must not reach the member: the

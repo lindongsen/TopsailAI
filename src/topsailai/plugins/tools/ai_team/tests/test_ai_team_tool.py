@@ -491,6 +491,29 @@ def test_call_agent_applies_minimum_to_subprocess_wait(monkeypatch, tmp_path):
     assert observed == [86400]
 
 
+def test_execute_agent_refuses_invalid_settings_manifest(monkeypatch, tmp_path):
+    """Invalid ownership metadata fails before any member process starts."""
+    member_file = tmp_path / "worker.member"
+    agent_file = tmp_path / "worker.agent"
+    member_file.write_text("worker", encoding="utf-8")
+    agent_file.write_text("#!/bin/sh\n", encoding="utf-8")
+    agent_file.chmod(0o700)
+    monkeypatch.setattr(MODULE, "get_member_prompt", lambda member_name: "")
+    monkeypatch.setenv("TOPSAILAI_TEAM_PROMPT_CONTENT", "")
+    monkeypatch.setenv("TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST", "not-json")
+    monkeypatch.setattr(
+        MODULE.subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("member process started"),
+    )
+
+    result = MODULE._execute_agent(str(member_file), "work")
+
+    assert result.status == "failed"
+    assert "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST" in result.error
+    assert not MODULE._ACTIVE_PROCESSES
+
+
 def test_execute_agent_timeout_terminates_owned_process(monkeypatch, tmp_path):
     """A timed-out launcher is terminated and reported without a background process."""
     member_file = tmp_path / "slow.member"

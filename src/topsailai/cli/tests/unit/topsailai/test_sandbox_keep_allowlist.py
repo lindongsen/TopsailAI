@@ -255,6 +255,7 @@ def test_discovery_emits_only_topsailai_prefixed_names() -> None:
         "HOME": "/root",
         "TOPSAILAI_TASK": "do the thing",
         "TOPSAILAI_AGENT_DRIVER": "topsailai_agent_chats",
+        "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST": '{"version":1,"names":[]}',
         "NOT_TOPSAILAI": "no",
         "PATH_EXTRA": "yes",
     }
@@ -263,6 +264,7 @@ def test_discovery_emits_only_topsailai_prefixed_names() -> None:
 
     assert "TOPSAILAI_TASK" in names
     assert "TOPSAILAI_AGENT_DRIVER" in names
+    assert "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST" in names
     assert "NOT_TOPSAILAI" not in names
     assert "PATH_EXTRA" not in names
     assert "PATH" not in names

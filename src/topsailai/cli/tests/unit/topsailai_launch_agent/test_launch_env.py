@@ -123,6 +123,95 @@ def test_env_option_outranks_base_and_item_in_the_child(tmp_path, monkeypatch):
     assert observed["EMPTY_VALUE"] == ""
 
 
+def test_manager_receives_settings_values_and_versioned_manifest(tmp_path, monkeypatch):
+    """The manager receives real values and names-only ownership metadata."""
+    record = tmp_path / "child-env.json"
+    driver = tmp_path / "fake-driver.py"
+    driver.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os\n"
+        "manifest = json.loads(os.environ['TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST'])\n"
+        "with open(os.environ['OUTPUT_FILE'], 'w', encoding='utf-8') as handle:\n"
+        "    json.dump({'base': os.environ.get('BASE_ONLY'), "
+        "'item': os.environ.get('ITEM_ONLY'), 'manifest': manifest}, handle)\n",
+        encoding="utf-8",
+    )
+    driver.chmod(0o700)
+    _write_settings(
+        tmp_path,
+        str(driver),
+        base_env={"OUTPUT_FILE": str(record)},
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["topsailai_launch_agent.py", "--subprocess"])
+
+    with open(os.devnull, "r", encoding="utf-8") as stdin:
+        monkeypatch.setattr(launcher.sys, "stdin", stdin)
+        with pytest.raises(SystemExit) as error:
+            launcher.main()
+
+    assert error.value.code == 0
+    observed = json.loads(record.read_text(encoding="utf-8"))
+    assert observed["base"] == "base"
+    assert observed["item"] == "item"
+    assert observed["manifest"] == {
+        "version": 1,
+        "names": ["BASE_ONLY", "ITEM_ONLY", "OUTPUT_FILE"],
+    }
+
+
+def test_manifest_uses_only_base_and_selected_item_names():
+    """Unselected item names and all setting values stay out of the manifest."""
+    manifest = launcher._build_manager_settings_env_manifest(
+        {"SHARED": "base-secret", "BASE_ONLY": "base"},
+        {"SHARED": "item-secret", "ITEM_ONLY": "item"},
+    )
+
+    assert json.loads(manifest) == {
+        "version": 1,
+        "names": ["BASE_ONLY", "ITEM_ONLY", "SHARED"],
+    }
+    assert "base-secret" not in manifest
+    assert "item-secret" not in manifest
+    assert "UNSELECTED_ONLY" not in manifest
+
+
+def test_caller_override_keeps_settings_name_manager_owned(tmp_path, monkeypatch):
+    """A caller changes the manager value but not the settings ownership."""
+    record = tmp_path / "child-env.json"
+    driver = tmp_path / "fake-driver.py"
+    driver.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os\n"
+        "with open(os.environ['OUTPUT_FILE'], 'w', encoding='utf-8') as handle:\n"
+        "    json.dump({'shared': os.environ['SHARED'], 'manifest': "
+        "json.loads(os.environ['TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST'])}, handle)\n",
+        encoding="utf-8",
+    )
+    driver.chmod(0o700)
+    _write_settings(
+        tmp_path,
+        str(driver),
+        base_env={"SHARED": "from-settings", "OUTPUT_FILE": str(record)},
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["topsailai_launch_agent.py", "--subprocess", "--env", "SHARED=from-caller"],
+    )
+
+    with open(os.devnull, "r", encoding="utf-8") as stdin:
+        monkeypatch.setattr(launcher.sys, "stdin", stdin)
+        with pytest.raises(SystemExit) as error:
+            launcher.main()
+
+    assert error.value.code == 0
+    observed = json.loads(record.read_text(encoding="utf-8"))
+    assert observed["shared"] == "from-caller"
+    assert "SHARED" in observed["manifest"]["names"]
+
+
 def test_driver_override_still_outranks_a_caller_env_value(tmp_path, monkeypatch):
     """The child must advertise the driver that is really running."""
     record = tmp_path / "child-env.json"

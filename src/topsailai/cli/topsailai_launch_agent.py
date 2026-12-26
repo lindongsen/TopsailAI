@@ -63,6 +63,8 @@ _TASK_MESSAGE_FILE = None
 # Names treated as the shared base configuration. "_" is the preferred alias;
 # "_default" is kept for backward compatibility.
 BASE_ITEM_NAMES = ("_", "_default")
+# Versioned, names-only provenance for manager-owned settings environment.
+_MANAGER_SETTINGS_ENV_MANIFEST = "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST"
 # Default age threshold (days) for cleaning stale files in the workspace .tmp/ directory.
 # Files older than this many days are removed on launch; fresher files are kept.
 # Configurable via TOPSAILAI_CLI_TMP_CLEANUP_MAX_AGE_DAYS (default: 1 day).
@@ -291,6 +293,12 @@ def _get_base_env(env_map):
     merged = dict(default_env)
     merged.update(underscore_env)
     return merged
+
+
+def _build_manager_settings_env_manifest(base_env, item_env):
+    """Return the versioned, names-only settings ownership manifest."""
+    payload = {"version": 1, "names": sorted(set(base_env) | set(item_env))}
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
 def _resolve_project_folder(env_map, item_name):
@@ -2839,6 +2847,11 @@ def main():
     merged_env.update(base_env)
     merged_env.update(item_env)
     merged_env.update(env_overrides)
+    # Set after caller overrides so callers cannot forge settings ownership.
+    # The manifest carries variable names only and never includes their values.
+    merged_env[_MANAGER_SETTINGS_ENV_MANIFEST] = (
+        _build_manager_settings_env_manifest(base_env, item_env)
+    )
     # Keep the child environment consistent with the driver actually launched.
     # Without this, an interactive override would start the chosen driver while
     # the child still advertised the overridden TOPSAILAI_AGENT_DRIVER value.

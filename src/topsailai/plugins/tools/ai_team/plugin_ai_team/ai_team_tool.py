@@ -40,6 +40,7 @@ from topsailai.plugins.tools.ai_team.plugin_ai_team.ai_team_utils.ai_team_task_r
 # task number without the dispatcher hand-writing it. The marker is the exact
 # prefix; idempotency checks for this prefix to avoid double-prepending.
 _TASK_DECLARATION_MARKER = "You are the executor of this task; your task number = the trailing number of the task_id you received (e.g. -"
+_MANAGER_SETTINGS_ENV_MANIFEST = "TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST"
 
 
 def _prepend_task_declaration(task: str, task_id: str | None) -> str:
@@ -401,12 +402,31 @@ def _pid_in_group(pid: int, pgid: int) -> bool:
 
 
 
+def _remove_manager_settings_environment(environment: dict[str, str]) -> None:
+    """Remove settings-owned values or reject an invalid ownership manifest."""
+    raw_manifest = environment.pop(_MANAGER_SETTINGS_ENV_MANIFEST, None)
+    if raw_manifest is None:
+        return
+    try:
+        manifest = json.loads(raw_manifest)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid {_MANAGER_SETTINGS_ENV_MANIFEST}: malformed JSON") from exc
+    if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        raise ValueError(f"invalid {_MANAGER_SETTINGS_ENV_MANIFEST}: unsupported version")
+    names = manifest.get("names")
+    if not isinstance(names, list) or not all(isinstance(name, str) and name for name in names):
+        raise ValueError(f"invalid {_MANAGER_SETTINGS_ENV_MANIFEST}: names must be non-empty strings")
+    for name in names:
+        environment.pop(name, None)
+
+
 def _build_agent_environment(member_name: str, sys_prompt_file_path: str, task_file: str, result_file: str, task_id: str | None = None) -> dict[str, str]:
     """Build an isolated child environment for one member-agent invocation."""
     # task_id is optional so every existing caller keeps its behaviour. An async
     # caller supplies it to make the member report the same identifier the pool
     # already recorded, instead of the task temp-file basename.
     environment = os.environ.copy()
+    _remove_manager_settings_environment(environment)
     environment.update({
         "PATH": os.environ.get("PATH", ""),
         "TOPSAILAI_ENABLE_SESSION_TEE_OUT": "1" if need_session_tee_out() else "0",
@@ -519,7 +539,16 @@ def _execute_agent(member_id: str, task: str, timeout_seconds: float = 0, task_i
         file_tool.ctxm_temp_file(task) as (task_file, _),
     ):
         result_file = task_file + ".result"
-        environment = _build_agent_environment(member_name, sys_prompt_file_path, task_file, result_file, task_id)
+        try:
+            environment = _build_agent_environment(
+                member_name, sys_prompt_file_path, task_file, result_file, task_id
+            )
+        except ValueError as exc:
+            logger.error("[call_agent] refusing member environment: member=%s error=%s", member_name, exc)
+            return AgentExecutionResult(
+                resolved_member_id, member_name, "failed", None, str(exc),
+                time.monotonic() - started_at,
+            )
         logger.info("[call_agent] launching member: member=%s system_prompt=%s result_file=%s", member_name, sys_prompt_file_path, result_file)
         process = None
         record = None

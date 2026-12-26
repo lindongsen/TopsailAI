@@ -31,6 +31,8 @@ This document lists environment variables read or produced by the `ai-team-4-top
 
 These are core TopsailAI variables that the plugin reads while preparing member calls. Their authoritative definitions and general behavior belong to TopsailAI core documentation.
 
+The launcher supplies `TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST`, a versioned JSON object containing only the names selected from `settings.yaml` `environment`. Before member launch, the plugin removes every listed variable and the manifest itself from the copied manager environment. This lets the fresh member dynamically load same-named values from its own `.env.local` while unrelated inherited values remain available. A missing manifest preserves legacy launch behavior; a present malformed or unsupported manifest refuses member launch so manager-only values cannot leak silently.
+
 | Variable | Default | Valid values | Plugin use |
 |---|---:|---|---|
 | `TOPSAILAI_ENABLE_SESSION_LOCK` | Core default | Boolean value accepted by TopsailAI `EnvReader` | If the manager already holds a session lock, member-agent session locking is disabled. |

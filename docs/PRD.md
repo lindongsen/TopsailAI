@@ -1,0 +1,55 @@
+---
+maintainer: AI
+author: DawsonLin
+workspace: .
+ProjectFolder: .
+ProjectRootFolder: .
+ProjectCode: TOPSAILAI
+programming_language: python
+---
+
+# Product Requirements
+
+## Original request
+
+Keep environment values selected from workspace `settings.yaml` local to the manager agent while delegated members dynamically use their own environment configuration.
+
+## Approved requirement
+
+### PRD-M01 Manager and member environment ownership
+
+A manager receives the selected base and item values from `settings.yaml` `environment`. A delegated member does not inherit those settings-owned values and remains able to load current values from its own `.env.local`. Other required process environment continues to be inherited.
+
+## Goals and non-goals
+
+- Keep manager-specific workspace settings out of delegated members.
+- Preserve dynamic member configuration without hardcoded fallback values.
+- Preserve unrelated environment inheritance.
+- Do not change workspace settings files or restart running services.
+
+## Roles and user stories
+
+- As a team manager operator, I can tune manager context behavior without silently changing every member.
+- As a member agent, I use my current local environment configuration when the manager has a setting with the same name.
+
+## Volume index
+
+| Volume ID | Scope | Status | Owning module |
+|---|---|---|---|
+| PRD-M01 | Manager/member environment ownership | Approved | Launcher and AI-team plugin |
+
+## Priority
+
+PRD-M01 is required.
+
+## Global acceptance criteria
+
+- The manager observes selected `settings.yaml` environment values.
+- A member does not inherit those values.
+- The member dynamically loads its own `.env.local` values.
+- Unrelated inherited environment remains available to the member.
+- Invalid ownership metadata prevents member launch instead of leaking manager values.
+
+## Assumptions, constraints, and open questions
+
+The launcher and member run as separate processes. A manager not started by a manifest-aware launcher keeps the legacy inheritance behavior for compatibility.

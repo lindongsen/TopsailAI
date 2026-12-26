@@ -362,6 +362,8 @@ Context sources are read in the same order: `_` first, then `_default` for legac
 
 `TOPSAILAI_AGENT_DRIVER` is the one value a caller cannot override through `--env`: the launcher always sets it to the driver it actually runs, because the child must advertise the driver that is really running. Every other name supplied through `--env` wins over the project configuration. An empty value is preserved rather than treated as unset, a malformed entry or an invalid variable name is a usage error, and a repeated name with a different value is rejected instead of silently keeping one of them.
 
+The selected settings `environment` names belong to the launched manager. The launcher passes a versioned, names-only internal manifest in `TOPSAILAI_MANAGER_SETTINGS_ENV_MANIFEST`. Before an AI-team manager starts a delegated member, the plugin removes every manifest-listed name and the manifest itself from the copied environment. The fresh member can therefore load its current same-named value from `.env.local`; unrelated inherited variables continue unchanged. A settings-owned name remains manager-only when `--env` overrides its manager value. The manifest contains no configuration values.
+
 ## Launch Pipeline
 
 - Reads `.topsailai/settings.yaml` from the current working directory.
