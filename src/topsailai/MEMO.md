@@ -43,6 +43,10 @@ The detailed design notes, conventions, and known pitfalls for each logical comp
 
 For implementation details, environment variables, and coding conventions, refer to the split MEMO files above.
 
+## MEMO: System Prompt Composition
+
+[MEMO.AgentCore.md](./MEMO.AgentCore.md#system-prompt-composition) — Agent Core maintains main/default, environment, and tool system-prompt categories, then merges them in that order into one system message before an LLM request; script providers extend existing categories rather than creating a fourth one.
+
 ## MEMO: `features/90ai-added.md` Is Only for Important Features
 
 The full rule lives in [docs/Documentation_Conventions.md](./docs/Documentation_Conventions.md) — section "`features/90ai-added.md` Is Only for Important Features".
