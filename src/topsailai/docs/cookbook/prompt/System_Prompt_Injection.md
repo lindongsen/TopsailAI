@@ -172,6 +172,270 @@ after get_extra_prompt: True
 after attr: False
 ```
 
+## The Environment Prompt
+
+A fact that changes while the session runs — whether the maintenance window is open, which node is
+primary — cannot live in the main system prompt, because that prompt is built once when the prompt
+object is constructed. The framework keeps a second system-prompt category for exactly this: the
+environment prompt.
+
+`PromptBase.messages` holds three system-prompt categories: the main/default prompt, the environment
+prompt, and the tool prompt. `ENV_PROMPT` and `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` feed the second
+one, which is message 1. Immediately before an LLM request the default
+`TOPSAILAI_HOOK_BEFORE_LLM_CHAT` handler merges all system-role messages into one leading system
+message, so the environment text reaches the model joined to the main and tool prompts with two
+newlines.
+
+The environment message is the one that is rebuilt on every Agent iteration; the main prompt is
+built once, and the tool prompt is rebuilt only when the tool set changes. `generate_prompt_for_env()`
+is the environment message's single funnel, and it reads the `ENV_PROMPT` file and runs the command
+on every call, with no cache and no timer:
+
+| Point | Trigger |
+|---|---|
+| `PromptBase.__init__` | `reset_messages()` builds messages 0, 1 and 2 |
+| `PromptBase.init_prompt()` | Every `new_session()`, and every turn when `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` keeps the message list |
+| End of every Agent iteration | `AgentBase._run` calls `update_message_for_env()` before the next request |
+| `LLMChat.chat(need_env_message=True)` | Direct LLM chat, the default |
+| Summary requests | Pass `need_env_message=False`, so they do not trigger it |
+
+A fact that changes during a session therefore reaches the model at the next refresh point without a
+restart. That is the reason to use this entry point instead of the main system prompt: the main
+prompt is built once, while the environment message is rebuilt at every iteration.
+
+## Example: Maintenance Window in the Environment Prompt
+
+The example lives at `examples/env_prompt_refresh/refresh_env_prompt.py`. An operator runs the agent
+during a maintenance window, and the model must know, before it decides whether a restart is safe,
+whether the window is open right now and how long it has left. The window itself is a small state
+file the operator edits, but "open now" and "minutes remaining" change every minute, so no file can
+hold them. The command computes them from the window file and the current clock.
+
+```python
+#!/usr/bin/env python3
+"""Report whether the maintenance window is open, for the environment prompt.
+
+Scenario: an operator runs the agent during a maintenance window, and the model
+must know, before it decides whether a restart is safe, whether the window is
+open right now and how long it has left. The window itself is a small state
+file the operator edits, but "open now" and "minutes remaining" change every
+minute, so no file can hold them. This command computes them from the window
+file and the current clock and prints them for the environment prompt.
+"""
+
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+WINDOW_ENV = "TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE"
+
+
+def _read_window(path: Path) -> tuple[datetime, datetime]:
+    """Parse the start and end timestamps from the window state file.
+
+    Args:
+        path: The window state file.
+
+    Returns:
+        The start and end timestamps.
+
+    Raises:
+        ValueError: When the file does not hold two offset-aware ISO 8601
+            timestamps in ascending order.
+    """
+    lines = [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if len(lines) != 2:
+        raise ValueError("expected two lines: start and end")
+    start = datetime.fromisoformat(lines[0])
+    end = datetime.fromisoformat(lines[1])
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("timestamps must carry a UTC offset")
+    if end <= start:
+        raise ValueError("end must be later than start")
+    return start, end
+
+
+def main() -> int:
+    """Print the window state and the minutes remaining, or fail loudly.
+
+    Returns:
+        0 after printing the fragment, 1 when the window file is unusable.
+    """
+    raw = os.getenv(WINDOW_ENV, "").strip()
+    if not raw:
+        print(f"refresh_env_prompt: {WINDOW_ENV} is unset", file=sys.stderr)
+        return 1
+    path = Path(raw)
+    if not path.is_file():
+        print(f"refresh_env_prompt: {raw} is not a readable file", file=sys.stderr)
+        return 1
+    try:
+        start, end = _read_window(path)
+    except ValueError as exc:
+        print(f"refresh_env_prompt: {raw}: {exc}", file=sys.stderr)
+        return 1
+
+    now = datetime.now(timezone.utc)
+    if now < start:
+        state = "CLOSED"
+        detail = f"opens in {int((start - now).total_seconds() // 60)} minutes"
+    elif now >= end:
+        state = "CLOSED"
+        detail = "the window has ended"
+    else:
+        state = "OPEN"
+        detail = f"{int((end - now).total_seconds() // 60)} minutes remaining"
+    print(f"Maintenance window: {start.isoformat()} .. {end.isoformat()}")
+    print(f"State: {state}, {detail}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+The window file holds two offset-aware ISO 8601 timestamps, start then end, one per line:
+
+```text
+2026-12-27T22:00:00+00:00
+2026-12-28T02:00:00+00:00
+```
+
+Run the command by hand and the state is printed:
+
+```bash
+export TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE=/tmp/env-prompt-cookbook/window.txt
+python3 /TopsailAI/src/topsailai/docs/cookbook/prompt/examples/env_prompt_refresh/refresh_env_prompt.py
+```
+
+```text
+Maintenance window: 2026-12-27T22:00:00+00:00 .. 2026-12-28T02:00:00+00:00
+State: OPEN, 154 minutes remaining
+```
+
+The minutes depend on the clock at the moment of the run. An ended window prints
+`State: CLOSED, the window has ended`, and a window that has not started prints
+`State: CLOSED, opens in N minutes`.
+
+The failure path is loud when run by hand:
+
+```bash
+env -u TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE python3 /TopsailAI/src/topsailai/docs/cookbook/prompt/examples/env_prompt_refresh/refresh_env_prompt.py
+```
+
+```text
+refresh_env_prompt: TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE is unset
+```
+
+The exit code is `1`. A malformed window file fails the same way:
+
+```bash
+printf 'not-a-timestamp\n' > /tmp/env-prompt-cookbook/bad.txt
+TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE=/tmp/env-prompt-cookbook/bad.txt python3 /TopsailAI/src/topsailai/docs/cookbook/prompt/examples/env_prompt_refresh/refresh_env_prompt.py
+```
+
+```text
+refresh_env_prompt: /tmp/env-prompt-cookbook/bad.txt: expected two lines: start and end
+```
+
+## Wiring the Command Into the Environment Message
+
+Point `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` at the command and name the window variable in
+`TOPSAILAI_CMD_ENV_KEYS`, because the command is a new process and inherits only the allowlisted
+child environment:
+
+```bash
+cd /TopsailAI/src
+export TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE=/tmp/env-prompt-cookbook/window.txt
+export TOPSAILAI_CMD_ENV_KEYS=TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE
+export TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT="python3 /TopsailAI/src/topsailai/docs/cookbook/prompt/examples/env_prompt_refresh/refresh_env_prompt.py"
+uv run python -c "from topsailai.context.prompt_env import generate_prompt_for_env; print(generate_prompt_for_env().split('PWD=\n')[-1])"
+```
+
+```text
+Maintenance window: 2026-12-27T22:00:00+00:00 .. 2026-12-28T02:00:00+00:00
+State: OPEN, 153 minutes remaining
+```
+
+Without `TOPSAILAI_CMD_ENV_KEYS` the command receives no window variable, exits `1`, and the
+framework logs a warning and contributes nothing:
+
+```text
+TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT produced no content: cmd=python3 /TopsailAI/src/topsailai/docs/cookbook/prompt/examples/env_prompt_refresh/refresh_env_prompt.py, ret=(1, '', 'refresh_env_prompt: TOPSAILAI_COOKBOOK_MAINTENANCE_WINDOW_FILE is unset\n'), contributing no content
+```
+
+The environment message still renders; only the fragment is missing.
+
+A failure after a successful run is different: the command already produced a fragment, so the
+framework keeps it and the environment prompt is unchanged. Break the window file and call again:
+
+```text
+first: 'Maintenance window: 2026-12-27T22:00:00+00:00 .. 2026-12-28T02:00:00+00:00\nState: OPEN, 128 minutes remaining'
+after failure: 'Maintenance window: 2026-12-27T22:00:00+00:00 .. 2026-12-28T02:00:00+00:00\nState: OPEN, 128 minutes remaining'
+```
+
+The warning says so: `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT produced no content: cmd=..., ret=(1, '',
+'...'), keeping the previously obtained content`. The retained fragment belongs to the command that
+produced it, so changing `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` to a command that fails contributes
+nothing instead of inheriting the old output, and clearing the variable drops the retained value.
+It lives for the process lifetime only, so a new process starts with nothing to keep.
+
+Two calls with a changed window file show the refresh:
+
+```text
+first: '\nMaintenance window: 2026-12-28T02:00:00+00:00 .. 2026-12-28T04:00:00+00:00\nState: CLOSED, opens in 160 minutes'
+second: '\nMaintenance window: 2026-12-28T00:00:00+00:00 .. 2026-12-28T23:00:00+00:00\nState: CLOSED, opens in 40 minutes'
+```
+
+The same holds for an `ENV_PROMPT` file: rewriting the file between two calls changes the message
+(`FIRST-CONTENT` then `SECOND-CONTENT`).
+
+`ENV_PROMPT` and the command compose. The command output is appended after the `ENV_PROMPT` content
+with a `---` line, and is used alone when `ENV_PROMPT` is empty:
+
+```text
+'\nRestart is allowed only inside the maintenance window.\n---\nMaintenance window: 2026-12-27T22:00:00+00:00 .. 2026-12-28T02:00:00+00:00\nState: OPEN, 153 minutes remaining'
+```
+
+Use `ENV_PROMPT` for the rule that does not change and the command for the fact that does.
+
+## Pitfalls of a Refreshing Prompt
+
+- **No cache means the command runs on every regeneration.** A command that costs a second costs a
+  second per Agent iteration. Keep it cheap, or move the expensive part into a file that `ENV_PROMPT`
+  reads.
+- **The child environment is allowlisted.** Only `HOME`, `PYTHONPATH`, `PATH`, `HOSTNAME`, `SHELL`,
+  `GOCACHE`, `GOPATH`, `GOMODCACHE` and the names in `TOPSAILAI_CMD_ENV_KEYS` reach the command. A
+  variable exported in the operator's shell is not visible to it.
+- **A file path in the script variable is not a script.** The value is run by a shell, so a document
+  path produces `Permission denied` and a warning, not the document:
+  `ret=(126, '', '/usr/bin/bash: line 1: /tmp/env-prompt-cookbook/window.txt: Permission denied\n')`.
+- **A daemonizing command can outlive the timeout.** The 60-second timeout fires, but the cleanup
+  path waits for the stdout pipe without a timeout, so a command that escapes the process group
+  (`setsid`, `ssh -f`) can block past it. Measured: `exec_cmd("setsid sh -c 'sleep 4' &", timeout=1)`
+  raised `TimeoutExpired` after 4.0 seconds. Do not start a daemon from a prompt command.
+- **A timeout is logged, not raised.** Unlike the system and tool prompt scripts, a timeout here
+  logs a warning, because this command runs on every regeneration and an exception would abort the
+  Agent iteration. Measured on a first run: `sleep 65` produced
+  `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT failed: Command 'sleep 65' timed out after 60 seconds, contributing no content`
+  after 60.1 seconds. After a successful run the same timeout logs
+  `..., keeping the previously obtained content` and the fragment stays in the prompt.
+- **A failed run keeps the last successful output of the same command.** A non-zero exit, empty
+  stdout, timeout or exception returns the content that command last produced, so a transient
+  failure leaves the environment prompt unchanged. The retained value lives for the process lifetime
+  only, is dropped when `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` is cleared, and is never inherited by a
+  different command. On the first run, or after the command changed, there is nothing to keep and
+  the fragment is empty.
+- **A path-like `ENV_PROMPT` that is missing contributes nothing.** An absolute path, or one starting
+  with `./` or `../`, that is not a readable regular file logs a warning and adds no content. A bare
+  name that is not a file is used as literal text, so `ENV_PROMPT=ops.md` with no such file becomes
+  the prompt text `ops.md`. Relative paths resolve against `TOPSAILAI_WORK_FOLDER`.
+
 ## What Is Not the System Prompt
 
 Two names look like system-prompt switches and are not.
@@ -203,8 +467,12 @@ Two names look like system-prompt switches and are not.
 | `ENV_PROMPT` refresh | The file is read on every regeneration, so changing content reaches the model at the next refresh point. |
 | `ENV_PROMPT` placement | The Environment message, not the main system prompt (`True` in message 1, `False` in message 0). |
 | A file path in `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | Ignored silently, as shown in Quick Start. |
-| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` is a command | The value is run by a shell; a file path in it produces no output and is silently ignored. |
-| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` timeout | 60 seconds. Unlike the other prompt scripts, a timeout is logged and contributes no content instead of raising, because this command runs on every regeneration. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` is a command | The value is run by a shell; a file path in it produces no output and logs a warning (`ret=(126, '', '... Permission denied\n')`), unlike the system prompt script. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` timeout cleanup | The 60-second timeout fires, but the cleanup waits for the stdout pipe without a timeout, so a command that escapes the process group (`setsid`, `ssh -f`) can block past it. Measured: `exec_cmd("setsid sh -c 'sleep 4' &", timeout=1)` raised `TimeoutExpired` after 4.0 seconds. |
+| `ENV_PROMPT` refresh points | `PromptBase.__init__`, `PromptBase.init_prompt()` (every `new_session()`, and every turn when `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` keeps the message list), the end of every Agent iteration, and `LLMChat.chat(need_env_message=True)`. Summary requests pass `need_env_message=False`. |
+| `ENV_PROMPT` bare name | A value that is not path-like and is not a file is used as literal text, so `ENV_PROMPT=ops.md` with no such file becomes the prompt text `ops.md`. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` timeout | 60 seconds. Unlike the other prompt scripts, a timeout is logged instead of raised, because this command runs on every regeneration. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` failure | A non-zero exit, empty stdout, timeout or exception logs a warning and keeps the content the same command last produced successfully, so a transient failure leaves the environment prompt unchanged. The retained value lives for the process lifetime only, is dropped when the variable is cleared, and is never inherited by a different command; on the first run, or after the command changed, the fragment is empty. |
 | `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` refresh | Runs on every regeneration of the environment prompt, so changed output reaches the model at the next refresh point. |
 | `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` placement | The Environment message, after the `ENV_PROMPT` content with a `---` separator, or alone when `ENV_PROMPT` is empty. |
 
