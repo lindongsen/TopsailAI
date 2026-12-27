@@ -425,7 +425,8 @@ TOPSAILAI_CONVERT_THOUGHT_TO_FINAL_ENABLED=0
 # one file or content. Describe the current environmental information.
 # When provided, its content is appended to the auto-generated environment
 # prompt, which already includes CurrentDate, SystemInfo, ProjectWorkspace,
-# PWD, and the current EventsFile path.
+# and PWD. A file value is re-read whenever the environment prompt is
+# regenerated, so changing content reaches the model at the next refresh point.
 # ENV_PROMPT=""
 
 # =============================================================================

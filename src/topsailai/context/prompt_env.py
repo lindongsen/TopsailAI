@@ -7,12 +7,15 @@
   This module provides classes and functions to generate environment-related prompts
   including system information, current date, and custom environment prompts.
 '''
+import logging
 import os
 
 from topsailai.utils import (
     time_tool,
     cmd_tool,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def get_system_info() -> dict:
@@ -167,15 +170,41 @@ class CurrentEvents(_Base):
         )
 
 
-def get_prompt_file_path(relative_path:str) -> str:
+def _is_path_like(value: str) -> bool:
+    """
+    Report whether a configured value is spelled as a filesystem path.
+
+    Args:
+        value: The configured ENV_PROMPT value.
+
+    Returns:
+        bool: True when the value starts with '/', './' or '../'.
+    """
+    return value.startswith(("/", "./", "../"))
+
+
+def get_prompt_file_path(relative_path: str) -> str:
+    """
+    Resolve a configured prompt file path to an existing regular file.
+
+    Relative values resolve against ``TOPSAILAI_WORK_FOLDER``. A directory or
+    any other non-regular path is not a prompt file, so it resolves to "".
+
+    Args:
+        relative_path: The configured path, absolute or relative.
+
+    Returns:
+        str: The resolved path of an existing regular file, or "".
+    """
+    if not relative_path:
+        return ""
     file_path = relative_path
-    if not os.path.exists(file_path):
-        if relative_path[0] == '.' or relative_path[0] != '/':
-            file_path = os.path.join(
-                os.getenv("TOPSAILAI_WORK_FOLDER", ""),
-                relative_path,
-            )
-    if os.path.exists(file_path):
+    if not os.path.isfile(file_path) and not os.path.isabs(file_path):
+        file_path = os.path.join(
+            os.getenv("TOPSAILAI_WORK_FOLDER", ""),
+            relative_path,
+        )
+    if os.path.isfile(file_path):
         return file_path
     return ""
 
@@ -194,8 +223,14 @@ def generate_prompt_for_env() -> str:
 
     The custom environment prompt can be provided via the ENV_PROMPT
     environment variable, which can be either:
-    - A file path (if starts with '.' or '/') - content will be read
+    - A file path (absolute, or starting with './' or '../') - content is read
+      on every call, so a changing document reaches the model at the next
+      refresh point
     - Direct text content
+
+    A path-like value that cannot be read as a regular file contributes no
+    content and is reported through a warning, so a momentarily missing
+    document never leaks its path into the prompt.
 
     Returns:
         str: Complete environment prompt with header and all components
@@ -208,8 +243,14 @@ def generate_prompt_for_env() -> str:
     if env_prompt:
         env_prompt_file = get_prompt_file_path(env_prompt)
         if env_prompt_file:
-            with open(env_prompt_file, encoding='utf-8') as fp:
+            with open(env_prompt_file, encoding='utf-8', errors='replace') as fp:
                 env_prompt = fp.read()
+        elif _is_path_like(env_prompt):
+            logger.warning(
+                "ENV_PROMPT path is not a readable regular file, contributing no content: %s",
+                env_prompt,
+            )
+            env_prompt = ""
 
     # Combine all prompt components with proper formatting
     # Session file locations are deliberately absent from this prompt. The agent

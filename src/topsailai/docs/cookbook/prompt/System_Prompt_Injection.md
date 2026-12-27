@@ -135,16 +135,20 @@ file: ('/tmp/prompt-cookbook-probe/sys.md', 'file system prompt\n')
 text: ('', 'literal prompt text')
 missing: ('', '/no/such/file.md')
 ```
-
 A value that does not exist on disk is not an error: the string is used as the prompt text. A typo in
-a path therefore becomes a system prompt containing that typo. `ENV_PROMPT` behaves the same way, and
-it always lands in the Environment message rather than the main system prompt:
+a path therefore becomes a system prompt containing that typo. `ENV_PROMPT` differs: a path-like
+value (absolute, or starting with `./` or `../`) that is not a readable regular file contributes no
+content and logs a warning, so a momentarily missing document never leaks its path into the prompt.
+`ENV_PROMPT` always lands in the Environment message rather than the main system prompt:
 
 ```text
 literal -> env message: True | main system: False
 file -> env message: True
-missing -> literal: True
+missing path -> no content, warning logged
 ```
+
+The `ENV_PROMPT` file is read again on every regeneration, so a document whose content changes often
+reaches the model at the next refresh point without any additional mechanism.
 
 `SYSTEM_PROMPT_EXTRA_FILES` is different; it is a list and it expects files to exist. Both `,` and `;`
 separate entries, the resulting order is not the written order, and a missing file raises:
@@ -194,7 +198,8 @@ Two names look like system-prompt switches and are not.
 | `SYSTEM_PROMPT_EXTRA_FILES` missing file | Raises `FileNotFoundError` while the prompt module is imported. |
 | Load timing of `SYSTEM_PROMPT_EXTRA_FILES` | Read at import time. Setting it after import has no effect (`False` before, `True` through `get_extra_prompt()`, `False` through the base prompt attribute). |
 | `SYSTEM_PROMPT` missing path | Used as literal text, not reported. |
-| `ENV_PROMPT` missing path | Used as literal text, not reported; relative values resolve against `TOPSAILAI_WORK_FOLDER`. |
+| `ENV_PROMPT` missing path | Contributes no content and logs a warning; relative values resolve against `TOPSAILAI_WORK_FOLDER`. |
+| `ENV_PROMPT` refresh | The file is read on every regeneration, so changing content reaches the model at the next refresh point. |
 | `ENV_PROMPT` placement | The Environment message, not the main system prompt (`True` in message 1, `False` in message 0). |
 | A file path in `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | Ignored silently, as shown in Quick Start. |
 

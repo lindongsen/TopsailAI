@@ -399,3 +399,80 @@ class TestEventsFileRemovedFromEnvPrompt:
             generate_prompt_for_env()
 
         mock_get_path.assert_not_called()
+
+
+class TestEnvPromptFileRefreshAndRobustness:
+    """Tests for ENV_PROMPT file refresh and unreadable-path handling."""
+
+    def test_file_content_is_reread_on_every_call(self, monkeypatch, tmp_path):
+        """A changing document reaches the prompt at the next refresh point."""
+        env_file = tmp_path / "doc.md"
+        env_file.write_text("DOC-VERSION-ONE", encoding="utf-8")
+        monkeypatch.setenv("ENV_PROMPT", str(env_file))
+
+        first = generate_prompt_for_env()
+        env_file.write_text("DOC-VERSION-TWO", encoding="utf-8")
+        second = generate_prompt_for_env()
+
+        assert "DOC-VERSION-ONE" in first
+        assert "DOC-VERSION-TWO" in second
+        assert "DOC-VERSION-ONE" not in second
+
+    def test_missing_absolute_path_does_not_leak_into_prompt(self, monkeypatch, tmp_path):
+        """A momentarily missing document contributes no content and no path."""
+        missing = tmp_path / "gone.md"
+        monkeypatch.setenv("ENV_PROMPT", str(missing))
+
+        result = generate_prompt_for_env()
+
+        assert str(missing) not in result
+        assert result.startswith("# Environment")
+
+    def test_missing_relative_dot_path_does_not_leak_into_prompt(self, monkeypatch, tmp_path):
+        """A missing './' path is treated as a path, not as literal text."""
+        monkeypatch.setenv("TOPSAILAI_WORK_FOLDER", str(tmp_path))
+        monkeypatch.setenv("ENV_PROMPT", "./gone.md")
+
+        result = generate_prompt_for_env()
+
+        assert "./gone.md" not in result
+
+    def test_directory_path_contributes_no_content(self, monkeypatch, tmp_path):
+        """A directory is not a prompt file and must not raise."""
+        monkeypatch.setenv("ENV_PROMPT", str(tmp_path))
+
+        result = generate_prompt_for_env()
+
+        assert str(tmp_path) not in result
+        assert result.startswith("# Environment")
+
+    def test_invalid_utf8_bytes_are_replaced_not_raised(self, monkeypatch, tmp_path):
+        """Undecodable bytes must not break prompt generation."""
+        env_file = tmp_path / "bad.md"
+        env_file.write_bytes(b"HEAD \xff\xfe TAIL")
+        monkeypatch.setenv("ENV_PROMPT", str(env_file))
+
+        result = generate_prompt_for_env()
+
+        assert "HEAD" in result
+        assert "TAIL" in result
+
+    def test_literal_text_is_still_used_as_content(self, monkeypatch):
+        """A non-path value stays literal text."""
+        monkeypatch.setenv("ENV_PROMPT", "Custom environment info")
+
+        result = generate_prompt_for_env()
+
+        assert "Custom environment info" in result
+
+    def test_empty_path_resolves_to_empty_string(self):
+        """An empty configured path must not raise IndexError."""
+        from topsailai.context.prompt_env import get_prompt_file_path
+
+        assert get_prompt_file_path("") == ""
+
+    def test_directory_resolves_to_empty_string(self, tmp_path):
+        """A directory path is not a prompt file."""
+        from topsailai.context.prompt_env import get_prompt_file_path
+
+        assert get_prompt_file_path(str(tmp_path)) == ""

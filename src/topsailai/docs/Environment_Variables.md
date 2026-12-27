@@ -134,7 +134,7 @@ Resolution order is the non-empty `TOPSAILAI_*` variable, then the corresponding
 |----------|---------|-------------|
 | `SYSTEM_PROMPT` | `""` | One file or content used to extend system prompts. |
 | `SYSTEM_PROMPT_EXTRA_FILES` | `""` | Multiple files split by `,` used to extend system prompts. |
-| `ENV_PROMPT` | `""` | One file or content describing the current environmental information. When set, its content is appended after the auto-generated environment prompt, which already includes `CurrentDate`, `SystemInfo`, `ProjectWorkspace`, and `PWD`. Session file locations are not part of this prompt; use `self_tool-get_self_info` to obtain them at runtime. |
+| `ENV_PROMPT` | `""` | One file or content describing the current environmental information. When set, its content is appended after the auto-generated environment prompt, which already includes `CurrentDate`, `SystemInfo`, `ProjectWorkspace`, and `PWD`. A file value is re-read whenever the environment prompt is regenerated, so changing content reaches the model at the next refresh point; a path-like value that is not a readable regular file contributes no content and logs a warning. Session file locations are not part of this prompt; use `self_tool-get_self_info` to obtain them at runtime. |
 | `PURE_SYSTEM_PROMPT` | `0` | Pure system prompt will only have the working mode. `1` = enabled. |
 
 ## Context Management
