@@ -301,13 +301,27 @@ def _build_manager_settings_env_manifest(base_env, item_env):
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
-def _resolve_project_folder(env_map, item_name):
+def _resolve_launch_base_dir(args):
+    """Return the directory that owns the launcher's configuration lookup.
+
+    ``--project-workspace`` selects another project workspace, so its
+    ``.topsailai/settings.yaml`` is read and every relative path inside that
+    configuration resolves against it. Without the option the current working
+    directory keeps its existing meaning.
+    """
+    project_workspace = getattr(args, "project_workspace", None)
+    if project_workspace:
+        return os.path.abspath(project_workspace)
+    return os.getcwd()
+
+
+def _resolve_project_folder(env_map, item_name, base_dir=None):
     """Return the absolute ``TOPSAILAI_PROJECT_FOLDER`` value, or "" when unset.
 
     The value is read with the same precedence as the merged environment: the
     selected item wins over the base ``_``/``_default`` section, which wins over
-    the OS environment. A relative value is resolved against the current working
-    directory, matching the launcher's other relative-path handling.
+    the OS environment. A relative value is resolved against ``base_dir`` (the
+    launch base directory), matching the launcher's other relative-path handling.
     """
     base_env = _get_base_env(env_map)
     item_env = env_map.get(item_name, {}) if not _is_base_item(item_name) else {}
@@ -319,7 +333,7 @@ def _resolve_project_folder(env_map, item_name):
     if not value:
         return ""
     if value[0] != "/":
-        value = os.path.abspath(os.path.join(os.getcwd(), value))
+        value = os.path.abspath(os.path.join(base_dir or os.getcwd(), value))
     return value
 
 
@@ -343,11 +357,16 @@ def _apply_self_environs(settings):
         os.environ[str(key)] = str(value)
 
 
-def _resolve_workspace(settings):
-    """Return the absolute workspace directory configured in settings.yaml."""
-    workspace = settings.get("workspace", os.getcwd()) or "."
+def _resolve_workspace(settings, base_dir=None):
+    """Return the absolute workspace directory configured in settings.yaml.
+
+    A relative ``workspace`` value resolves against ``base_dir`` (the launch
+    base directory), which defaults to the current working directory.
+    """
+    base_dir = base_dir or os.getcwd()
+    workspace = settings.get("workspace", base_dir) or "."
     if not os.path.isabs(workspace):
-        workspace = os.path.abspath(workspace)
+        workspace = os.path.abspath(os.path.join(base_dir, workspace))
     return workspace
 
 
@@ -2420,6 +2439,43 @@ def _write_task_message_file(workspace, session_id, task):
     return path
 
 
+
+def _progress_print(message, context_only=False):
+    """Print a launcher progress line, keeping stdout clean in context-only mode.
+
+    Context-only mode promises that stdout carries only the assembled context,
+    so progress lines move to stderr there while normal launches keep printing
+    them to stdout.
+    """
+    print(message, file=sys.stderr if context_only else sys.stdout)
+
+
+def _emit_context_only(context_message, output_file=None):
+    """Deliver the assembled context and return, without launching an agent.
+
+    With ``output_file`` the context is written to that file as UTF-8 text; a
+    relative path resolves against the caller's working directory and the parent
+    directory must already exist, matching shell redirection semantics. Without
+    it the context is printed to stdout. A write failure is reported on stderr
+    and exits non-zero instead of leaving a partial file behind silently.
+    """
+    if output_file:
+        path = os.path.abspath(output_file)
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(context_message)
+        except OSError as exc:
+            print(
+                f"[TopsailAI-Launcher] Error: failed to write context file "
+                f"'{path}': {exc}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"[TopsailAI-Launcher] Context written to: {path}", file=sys.stderr)
+        return
+    print(context_message)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Launch AI Agent Driver based on .topsailai/settings.yaml"
@@ -2575,6 +2631,38 @@ def main():
             "May be repeated. Merged with TOPSAILAI_CLI_SCAN_EXCLUDE."
         ),
     )
+    parser.add_argument(
+        "--project-workspace",
+        default=None,
+        metavar="PATH",
+        dest="project_workspace",
+        help=(
+            "Read .topsailai/settings.yaml from this project workspace instead of "
+            "the current working directory, and resolve the configuration's "
+            "relative paths against it."
+        ),
+    )
+    parser.add_argument(
+        "--print-context",
+        action="store_true",
+        dest="print_context",
+        help=(
+            "Assemble the context message and print it to stdout, then exit. "
+            "No agent is launched: no process is spawned, no session is created "
+            "and no state is written. Launcher progress lines go to stderr so "
+            "stdout carries only the context."
+        ),
+    )
+    parser.add_argument(
+        "--output-file",
+        default=None,
+        metavar="PATH",
+        dest="output_file",
+        help=(
+            "Write the assembled context message to this file instead of stdout. "
+            "Implies --print-context: no agent is launched."
+        ),
+    )
     args = parser.parse_args()
     if args.session_id is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         parser.error("--session-id must be a safe session identifier")
@@ -2586,6 +2674,24 @@ def main():
         parser.error(str(error))
     if args.task is not None and not args.task.strip():
         parser.error("--task must contain a non-whitespace message")
+    if args.project_workspace is not None and not os.path.isdir(args.project_workspace):
+        parser.error("--project-workspace must be an existing directory")
+    # Context-only mode assembles the context and exits, so every option that
+    # exists only to launch, prompt or mutate a session contradicts it.
+    context_only = args.print_context or args.output_file is not None
+    if context_only:
+        for flag, value in (
+            ("--setup", args.setup),
+            ("--select-driver", args.select_driver),
+            ("--clear-opening-context", args.clear_opening_context),
+            ("--dry-run", args.dry_run),
+            ("--task", args.task is not None),
+            ("--scan", args.scan is not None),
+        ):
+            if value:
+                parser.error(f"{flag} cannot be combined with --print-context/--output-file")
+        # Context-only mode never prompts: it must be usable from a script.
+        args.non_interactive = True
     # --non-interactive promises that no prompt is ever shown, so reject the
     # flags that exist only to open an interactive flow instead of silently
     # ignoring one of the two contradictory requests.
@@ -2593,6 +2699,11 @@ def main():
         parser.error("--non-interactive cannot be combined with --setup")
     if args.non_interactive and args.select_driver:
         parser.error("--non-interactive cannot be combined with --select-driver")
+    # The launch base directory owns the configuration lookup. It is the
+    # current working directory unless --project-workspace names another
+    # project workspace.
+    base_dir = _resolve_launch_base_dir(args)
+
     # Resolve the scan content mode after self_environs are applied, so a value
     # seeded from settings.yaml is honored by both --scan and the context tree.
     if args.scan is not None:
@@ -2600,10 +2711,10 @@ def main():
         # (e.g. TOPSAILAI_CLI_SCAN_EXCLUDE_DIRS) take effect without requiring
         # the full launch flow. Silently skip when settings.yaml is absent.
         scan_settings = _load_settings_if_exists(
-            os.path.join(os.getcwd(), ".topsailai", "settings.yaml")
+            os.path.join(base_dir, ".topsailai", "settings.yaml")
         )
         _apply_self_environs(scan_settings)
-        _apply_env_file(scan_settings, _resolve_workspace(scan_settings))
+        _apply_env_file(scan_settings, _resolve_workspace(scan_settings, base_dir))
         scan_include_setting, scan_preferred = _resolve_scan_settings(scan_settings)
         scan_include_files = _resolve_scan_include_files(
             args.include_files, settings_flag=scan_include_setting
@@ -2618,8 +2729,8 @@ def main():
         )
         return
 
-    # 1. Locate and parse .topsailai/settings.yaml in the current working directory
-    settings_path = os.path.join(os.getcwd(), ".topsailai", "settings.yaml")
+    # 1. Locate and parse .topsailai/settings.yaml in the launch base directory
+    settings_path = os.path.join(base_dir, ".topsailai", "settings.yaml")
     settings_from_default = False
     if not os.path.isfile(settings_path):
         settings, settings_from_default = _handle_missing_settings(settings_path, args)
@@ -2630,7 +2741,7 @@ def main():
     # environment as initial settings (they are not merged into the driver env).
     _apply_self_environs(settings)
 
-    workspace = _resolve_workspace(settings)
+    workspace = _resolve_workspace(settings, base_dir)
     # Load the optional top-level env_file files after self_environs, so an
     # inline self_environs value outranks a value from the file.
     _apply_env_file(settings, workspace)
@@ -2759,7 +2870,7 @@ def main():
 
     # If the resolved driver does not exist, degrade to the default driver so
     # the launcher can still start an agent instead of failing outright.
-    if ai_agent_driver and not _driver_exists(ai_agent_driver):
+    if ai_agent_driver and not context_only and not _driver_exists(ai_agent_driver):
         fallback = DEFAULT_CONFIG["ai_agent_driver"]
         print(
             f"[TopsailAI-Launcher] Warning: driver '{ai_agent_driver}' not found. "
@@ -2770,12 +2881,14 @@ def main():
 
     context_map = settings.get("context", {}) or {}
 
-    if not ai_agent_driver:
+    # Context-only mode never launches a driver, so a missing driver definition
+    # must not block printing the context.
+    if not ai_agent_driver and not context_only:
         print("Error: 'ai_agent_driver' is not defined in settings.yaml", file=sys.stderr)
         sys.exit(1)
 
     item_name = args.item
-    print(f"[TopsailAI-Launcher] Context item: {item_name}")
+    _progress_print(f"[TopsailAI-Launcher] Context item: {item_name}", context_only)
 
     # 2. Assemble context: base items first, then the specified item.
     # --no-base-context drops the shared "_"/"_default" sources so only the
@@ -2790,9 +2903,10 @@ def main():
         sys.exit(1)
 
     if args.no_base_context:
-        print(
+        _progress_print(
             "[TopsailAI-Launcher] Base context ignored (--no-base-context): "
-            f"{len(_get_base_context(context_map))} base source(s) skipped."
+            f"{len(_get_base_context(context_map))} base source(s) skipped.",
+            context_only,
         )
 
     merged_context = list(base_context)
@@ -2800,7 +2914,7 @@ def main():
 
     # Resolve TOPSAILAI_PROJECT_FOLDER before context assembly so the automatic
     # workspace instruction files can be discovered in the active project too.
-    project_folder = _resolve_project_folder(env_map, item_name)
+    project_folder = _resolve_project_folder(env_map, item_name, base_dir)
 
     # Normalize sources and resolve relative file paths against workspace.
     normalized_context = []
@@ -2823,9 +2937,10 @@ def main():
             normalized_context, workspace, project_folder
         )
         if auto_context:
-            print(
+            _progress_print(
                 "[TopsailAI-Launcher] Auto context files: "
-                + ", ".join(source.value for source in auto_context)
+                + ", ".join(source.value for source in auto_context),
+                context_only,
             )
 
     # 2.5 Read context source contents and format them (skipped in dry-run mode
@@ -2864,7 +2979,10 @@ def main():
         # driver that is really running, so the resolved driver wins over the
         # caller's value instead of letting the child describe another driver.
         merged_env["TOPSAILAI_AGENT_DRIVER"] = ai_agent_driver
-    session_id = _ensure_session_id(merged_env)
+    # Context-only mode never creates a session, so it must not mint a session
+    # id either: the id is a launch side effect and would leak into the caller's
+    # environment for a run that launches nothing.
+    session_id = "" if context_only else _ensure_session_id(merged_env)
     if args.session_id is not None:
         session_id = args.session_id
         merged_env["TOPSAILAI_SESSION_ID"] = session_id
@@ -2942,6 +3060,12 @@ def main():
             context_message = original_user_message
     else:
         context_message = "\n\n---\n\n".join(message_parts)
+    # Context-only mode stops here: the context is assembled and delivered, and
+    # no launch side effect runs afterwards (no .tmp reset, no message file, no
+    # session id, no token count subprocess, no driver process).
+    if context_only:
+        _emit_context_only(context_message, args.output_file)
+        return
     # Reset the workspace temporary directory so each fresh launch starts with a
     # clean .tmp/ folder. A resume keeps the existing .tmp/ contents: the session
     # is long-lived and its .tmp/ files may still be referenced by the running

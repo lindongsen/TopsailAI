@@ -77,6 +77,9 @@ topsailai_launch_agent
 | Option | Description |
 |--------|-------------|
 | `--item <name>` | Select a context/environment item defined in `settings.yaml`. |
+| `--project-workspace <path>` | Assemble the context from this project workspace's `.topsailai/settings.yaml` instead of the current working directory. Relative paths in that configuration resolve against this workspace. The path must be an existing directory. |
+| `--print-context` | Assemble the context message and print it to stdout, then exit without launching an agent: no session id, no workspace `.tmp` reset, no message file, no driver process. Launcher progress lines go to stderr so stdout carries only the context. Cannot be combined with `--setup`, `--select-driver`, `--clear-opening-context`, `--dry-run`, `--task`, or `--scan`. |
+| `--output-file <path>` | Write the assembled context message to this file instead of stdout. Implies `--print-context`, so no agent is launched. A relative path resolves against the caller's working directory and the parent directory must already exist. |
 | `--task <message>` | Supply the initial user task through the existing `TOPSAILAI_TASK` startup channel so the agent starts without waiting for manual task input. The selected driver still determines whether the process runs one turn or continues interactively. |
 | `--no-base-context` | Ignore the shared base context sources configured under `context._` (and the legacy `context._default`), and skip the automatic workspace instruction files (`AGENTS.md`, `LEARN.md`, `MEMORY.md`). Only the selected item's own context sources are injected. Base environment variables are still merged. |
 | `--driver <command>` | Override the `ai_agent_driver` value. |
