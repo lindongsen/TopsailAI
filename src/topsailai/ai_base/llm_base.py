@@ -30,6 +30,9 @@ from topsailai.hooks.points.aibase.after_llm_chat_attempt import (
 from topsailai.hooks.points.aibase.error_llm_chat_attempt import (
     hook__aibase__error__llm_chat_attempt,
 )
+from topsailai.hooks.points.llm.before_request import (
+    hook__llm__before__request,
+)
 from topsailai.ai_base.llm_pool.provider_registry import (
     DEFAULT_LLM_PROVIDER,
     default_provider_registry,
@@ -445,6 +448,7 @@ class LLMModel(
 
     def _create_first_byte_response(self, params):
         """Create one provider response through the OpenAI adapter."""
+        hook__llm__before__request()
         return self.provider_backend.response_adapter.create_response(
             self.chat_model, params
         )
