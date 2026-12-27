@@ -1879,3 +1879,30 @@ trusting such a test, grep the module for the patched name; if it is absent, the
 test is decoration. Then pin the contract at the seam the module really uses
 (the call arguments) and prove the assertion is sensitive by making the defect
 real and watching exactly that test fail.
+
+## A no-side-effect mode must exit before every side effect, not just before the launch call
+
+### Root cause
+
+`--print-context` was implemented as an early return placed immediately before
+`_reset_tmp_dir` and the driver launch, which looked like the boundary of "launch
+side effects". It was not: `_ensure_session_id(merged_env)` runs much earlier, at
+the merged-environment step, and it mints a session id and writes it into the
+caller's environment. The new test asserting "no session id is generated" failed
+with `_ensure_session_id` called once, while every other assertion in the same
+test passed.
+
+### Action taken
+
+Guard the call at its own site (`session_id = "" if context_only else
+_ensure_session_id(merged_env)`) instead of moving the exit point, because the
+context message is assembled after that line and the exit cannot move above it.
+
+### Why this prevents recurrence
+
+An early-exit mode is only side-effect free if every side effect that precedes the
+exit is enumerated, and the obvious ones (spawn, reset, write) are not the only
+ones: id generation, environment mutation, and subprocess probes all happen
+earlier in the same function. The test that catches this is the one that asserts
+on the side effect itself rather than on the exit path, so write those assertions
+for every side effect the mode promises to skip, not only for the launch.
