@@ -27,6 +27,7 @@ when the prompt is built, or place a custom block into the Environment message b
 | `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | A **command** | Appended to the main system prompt after a `---` separator | `ai_base/prompt_base.py:get_prompt_by_script` |
 | `TOPSAILAI_OBTAIN_TOOL_PROMPT_SCRIPT` | A **command** | Appended to the tool prompt after a `---` separator | `ai_base/prompt_base.py:get_prompt_by_script` |
 | `ENV_PROMPT` | One file path or literal text | The Environment message (second system message) | `context/prompt_env.py:generate_prompt_for_env` |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` | A **command** | Appended to the Environment message after a `---` separator | `context/prompt_env.py:get_prompt_by_env_script` |
 
 Each of them appends or splices; none of them replaces another. `SYSTEM_PROMPT` is only consulted
 when the caller passes no explicit `system_prompt` (`workspace/agent_shell.py`), and a script fragment
@@ -202,6 +203,10 @@ Two names look like system-prompt switches and are not.
 | `ENV_PROMPT` refresh | The file is read on every regeneration, so changing content reaches the model at the next refresh point. |
 | `ENV_PROMPT` placement | The Environment message, not the main system prompt (`True` in message 1, `False` in message 0). |
 | A file path in `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | Ignored silently, as shown in Quick Start. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` is a command | The value is run by a shell; a file path in it produces no output and is silently ignored. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` timeout | 60 seconds. Unlike the other prompt scripts, a timeout is logged and contributes no content instead of raising, because this command runs on every regeneration. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` refresh | Runs on every regeneration of the environment prompt, so changed output reaches the model at the next refresh point. |
+| `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` placement | The Environment message, after the `ENV_PROMPT` content with a `---` separator, or alone when `ENV_PROMPT` is empty. |
 
 The child-environment row is the trap that costs the most time: a command is a new process, so a
 variable exported in the operator's shell is not automatically visible to it. Add the name to
@@ -213,7 +218,7 @@ without a restart.
 
 ## Related Documents
 
-- [Environment Variables](../../Environment_Variables.md) — full reference for `SYSTEM_PROMPT`, `SYSTEM_PROMPT_EXTRA_FILES`, `ENV_PROMPT`, `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT`, `TOPSAILAI_OBTAIN_TOOL_PROMPT_SCRIPT`, and `TOPSAILAI_CMD_ENV_KEYS`
+- [Environment Variables](../../Environment_Variables.md) — full reference for `SYSTEM_PROMPT`, `SYSTEM_PROMPT_EXTRA_FILES`, `ENV_PROMPT`, `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT`, `TOPSAILAI_OBTAIN_TOOL_PROMPT_SCRIPT`, `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT`, and `TOPSAILAI_CMD_ENV_KEYS`
 - [External Custom Tools](../tool/External_Custom_Tools.md) — the same model for functions the model may call
 - [External Custom Skills](../skill/External_Custom_Skills.md) — procedures injected into the prompt at startup
 - [Plugin Mechanisms](../../../features/feature-plugin-mechanisms.md) — how plugins, hooks, and events differ

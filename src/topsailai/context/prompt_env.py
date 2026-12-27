@@ -209,6 +209,43 @@ def get_prompt_file_path(relative_path: str) -> str:
     return ""
 
 
+def get_prompt_by_env_script() -> str:
+    """
+    Run the configured environment-prompt command and return its stdout.
+
+    The command comes from ``TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT`` and follows the
+    same contract as the other prompt scripts: the value is a shell command, a
+    non-zero exit or empty stdout contributes nothing, and the timeout is 60
+    seconds. Unlike those scripts, this one runs on every regeneration, so a
+    failure is logged and contributes no content instead of propagating: an
+    exception here would abort the Agent iteration that refreshes the prompt.
+
+    Returns:
+        str: Stripped command output, or "" when unset, failing, or empty.
+    """
+    cmd = os.getenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT") or ""
+    if not cmd:
+        return ""
+    try:
+        ret = cmd_tool.exec_cmd(cmd, timeout=60)
+    except Exception as e:
+        logger.warning(
+            "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT failed, contributing no content: %s",
+            e,
+        )
+        return ""
+    if ret and ret[0] == 0 and ret[1]:
+        content = ret[1].strip()
+        if content:
+            return content
+    logger.warning(
+        "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT produced no content: cmd=%s, ret=%s",
+        cmd,
+        ret,
+    )
+    return ""
+
+
 def generate_prompt_for_env() -> str:
     """
     Generate a comprehensive environment prompt for AI context.
@@ -232,6 +269,11 @@ def generate_prompt_for_env() -> str:
     content and is reported through a warning, so a momentarily missing
     document never leaks its path into the prompt.
 
+    A command whose output must be computed rather than stored can be named by
+    TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT. It runs on every call, so its output is
+    refreshed at the same points as the ENV_PROMPT file, and it is appended
+    after a '---' separator.
+
     Returns:
         str: Complete environment prompt with header and all components
     """
@@ -251,6 +293,11 @@ def generate_prompt_for_env() -> str:
                 env_prompt,
             )
             env_prompt = ""
+
+    # A command-produced fragment is appended after the ENV_PROMPT content.
+    script_prompt = get_prompt_by_env_script()
+    if script_prompt:
+        env_prompt = (env_prompt + "\n---\n" + script_prompt) if env_prompt else script_prompt
 
     # Combine all prompt components with proper formatting
     # Session file locations are deliberately absent from this prompt. The agent

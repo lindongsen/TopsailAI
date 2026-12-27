@@ -429,6 +429,12 @@ TOPSAILAI_CONVERT_THOUGHT_TO_FINAL_ENABLED=0
 # regenerated, so changing content reaches the model at the next refresh point.
 # ENV_PROMPT=""
 
+# a command whose stdout is added to the environment prompt. It runs whenever
+# the environment prompt is regenerated, so its output refreshes at the same
+# points as an ENV_PROMPT file. A non-zero exit, empty output, or a timeout
+# contributes no content and logs a warning.
+# TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT=""
+
 # =============================================================================
 # System Prompt Control
 # =============================================================================

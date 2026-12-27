@@ -476,3 +476,91 @@ class TestEnvPromptFileRefreshAndRobustness:
         from topsailai.context.prompt_env import get_prompt_file_path
 
         assert get_prompt_file_path(str(tmp_path)) == ""
+
+
+class TestEnvPromptScript:
+    """Tests for the command-produced environment prompt fragment."""
+
+    def test_unset_script_runs_no_command(self, monkeypatch):
+        """An unset variable must not start any command."""
+        monkeypatch.delenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", raising=False)
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            result = generate_prompt_for_env()
+
+        mock_cmd.exec_cmd.assert_not_called()
+        assert result.startswith("# Environment")
+
+    def test_script_output_is_appended_to_the_environment_prompt(self, monkeypatch):
+        """Command stdout becomes part of the environment message."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Release channel: staging\n")
+            result = generate_prompt_for_env()
+
+        mock_cmd.exec_cmd.assert_called_once_with("render-env", timeout=60)
+        assert "Release channel: staging" in result
+
+    def test_script_output_follows_env_prompt_after_separator(self, monkeypatch):
+        """The fragment is appended after ENV_PROMPT with a '---' separator."""
+        monkeypatch.setenv("ENV_PROMPT", "Static environment text")
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            result = generate_prompt_for_env()
+
+        assert "Static environment text\n---\nComputed fragment" in result
+
+    def test_nonzero_exit_contributes_no_content(self, monkeypatch):
+        """A failing command contributes nothing and logs a warning."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "false")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (1, "error message")
+            result = generate_prompt_for_env()
+
+        assert "error message" not in result
+        assert result.startswith("# Environment")
+
+    def test_empty_stdout_contributes_no_content(self, monkeypatch):
+        """Whitespace-only output is not a prompt fragment."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "echo")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "   \n")
+            result = generate_prompt_for_env()
+
+        assert result.startswith("# Environment")
+
+    def test_command_exception_is_isolated(self, monkeypatch):
+        """A raising command must not abort prompt regeneration."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "slow-command")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.side_effect = RuntimeError("timeout")
+            result = generate_prompt_for_env()
+
+        assert result.startswith("# Environment")
+        assert "CurrentDate:" in result
+
+    def test_command_runs_again_on_every_regeneration(self, monkeypatch):
+        """A changed command output reaches the next regeneration."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "VERSION-ONE")
+            first = generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "VERSION-TWO")
+            second = generate_prompt_for_env()
+
+        assert mock_cmd.exec_cmd.call_count == 2
+        assert "VERSION-ONE" in first
+        assert "VERSION-TWO" in second
+        assert "VERSION-ONE" not in second
