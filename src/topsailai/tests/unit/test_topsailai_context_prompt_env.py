@@ -564,3 +564,111 @@ class TestEnvPromptScript:
         assert "VERSION-ONE" in first
         assert "VERSION-TWO" in second
         assert "VERSION-ONE" not in second
+
+
+class TestEnvPromptScriptRetention:
+    """Tests for keeping the last successful script output across failures."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_retained_script_content(self):
+        """Isolate the process-lifetime retained value between tests."""
+        import topsailai.context.prompt_env as prompt_env
+
+        prompt_env._last_env_script_result = ("", "")
+        yield
+        prompt_env._last_env_script_result = ("", "")
+
+    def test_failing_run_keeps_previously_obtained_content(self, monkeypatch):
+        """A failed run must not drop the fragment already obtained."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Release channel: staging")
+            first = generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (1, "")
+            second = generate_prompt_for_env()
+
+        assert "Release channel: staging" in first
+        assert "Release channel: staging" in second
+
+    def test_exception_after_success_keeps_previously_obtained_content(self, monkeypatch):
+        """A raising command keeps the fragment obtained by an earlier run."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.side_effect = RuntimeError("timeout")
+            result = generate_prompt_for_env()
+
+        assert "Computed fragment" in result
+
+    def test_empty_stdout_after_success_keeps_previously_obtained_content(self, monkeypatch):
+        """Whitespace-only output keeps the fragment obtained by an earlier run."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "   \n")
+            result = generate_prompt_for_env()
+
+        assert "Computed fragment" in result
+
+    def test_successful_run_updates_the_retained_content(self, monkeypatch):
+        """A later success replaces the retained fragment."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "VERSION-ONE")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "VERSION-TWO")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (1, "")
+            result = generate_prompt_for_env()
+
+        assert "VERSION-TWO" in result
+        assert "VERSION-ONE" not in result
+
+    def test_first_run_failure_without_previous_content_contributes_nothing(self, monkeypatch):
+        """With nothing retained yet, a failure contributes no fragment."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (1, "error message")
+            result = generate_prompt_for_env()
+
+        assert "error message" not in result
+        assert result.startswith("# Environment")
+
+    def test_changed_command_does_not_inherit_previous_content(self, monkeypatch):
+        """Retained content belongs to the command that produced it."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "OLD-COMMAND-FRAGMENT")
+            generate_prompt_for_env()
+            monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env-v2")
+            mock_cmd.exec_cmd.return_value = (1, "")
+            result = generate_prompt_for_env()
+
+        assert "OLD-COMMAND-FRAGMENT" not in result
+
+    def test_unset_script_drops_retained_content(self, monkeypatch):
+        """Clearing the variable is a deliberate change, not a failure."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            generate_prompt_for_env()
+            monkeypatch.delenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", raising=False)
+            result = generate_prompt_for_env()
+
+        assert "Computed fragment" not in result

@@ -209,6 +209,43 @@ def get_prompt_file_path(relative_path: str) -> str:
     return ""
 
 
+# Last successful output of TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT as a
+# (command, content) pair. It lives for the process lifetime, so a failing run
+# keeps the previously obtained fragment instead of dropping it from the
+# environment prompt. The pair is replaced as one value, so a concurrent reader
+# never observes a command with another command's content.
+_last_env_script_result = ("", "")
+
+
+def _retain_env_script_content(cmd: str, reason: str) -> str:
+    """
+    Log a failed command run and return the previously obtained content.
+
+    The retained content belongs to the command that produced it, so a changed
+    command never inherits another command's output. On the first run, or after
+    the command changed, there is nothing to keep and the fragment is empty.
+
+    Args:
+        cmd: The configured command that just failed.
+        reason: Human-readable description of the failure.
+
+    Returns:
+        str: The last successful content for this command, or "".
+    """
+    last_cmd, last_content = _last_env_script_result
+    if last_cmd == cmd and last_content:
+        logger.warning(
+            "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT %s, keeping the previously obtained content",
+            reason,
+        )
+        return last_content
+    logger.warning(
+        "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT %s, contributing no content",
+        reason,
+    )
+    return ""
+
+
 def get_prompt_by_env_script() -> str:
     """
     Run the configured environment-prompt command and return its stdout.
@@ -220,30 +257,34 @@ def get_prompt_by_env_script() -> str:
     failure is logged and contributes no content instead of propagating: an
     exception here would abort the Agent iteration that refreshes the prompt.
 
+    A failed run does not discard what the command already produced: the last
+    successful output of the same command is returned again, so a transient
+    failure leaves the environment prompt unchanged. The retained value lives
+    for the process lifetime only; a new process starts with nothing to keep.
+    Clearing the variable drops the retained value, because removing the
+    configuration is a deliberate change rather than a failure.
+
     Returns:
-        str: Stripped command output, or "" when unset, failing, or empty.
+        str: Stripped command output, the previously obtained output of the
+             same command, or "" when unset, failing with nothing to keep, or
+             empty.
     """
+    global _last_env_script_result
+
     cmd = os.getenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT") or ""
     if not cmd:
+        _last_env_script_result = ("", "")
         return ""
     try:
         ret = cmd_tool.exec_cmd(cmd, timeout=60)
     except Exception as e:
-        logger.warning(
-            "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT failed, contributing no content: %s",
-            e,
-        )
-        return ""
+        return _retain_env_script_content(cmd, f"failed: {e}")
     if ret and ret[0] == 0 and ret[1]:
         content = ret[1].strip()
         if content:
+            _last_env_script_result = (cmd, content)
             return content
-    logger.warning(
-        "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT produced no content: cmd=%s, ret=%s",
-        cmd,
-        ret,
-    )
-    return ""
+    return _retain_env_script_content(cmd, f"produced no content: cmd={cmd}, ret={ret}")
 
 
 def generate_prompt_for_env() -> str:

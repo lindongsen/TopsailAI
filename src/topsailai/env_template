@@ -432,7 +432,9 @@ TOPSAILAI_CONVERT_THOUGHT_TO_FINAL_ENABLED=0
 # a command whose stdout is added to the environment prompt. It runs whenever
 # the environment prompt is regenerated, so its output refreshes at the same
 # points as an ENV_PROMPT file. A non-zero exit, empty output, or a timeout
-# contributes no content and logs a warning.
+# logs a warning and keeps the content the same command last produced
+# successfully, so a transient failure leaves the prompt unchanged; the
+# retained content lives for the process lifetime only.
 # TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT=""
 
 # =============================================================================
