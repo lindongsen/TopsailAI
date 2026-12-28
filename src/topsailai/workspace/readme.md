@@ -240,6 +240,8 @@ Database and current-PID metadata name saves are independent best-effort operati
 
 A shared process-local lock serializes complete metadata transactions so late naming retains completion status and `end_ts`, and completion retains the name. Atomic replacement prevents partial JSON publication; it does not provide cross-process cleanup coordination. Background naming remains asynchronous and is not guaranteed to finish before process exit. No new configuration is required.
 
+Terminal session summaries append to `{TOPSAILAI_HOME}/workspace/stats/sessions.stats.jsonl`. Each line is one terminal record containing session identity, sanitized endpoint, project workspace, model, timing fields, settled turns, LLM requests, and total prompt-plus-completion tokens. Existing lines are never rewritten. The live `runtime.static-data` control-channel payload exposes `session.runtime.started_at`, `active_seconds`, `waiting_seconds`, `state`, and `turn_count` directly from the process-owned tracker.
+
 ### Session Metadata Feature Flags
 
 `feature_flags` is a snapshot taken when the record is created, so a later configuration change does not rewrite an existing file and no backfill is performed. It mixes two value kinds, and a reader must not assume every entry is a boolean:

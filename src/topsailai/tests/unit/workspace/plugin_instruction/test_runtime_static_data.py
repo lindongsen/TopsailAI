@@ -26,6 +26,13 @@ def _runtime(agent=None, messages=None, session_id="session-1"):
         ai_agent=_agent() if agent is None else agent,
         messages=[] if messages is None else messages,
         session_id=session_id,
+        session_runtime=SimpleNamespace(snapshot=lambda: {
+            "started_at": "2026-12-28T00:00:00",
+            "active_seconds": 2.5,
+            "waiting_seconds": 4.0,
+            "state": "waiting_input",
+            "turn_count": 3,
+        }),
         del_session_message_by_ids=MagicMock(),
         _get_current_tokens=MagicMock(
             side_effect=AssertionError("static data must not count tokens"),
@@ -84,7 +91,17 @@ def test_static_data_json_reports_the_same_facts():
 
     assert payload == {
         "ok": True,
-        "session": {"id": "session-1", "ephemeral": False},
+        "session": {
+            "id": "session-1",
+            "ephemeral": False,
+            "runtime": {
+                "started_at": "2026-12-28T00:00:00",
+                "active_seconds": 2.5,
+                "waiting_seconds": 4.0,
+                "state": "waiting_input",
+                "turn_count": 3,
+            },
+        },
         "model": {"name": "test-model", "max_tokens": 1000},
         "agent2llm": {"messages": 2},
         "user2agent": {"messages": 1},
@@ -93,6 +110,25 @@ def test_static_data_json_reports_the_same_facts():
     }
     ctx_runtime_data._get_current_tokens.assert_not_called()
     ctx_runtime_data._classify_context_watermark.assert_not_called()
+
+
+def test_static_data_reports_live_session_runtime_from_memory():
+    """Publish live timing values from the tracker rather than session metadata."""
+    tracker = MagicMock()
+    tracker.snapshot.return_value = {
+        "started_at": "2026-12-28T00:00:01",
+        "active_seconds": 1.25,
+        "waiting_seconds": 3.5,
+        "state": "waiting_input",
+        "turn_count": 2,
+    }
+    ctx_runtime_data = _runtime()
+    ctx_runtime_data.session_runtime = tracker
+
+    payload = json.loads(runtime.static_data(ctx_runtime_data, json="1"))
+
+    assert payload["session"]["runtime"] == tracker.snapshot.return_value
+    tracker.snapshot.assert_called_once_with()
 
 
 def test_static_data_text_and_json_share_one_payload():
@@ -117,7 +153,9 @@ def test_static_data_marks_an_ephemeral_session():
 
     payload = json.loads(runtime.static_data(ctx_runtime_data, json="1"))
 
-    assert payload["session"] == {"id": "", "ephemeral": True}
+    assert payload["session"]["id"] == ""
+    assert payload["session"]["ephemeral"] is True
+    assert payload["session"]["runtime"]["state"] == "waiting_input"
     assert "Session: (ephemeral/unsaved session)" in runtime.static_data(
         ctx_runtime_data
     )

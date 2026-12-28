@@ -30,6 +30,10 @@ from topsailai.ai_base.agent_types.init import (
     get_agent_step_call,
 )
 from topsailai.workspace.session_meta import update_session_meta_status
+from topsailai.workspace.session_summary_writer import (
+    append_session_summary,
+    build_session_summary,
+)
 from topsailai.ai_base.agent_types import (
     exception as agent_exception,
 )
@@ -550,14 +554,23 @@ def _finish_session_runtime(ctx_runtime_data, state):
     return runtime.finish(state)
 
 
-def _update_terminal_meta(ctx_runtime_data, state):
-    """Write terminal metadata while preserving compatibility with old contexts."""
+def _update_terminal_meta(ctx_runtime_data, state, ai_agent=None):
+    """Write terminal metadata and append one best-effort session summary."""
     session_id = getattr(ctx_runtime_data, "session_id", None)
     runtime_snapshot = _finish_session_runtime(ctx_runtime_data, state)
     if runtime_snapshot is None:
         update_session_meta_status(state, session_id)
         return
     update_session_meta_status(state, session_id, runtime=runtime_snapshot)
+    if ai_agent is None or getattr(ctx_runtime_data, "session_summary_written", False):
+        return
+    try:
+        append_session_summary(
+            build_session_summary(ctx_runtime_data, ai_agent, runtime_snapshot),
+        )
+        ctx_runtime_data.session_summary_written = True
+    except Exception:
+        logger.warning("Cannot append terminal session summary", exc_info=True)
 
 
 def _get_agent_model_name(ai_agent) -> str:
@@ -631,7 +644,7 @@ class AgentChat(AgentChatBase):
             completed = True
             return result
         except KeyboardInterrupt:
-            _update_terminal_meta(self.ctx_runtime_data, "interrupted")
+            _update_terminal_meta(self.ctx_runtime_data, "interrupted", self.ai_agent)
             raise
         except SystemExit:
             # A deliberate exit command (`q`, `exit`, `quit`) raises
@@ -647,7 +660,7 @@ class AgentChat(AgentChatBase):
             raise
         except Exception as e:
             db_error = _resolve_db_io_failure(e)
-            _update_terminal_meta(self.ctx_runtime_data, "error")
+            _update_terminal_meta(self.ctx_runtime_data, "error", self.ai_agent)
             if db_error is None:
                 raise
             # Last-resort net: a database I/O failure must never escape as an
@@ -670,7 +683,7 @@ class AgentChat(AgentChatBase):
         finally:
             if completed:
                 terminal_state = "error" if self._terminal_failure else "completed"
-                _update_terminal_meta(self.ctx_runtime_data, terminal_state)
+                _update_terminal_meta(self.ctx_runtime_data, terminal_state, self.ai_agent)
             try:
                 if self._stats_binding is not None:
                     self._stats_binding.close()
