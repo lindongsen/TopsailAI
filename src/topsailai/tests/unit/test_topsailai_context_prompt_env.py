@@ -618,6 +618,82 @@ class TestEnvPromptScriptRetention:
 
         assert "Computed fragment" in result
 
+    def test_empty_result_after_success_keeps_previously_obtained_content(self, monkeypatch):
+        """A successful run with empty stdout keeps the fragment obtained earlier."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "")
+            result = generate_prompt_for_env()
+
+        assert "Computed fragment" in result
+
+    def test_empty_result_does_not_replace_the_retained_content(self, monkeypatch):
+        """An empty result leaves the retained pair untouched for later runs."""
+        import topsailai.context.prompt_env as prompt_env
+
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "")
+            generate_prompt_for_env()
+            retained_after_empty = prompt_env._last_env_script_result
+            mock_cmd.exec_cmd.return_value = (1, "")
+            result = generate_prompt_for_env()
+
+        assert retained_after_empty == ("render-env", "Computed fragment")
+        assert "Computed fragment" in result
+
+    def test_first_run_empty_result_contributes_nothing(self, monkeypatch):
+        """With nothing retained yet, an empty result contributes no fragment."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "")
+            result = generate_prompt_for_env()
+
+        assert result.startswith("# Environment")
+        assert "---" not in result
+
+    def test_success_after_empty_result_updates_the_retained_content(self, monkeypatch):
+        """An empty result does not block a later success from updating the fragment."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "VERSION-ONE")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "VERSION-TWO")
+            result = generate_prompt_for_env()
+
+        assert "VERSION-TWO" in result
+        assert "VERSION-ONE" not in result
+
+    def test_empty_result_logs_its_own_reason_and_keeps_content(self, monkeypatch, caplog):
+        """An empty result is reported as an empty result, not as a failed run."""
+        monkeypatch.delenv("ENV_PROMPT", raising=False)
+        monkeypatch.setenv("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "render-env")
+
+        with patch('topsailai.context.prompt_env.cmd_tool') as mock_cmd:
+            mock_cmd.exec_cmd.return_value = (0, "Computed fragment")
+            generate_prompt_for_env()
+            mock_cmd.exec_cmd.return_value = (0, "")
+            with caplog.at_level("WARNING"):
+                result = generate_prompt_for_env()
+
+        assert "Computed fragment" in result
+        assert "produced an empty result" in caplog.text
+        assert "keeping the previously obtained content" in caplog.text
+
     def test_successful_run_updates_the_retained_content(self, monkeypatch):
         """A later success replaces the retained fragment."""
         monkeypatch.delenv("ENV_PROMPT", raising=False)

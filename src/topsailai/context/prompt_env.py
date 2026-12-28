@@ -210,24 +210,24 @@ def get_prompt_file_path(relative_path: str) -> str:
 
 
 # Last successful output of TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT as a
-# (command, content) pair. It lives for the process lifetime, so a failing run
-# keeps the previously obtained fragment instead of dropping it from the
-# environment prompt. The pair is replaced as one value, so a concurrent reader
-# never observes a command with another command's content.
+# (command, content) pair. It lives for the process lifetime, so a failing or
+# empty run keeps the previously obtained fragment instead of dropping it from
+# the environment prompt. The pair is replaced as one value, so a concurrent
+# reader never observes a command with another command's content.
 _last_env_script_result = ("", "")
 
 
 def _retain_env_script_content(cmd: str, reason: str) -> str:
     """
-    Log a failed command run and return the previously obtained content.
+    Log a failed or empty command run and return the previously obtained content.
 
     The retained content belongs to the command that produced it, so a changed
     command never inherits another command's output. On the first run, or after
     the command changed, there is nothing to keep and the fragment is empty.
 
     Args:
-        cmd: The configured command that just failed.
-        reason: Human-readable description of the failure.
+        cmd: The configured command that just failed or produced no content.
+        reason: Human-readable description of the failure or empty result.
 
     Returns:
         str: The last successful content for this command, or "".
@@ -252,22 +252,23 @@ def get_prompt_by_env_script() -> str:
 
     The command comes from ``TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT`` and follows the
     same contract as the other prompt scripts: the value is a shell command, a
-    non-zero exit or empty stdout contributes nothing, and the timeout is 60
-    seconds. Unlike those scripts, this one runs on every regeneration, so a
+    non-zero exit or empty stdout contributes no new content, and the timeout is
+    60 seconds. Unlike those scripts, this one runs on every regeneration, so a
     failure is logged and contributes no content instead of propagating: an
     exception here would abort the Agent iteration that refreshes the prompt.
 
-    A failed run does not discard what the command already produced: the last
-    successful output of the same command is returned again, so a transient
-    failure leaves the environment prompt unchanged. The retained value lives
-    for the process lifetime only; a new process starts with nothing to keep.
-    Clearing the variable drops the retained value, because removing the
-    configuration is a deliberate change rather than a failure.
+    A failed or empty run does not discard what the command already produced:
+    the last successful output of the same command is returned again, so a
+    transient failure or an empty result leaves the environment prompt
+    unchanged. The retained value lives for the process lifetime only; a new
+    process starts with nothing to keep. Clearing the variable drops the
+    retained value, because removing the configuration is a deliberate change
+    rather than a failure.
 
     Returns:
         str: Stripped command output, the previously obtained output of the
-             same command, or "" when unset, failing with nothing to keep, or
-             empty.
+             same command, or "" when unset, failing or empty with nothing to
+             keep.
     """
     global _last_env_script_result
 
@@ -279,11 +280,12 @@ def get_prompt_by_env_script() -> str:
         ret = cmd_tool.exec_cmd(cmd, timeout=60)
     except Exception as e:
         return _retain_env_script_content(cmd, f"failed: {e}")
-    if ret and ret[0] == 0 and ret[1]:
-        content = ret[1].strip()
+    if ret and ret[0] == 0:
+        content = (ret[1] or "").strip()
         if content:
             _last_env_script_result = (cmd, content)
             return content
+        return _retain_env_script_content(cmd, f"produced an empty result: cmd={cmd}, ret={ret}")
     return _retain_env_script_content(cmd, f"produced no content: cmd={cmd}, ret={ret}")
 
 
