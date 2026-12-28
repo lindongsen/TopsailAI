@@ -203,6 +203,20 @@ A fact that changes during a session therefore reaches the model at the next ref
 restart. That is the reason to use this entry point instead of the main system prompt: the main
 prompt is built once, while the environment message is rebuilt at every iteration.
 
+### Launcher-Managed Dynamic Context
+
+`topsailai_launch_agent` can move its configured context from the opening user observation into this Environment message:
+
+```yaml
+context_delivery:
+  mode: dynamic
+  script: "topsailai_launch_agent"
+```
+
+The launcher selects the context item normally, assembles the configured files, command output, automatic workspace instruction files, and workspace tree once, and caches the result for the lifetime of that launch. It configures `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` to call the chosen command with `--print-context` and an internal cache path, so repeated Environment refreshes read the cache instead of rebuilding roughly the same large prompt on every Agent iteration. The cache is deleted when the driver exits and rebuilt by the next launch.
+
+This switch does not move tool `OBSERVATION` blocks or automatic `USER.md` content because those are added later by `PromptBase`; they remain in the opening user observation. Opening-observation clear and post-summary release behavior therefore continues to apply only to that residual observation, not to the cached Environment content. The environment-script failure contract is unchanged: after one success, a failed or empty result keeps the last successful content of that same command for the process lifetime.
+
 ## Example: Maintenance Window in the Environment Prompt
 
 The example lives at `examples/env_prompt_refresh/refresh_env_prompt.py`. An operator runs the agent

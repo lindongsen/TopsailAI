@@ -28,6 +28,22 @@ Reads `.topsailai/settings.yaml` from the current working directory, resolves th
 
 Because the files are discovered rather than configured, deleting one stops its injection without any configuration change, and adding one starts it on the next launch.
 
+
+## Context Delivery Mode
+
+The top-level `context_delivery` setting controls where launcher-produced context lands:
+
+```yaml
+context_delivery:
+  mode: static
+  script: "topsailai_launch_agent"
+```
+
+`mode` accepts `static` and `dynamic`; omitting the section is identical to `static`. Static mode keeps the current behavior: configured context, automatic workspace instruction files, command output, and the workspace tree are passed in `TOPSAILAI_CONTEXT_USER_MESSAGE` and become the persisted opening user observation.
+
+Dynamic mode assembles those same launcher-owned parts once, writes them to a launcher-owned cache under `{workspace}/.tmp/`, and sets `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` to the configured `script` plus `--print-context`, the selected project workspace, the resolved item, the effective `--no-base-context` choice, and the private cache path. Environment-prompt regeneration therefore reads the cached bytes instead of scanning files or running context commands again. The cache lasts for one launcher process, is removed when its driver exits, and is rebuilt on the next launch; changing source files or configuration does not invalidate a running launch's cache.
+
+Dynamic delivery moves only the context assembled by this launcher. Tool `OBSERVATION` blocks and automatic `USER.md` loading are produced later by `PromptBase`, so they remain in the opening user observation. `--clear-opening-context` still clears an existing persisted opening observation before launch, and `release_opening_observation_after_summary` still applies to the residual tool/`USER.md` observation; neither option removes the dynamic Environment content. A failed or empty environment-prompt command keeps the last successful output of that same command for the process lifetime. If dynamic context is empty at launch, the launcher clears the command instead of replacing an existing Environment fragment with a command that can only fail.
 ## Project Folder Scoping
 
 When `TOPSAILAI_PROJECT_FOLDER` is set, the workspace folder tree appended to `TOPSAILAI_CONTEXT_USER_MESSAGE` is scoped to that folder instead of the entire workspace.
@@ -374,8 +390,9 @@ The selected settings `environment` names belong to the launched manager. The la
 - Merges environment variables in the order described above.
 - Reads the configured context sources. Each source is either a file path or a command whose stdout is captured.
 - Appends `AGENTS.md`, `LEARN.md`, and `MEMORY.md` from the workspace (and `TOPSAILAI_PROJECT_FOLDER`) when they exist and are not already configured. See "Automatic Workspace Context Files".
-- Appends a workspace folder tree to `TOPSAILAI_CONTEXT_USER_MESSAGE`.
-- Writes the assembled context message to a temporary file under `{workspace}/.tmp/` to avoid exceeding environment-variable size limits.
+- Appends a workspace folder tree to the assembled launcher context.
+- Writes the assembled context once to a temporary file under `{workspace}/.tmp/` to avoid exceeding environment-variable size limits.
+- In `static` mode, passes that file through `TOPSAILAI_CONTEXT_USER_MESSAGE`; in `dynamic` mode, exposes a cache-reading `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` command and leaves the launcher portion of the opening observation empty.
 - Launches the configured `ai_agent_driver` using `os.system` by default, or `subprocess.run` when `--subprocess` is passed.
 - Cleans up the temporary context file on exit, uncaught exceptions, and `SIGINT`/`SIGTERM`.
 - Loads the optional top-level `self_environs` section into the launcher's own process environment (`os.environ`) at startup as initial settings. These variables are NOT merged into the launched driver's environment.
@@ -528,6 +545,9 @@ The settings file is `.topsailai/settings.yaml` in the current working directory
 ai_agent_driver: "topsailai_agent_chats"
 workspace: "."
 env_file: "path.env.local"
+context_delivery:
+  mode: static
+  script: "topsailai_launch_agent"
 scan:
   include_files: false
   preferred_extensions: [".md"]

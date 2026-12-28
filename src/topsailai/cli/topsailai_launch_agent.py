@@ -60,6 +60,11 @@ if PWD:
 # Global references to temporary startup-message files used for cleanup on exit.
 _CONTEXT_MESSAGE_FILE = None
 _TASK_MESSAGE_FILE = None
+# Context delivery modes supported by the top-level context_delivery setting.
+_CONTEXT_DELIVERY_STATIC = "static"
+_CONTEXT_DELIVERY_DYNAMIC = "dynamic"
+_CONTEXT_DELIVERY_MODES = (_CONTEXT_DELIVERY_STATIC, _CONTEXT_DELIVERY_DYNAMIC)
+_DEFAULT_CONTEXT_DELIVERY_SCRIPT = "topsailai_launch_agent"
 # Names treated as the shared base configuration. "_" is the preferred alias;
 # "_default" is kept for backward compatibility.
 BASE_ITEM_NAMES = ("_", "_default")
@@ -299,6 +304,68 @@ def _build_manager_settings_env_manifest(base_env, item_env):
     """Return the versioned, names-only settings ownership manifest."""
     payload = {"version": 1, "names": sorted(set(base_env) | set(item_env))}
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def _resolve_context_delivery(settings):
+    """Return the configured context delivery mode and launcher command.
+
+    ``context_delivery`` is a top-level mapping with ``mode`` (``static`` or
+    ``dynamic``) and optional ``script``. The absent setting preserves the
+    historical static opening-observation path. Invalid values fail loudly so a
+    misspelling cannot silently move context to the wrong message role.
+
+    Args:
+        settings: Parsed settings.yaml mapping.
+
+    Returns:
+        tuple[str, str]: Normalized mode and the configured launcher command.
+
+    Raises:
+        ValueError: If the section, mode or script is invalid.
+    """
+    raw = settings.get("context_delivery") if isinstance(settings, dict) else None
+    if raw is None:
+        return _CONTEXT_DELIVERY_STATIC, _DEFAULT_CONTEXT_DELIVERY_SCRIPT
+    if not isinstance(raw, dict):
+        raise ValueError("'context_delivery' must be a mapping")
+
+    mode = str(raw.get("mode", _CONTEXT_DELIVERY_STATIC)).strip().lower()
+    if mode not in _CONTEXT_DELIVERY_MODES:
+        expected = ", ".join(_CONTEXT_DELIVERY_MODES)
+        raise ValueError(
+            f"'context_delivery.mode' must be one of: {expected}"
+        )
+
+    script = raw.get("script", _DEFAULT_CONTEXT_DELIVERY_SCRIPT)
+    if not isinstance(script, str) or not script.strip():
+        raise ValueError("'context_delivery.script' must be a non-empty command")
+    return mode, script.strip()
+
+
+def _build_dynamic_context_command(script, project_workspace, item_name,
+                                   no_base_context=False, context_cache=None):
+    """Build the command that returns the launcher's cached dynamic context.
+
+    The explicit item and base-context choice preserve the normal launch's
+    selection even though ``--print-context`` itself is non-interactive. A
+    non-empty cache path makes later environment-prompt refreshes read the
+    launcher's one-time result instead of rebuilding the context.
+    """
+    parts = shlex.split(script)
+    if not parts:
+        raise ValueError("'context_delivery.script' must be a non-empty command")
+    parts.extend([
+        "--print-context",
+        "--project-workspace",
+        project_workspace,
+        "--item",
+        item_name,
+    ])
+    if no_base_context:
+        parts.append("--no-base-context")
+    if context_cache:
+        parts.extend(["--context-cache", context_cache])
+    return " ".join(shlex.quote(part) for part in parts)
 
 
 def _resolve_launch_base_dir(args):
@@ -799,6 +866,16 @@ workspace: "."
 # file. A missing file is ignored.
 # env_file: "path.env.local"
 
+# How launcher-produced context is delivered:
+#   static  (default): persisted opening user observation, current behavior.
+#   dynamic: Environment system prompt via TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT.
+# The command is configurable for packaged or wrapped installations. Dynamic
+# context is assembled once per launch, cached until the driver exits, and
+# rebuilt on the next launch.
+context_delivery:
+  mode: static
+  script: "topsailai_launch_agent"
+
 # Workspace scan configuration for the folder tree appended to the agent context.
 #   include_files:         when true, list files as well as folders. Default: false
 #                          (folders only), which keeps the first-turn context small.
@@ -931,6 +1008,12 @@ workspace: {workspace}
 # the process environment are never replaced, and `self_environs` outranks the
 # file. A missing file is ignored.
 # env_file: "path.env.local"
+
+# How launcher-produced context is delivered. Dynamic mode assembles and
+# caches it once per launch, then exposes it through the Environment prompt.
+context_delivery:
+  mode: static
+  script: "topsailai_launch_agent"
 
 # Workspace scan configuration for the folder tree appended to the agent context.
 #   include_files:         when true, list files as well as folders. Default: false
@@ -2654,6 +2737,12 @@ def main():
         ),
     )
     parser.add_argument(
+        "--context-cache",
+        default=None,
+        dest="context_cache",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
         "--output-file",
         default=None,
         metavar="PATH",
@@ -2676,6 +2765,11 @@ def main():
         parser.error("--task must contain a non-whitespace message")
     if args.project_workspace is not None and not os.path.isdir(args.project_workspace):
         parser.error("--project-workspace must be an existing directory")
+    if args.context_cache is not None:
+        if not args.print_context or args.output_file is not None:
+            parser.error("--context-cache requires --print-context without --output-file")
+        if not os.path.isfile(args.context_cache):
+            parser.error("--context-cache must be an existing regular file")
     # Context-only mode assembles the context and exits, so every option that
     # exists only to launch, prompt or mutate a session contradicts it.
     context_only = args.print_context or args.output_file is not None
@@ -2703,6 +2797,26 @@ def main():
     # current working directory unless --project-workspace names another
     # project workspace.
     base_dir = _resolve_launch_base_dir(args)
+    if args.context_cache is not None:
+        try:
+            with open(args.context_cache, "r", encoding="utf-8") as cache_file:
+                cached_context = cache_file.read()
+        except OSError as exc:
+            print(
+                f"[TopsailAI-Launcher] Error: failed to read context cache "
+                f"'{args.context_cache}': {exc}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not cached_context:
+            print(
+                f"[TopsailAI-Launcher] Error: context cache is empty: "
+                f"{args.context_cache}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        _emit_context_only(cached_context)
+        return
 
     # Resolve the scan content mode after self_environs are applied, so a value
     # seeded from settings.yaml is honored by both --scan and the context tree.
@@ -2736,6 +2850,13 @@ def main():
         settings, settings_from_default = _handle_missing_settings(settings_path, args)
     else:
         settings = load_yaml(settings_path)
+
+    try:
+        context_delivery_mode, context_delivery_script = _resolve_context_delivery(
+            settings
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Load the top-level self_environs section into the launcher's own process
     # environment as initial settings (they are not merged into the driver env).
@@ -3074,6 +3195,11 @@ def main():
         _reset_tmp_dir(workspace)
 
     # Write large context messages to files to avoid environment-size limits.
+    # Static delivery passes the file as the opening user observation. Dynamic
+    # delivery keeps the same assembled bytes in a launcher-owned cache and
+    # exposes a command that reads that cache into the Environment system
+    # prompt. The cache belongs to this launch and is removed when the driver
+    # exits, so configuration or source changes take effect on the next launch.
     global _CONTEXT_MESSAGE_FILE, _TASK_MESSAGE_FILE
     _CONTEXT_MESSAGE_FILE = None
     _TASK_MESSAGE_FILE = None
@@ -3085,6 +3211,22 @@ def main():
         )
         with open(_CONTEXT_MESSAGE_FILE, "w", encoding="utf-8") as f:
             f.write(context_message)
+
+    if context_delivery_mode == _CONTEXT_DELIVERY_DYNAMIC:
+        merged_env["TOPSAILAI_CONTEXT_USER_MESSAGE"] = ""
+        if _CONTEXT_MESSAGE_FILE:
+            merged_env["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] = (
+                _build_dynamic_context_command(
+                    context_delivery_script,
+                    base_dir,
+                    item_name,
+                    no_base_context=args.no_base_context,
+                    context_cache=_CONTEXT_MESSAGE_FILE,
+                )
+            )
+        else:
+            merged_env["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] = ""
+    elif _CONTEXT_MESSAGE_FILE:
         merged_env["TOPSAILAI_CONTEXT_USER_MESSAGE"] = _CONTEXT_MESSAGE_FILE
     else:
         merged_env["TOPSAILAI_CONTEXT_USER_MESSAGE"] = ""
