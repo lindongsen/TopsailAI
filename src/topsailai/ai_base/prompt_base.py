@@ -362,21 +362,19 @@ class PromptBase(object):
         self.call_hooks_ctx_history()
 
     def init_prompt(self):
-        """
-        Initialize the prompt system
+        """Initialize the prompt system and call after-init hooks.
 
-        Resets messages and calls after-init-prompt hooks.
-        When TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS is enabled and
-        messages already exist, the existing message list is preserved and
-        only the environment message is refreshed.
+        When ``TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS`` is enabled,
+        the existing message list, including its Environment message, is
+        preserved. Dynamic Environment content is regenerated only when an
+        applied summary rebuilds that context. When persistence is disabled,
+        resetting the prompt retains the existing per-turn behavior.
         """
         logger.info("initializing prompt")
         keep_messages = EnvReaderInstance.check_bool(
             "TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS", default=False
         )
-        if keep_messages and self.messages:
-            self.update_message_for_env()
-        else:
+        if not keep_messages or not self.messages:
             self.reset_messages()
         for hook in self.hooks_after_init_prompt:
             try:
@@ -520,13 +518,23 @@ class PromptBase(object):
             self.append_message({"role": ROLE_SYSTEM, "content": self.tool_prompt}, to_suppress_log)
 
     def update_message_for_env(self):
-        """
-        Update the environment information message
-
-        Replaces the environment prompt message with current environment data
-        """
+        """Replace the Environment system message with current dynamic data."""
         self.messages[1] = {"role": ROLE_SYSTEM, "content": generate_prompt_for_env()}
         return
+
+    def refresh_message_for_env_on_ordinary_context(self) -> bool:
+        """Refresh Environment data unless the context persists across turns.
+
+        Returns:
+            bool: True when the Environment message was regenerated.
+        """
+        keep_messages = EnvReaderInstance.check_bool(
+            "TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS", default=False
+        )
+        if keep_messages:
+            return False
+        self.update_message_for_env()
+        return True
 
     def update_message_for_tool(self):
         """

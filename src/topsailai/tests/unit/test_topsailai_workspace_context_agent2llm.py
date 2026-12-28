@@ -717,14 +717,14 @@ class TestSummarizeMessagesForProcessing(TestContextRuntimeAgent2LLM):
         )
 
     def test_summarize_updates_ai_agent_messages(self):
-        """Test that summarization updates ai_agent.messages."""
+        """A real summary rebuilds messages and refreshes Environment content once."""
         self.test_instance._ai_agent.messages = [
             {"role": "user", "content": f"Message {i}"}
             for i in range(30)
         ]
         self.test_instance._first_position = 0
         original_len = len(self.test_instance._ai_agent.messages)
-        
+
         payload = "private-context-" + "x" * 300000
         prompt = MagicMock()
         prompt.prompt_ctl.messages = [{"role": "assistant", "content": payload}]
@@ -734,6 +734,7 @@ class TestSummarizeMessagesForProcessing(TestContextRuntimeAgent2LLM):
             with patch('topsailai.workspace.context.agent2llm.print_info'):
                 self.test_instance.summarize_messages_for_processing()
                 self.assertNotEqual(len(self.test_instance._ai_agent.messages), original_len)
+        self.test_instance._ai_agent.update_message_for_env.assert_called_once_with()
         self.assertTrue(any(m.get("content") == payload for m in self.test_instance._ai_agent.messages))
         rendered = [call.args[0] % call.args[1:] for call in log.info.call_args_list]
         self.assertTrue(any("layer=Agent2LLM" in line for line in rendered))

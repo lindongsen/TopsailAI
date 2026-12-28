@@ -12,7 +12,7 @@ programming_language: python
 
 ## Original request
 
-Keep environment values selected from workspace `settings.yaml` local to the manager agent while delegated members dynamically use their own environment configuration.
+Keep environment values selected from workspace `settings.yaml` local to the manager agent while delegated members dynamically use their own environment configuration. Refresh dynamic Environment context after a real context summary, and avoid refreshing it on ordinary turns while Agent-to-LLM messages persist across turns.
 
 ## Approved requirement
 
@@ -20,27 +20,34 @@ Keep environment values selected from workspace `settings.yaml` local to the man
 
 A manager receives the selected base and item values from `settings.yaml` `environment`. A delegated member does not inherit those settings-owned values and remains able to load current values from its own `.env.local`. Other required process environment continues to be inherited.
 
+### PRD-M02 Dynamic Environment context refresh timing
+
+The Environment system message is regenerated after an applied context summary. When Agent-to-LLM messages persist across turns, ordinary turns and iterations retain that message unchanged; when persistence is disabled, existing turn and iteration refresh behavior remains unchanged.
+
 ## Goals and non-goals
 
 - Keep manager-specific workspace settings out of delegated members.
 - Preserve dynamic member configuration without hardcoded fallback values.
 - Preserve unrelated environment inheritance.
+- Keep dynamic Environment context current after context compaction without changing it during an otherwise preserved cross-turn context.
 - Do not change workspace settings files or restart running services.
 
 ## Roles and user stories
 
 - As a team manager operator, I can tune manager context behavior without silently changing every member.
 - As a member agent, I use my current local environment configuration when the manager has a setting with the same name.
+- As an agent operator, I receive refreshed Environment context after compaction without unnecessary regeneration on every preserved turn.
 
 ## Volume index
 
 | Volume ID | Scope | Status | Owning module |
 |---|---|---|---|
 | PRD-M01 | Manager/member environment ownership | Approved | Launcher and AI-team plugin |
+| PRD-M02 | Dynamic Environment context refresh timing | Approved | AI core prompt and context runtime |
 
 ## Priority
 
-PRD-M01 is required.
+PRD-M01 and PRD-M02 are required.
 
 ## Global acceptance criteria
 
@@ -49,7 +56,10 @@ PRD-M01 is required.
 - The member dynamically loads its own `.env.local` values.
 - Unrelated inherited environment remains available to the member.
 - Invalid ownership metadata prevents member launch instead of leaking manager values.
+- Each applied context summary regenerates the active Environment system message once.
+- With Agent-to-LLM message persistence enabled, an ordinary turn or iteration does not regenerate the Environment message.
+- With Agent-to-LLM message persistence disabled, existing turn, iteration, and requested direct-chat regeneration remains unchanged.
 
 ## Assumptions, constraints, and open questions
 
-The launcher and member run as separate processes. A manager not started by a manifest-aware launcher keeps the legacy inheritance behavior for compatibility.
+The launcher and member run as separate processes. A manager not started by a manifest-aware launcher keeps the legacy inheritance behavior for compatibility. Contract impact for PRD-M02: none; Environment refresh timing is internal to the AI core and does not change a cross-boundary seam.

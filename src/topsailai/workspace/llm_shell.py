@@ -115,7 +115,7 @@ class LLMChat(object):
             self.prompt_ctl.add_user_message(message, need_print=need_print)
 
         if need_env_message:
-            self.prompt_ctl.update_message_for_env()
+            self.prompt_ctl.refresh_message_for_env_on_ordinary_context()
 
         answer = self.llm_model.chat(
             self.prompt_ctl.messages,

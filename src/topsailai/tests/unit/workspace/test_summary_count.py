@@ -68,6 +68,22 @@ def test_without_session_never_writes(monkeypatch):
     factory.assert_not_called()
 
 
+def test_applied_summary_refreshes_active_environment_message(monkeypatch):
+    """An applied summary bypasses ordinary persistence and refreshes exactly once."""
+    factory = Mock()
+    monkeypatch.setattr(ctx_manager, 'get_session_manager', factory)
+    monkeypatch.setenv('TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS', '1')
+    runtime = ContextRuntimeBase()
+    runtime.ai_agent = Mock()
+
+    runtime._record_summary_applied()
+
+    runtime.ai_agent.update_message_for_env.assert_called_once_with()
+    runtime.ai_agent.refresh_message_for_env_on_ordinary_context.assert_not_called()
+    assert runtime.summary_count == 1
+    factory.assert_not_called()
+
+
 def test_display_prefers_persisted_total_and_falls_back(monkeypatch):
     """Session totals include previous workers while fallback stays runtime-local."""
     runtime = SimpleNamespace(summary_count=3)

@@ -40,6 +40,7 @@ class EnvPromptScriptScenario:
             "TOPSAILAI_USE_TOOL_CALLS_MODEL_PREFIXES": "",
             "TOPSAILAI_LLM_RESPONSE_EVENTS_ENABLED": "0",
             "TOPSAILAI_LLM_FIRST_BYTE_TIMEOUT": "0",
+            "TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS": "0",
             "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT": f"cat {self.source}",
         }
         for key, value in values.items():

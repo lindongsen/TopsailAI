@@ -238,8 +238,8 @@ These variables tune the conditions under which the agent-layer summarizer keeps
 
 `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` controls whether the agent-layer message context is reset at the start of each user turn.
 
-- When `0` (default), the agent context is reset to the system prompts at the start of each turn and then filled with the full current session messages, so each turn starts from a clean context containing only the persisted session history.
-- When `1`, the existing agent messages are preserved and only the environment message is refreshed. Session messages not already present are appended, so the agent context accumulates across turns and keeps previous reasoning, tool calls, and observations.
+- When `0` (default), the agent context is reset to the system prompts at the start of each turn and then filled with the full current session messages. Environment content is also regenerated at the existing per-iteration and requested direct-chat refresh points.
+- When `1`, the existing agent messages, including the Environment message, are preserved on ordinary turns and iterations. Session messages not already present are appended, so the agent context accumulates across turns and keeps previous reasoning, tool calls, and observations. After an applied context summary rebuilds the context, the Environment message is regenerated once so `ENV_PROMPT` and `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` changes enter the rebuilt context.
 
 Enabling persistence makes the agent context grow faster, so the agent-layer quantity and token thresholds may need to be lowered to trigger summarization sooner.
 
