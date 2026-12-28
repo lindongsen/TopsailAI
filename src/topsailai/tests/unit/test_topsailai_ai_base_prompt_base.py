@@ -993,7 +993,7 @@ class TestPromptBase(unittest.TestCase):
     def test_init_prompt_keep_messages_enabled(
         self, mock_generate_prompt, mock_get_managers, mock_logger
     ):
-        """Test init_prompt preserves messages when persistence is enabled."""
+        """Test an ordinary persistent turn keeps the Environment message unchanged."""
         from topsailai.ai_base.prompt_base import PromptBase
 
         mock_generate_prompt.return_value = "env_prompt"
@@ -1011,7 +1011,7 @@ class TestPromptBase(unittest.TestCase):
         pb.init_prompt()
 
         pb.reset_messages.assert_not_called()
-        pb.update_message_for_env.assert_called_once()
+        pb.update_message_for_env.assert_not_called()
         mock_hook.assert_called_once_with(pb)
         self.assertEqual(pb.messages, original_messages)
 
@@ -1211,6 +1211,28 @@ class TestPromptBase(unittest.TestCase):
         pb.update_message_for_env()
 
         self.assertEqual(pb.messages[1]["content"], "new_env_prompt")
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_ordinary_refresh_respects_keep_messages(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """Test ordinary refresh runs only when cross-turn persistence is disabled."""
+        from topsailai.ai_base.prompt_base import PromptBase
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "1"
+        self.assertFalse(pb.refresh_message_for_env_on_ordinary_context())
+        self.assertEqual(pb.messages[1]["content"], "initial")
+        self.assertEqual(mock_generate_prompt.call_count, 1)
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "0"
+        self.assertTrue(pb.refresh_message_for_env_on_ordinary_context())
+        self.assertEqual(pb.messages[1]["content"], "refreshed")
+        self.assertEqual(mock_generate_prompt.call_count, 2)
 
     @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
     @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")

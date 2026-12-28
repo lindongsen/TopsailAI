@@ -186,22 +186,18 @@ one, which is message 1. Immediately before an LLM request the default
 message, so the environment text reaches the model joined to the main and tool prompts with two
 newlines.
 
-The environment message is the one that is rebuilt on every Agent iteration; the main prompt is
-built once, and the tool prompt is rebuilt only when the tool set changes. `generate_prompt_for_env()`
-is the environment message's single funnel, and it reads the `ENV_PROMPT` file and runs the command
-on every call, with no cache and no timer:
+The main prompt is built once, and the tool prompt is rebuilt only when the tool set changes. `generate_prompt_for_env()` is the Environment message's single funnel: every regeneration reads the `ENV_PROMPT` file and runs `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT`, with no cache and no timer. Regeneration timing depends on whether Agent-to-LLM messages persist across turns:
 
-| Point | Trigger |
-|---|---|
-| `PromptBase.__init__` | `reset_messages()` builds messages 0, 1 and 2 |
-| `PromptBase.init_prompt()` | Every `new_session()`, and every turn when `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` keeps the message list |
-| End of every Agent iteration | `AgentBase._run` calls `update_message_for_env()` before the next request |
-| `LLMChat.chat(need_env_message=True)` | Direct LLM chat, the default |
-| Summary requests | Pass `need_env_message=False`, so they do not trigger it |
+| Point | Persistence disabled (`0`) | Persistence enabled (`1`) |
+|---|---|---|
+| `PromptBase.__init__` | Builds messages 0, 1 and 2 | Builds messages 0, 1 and 2 |
+| `PromptBase.init_prompt()` / `new_session()` | Resets the prompt and regenerates message 1 | Preserves the existing messages and Environment content |
+| End of an Agent iteration | Regenerates message 1 before the next request | Preserves message 1 |
+| `LLMChat.chat(need_env_message=True)` | Regenerates message 1 | Preserves message 1 |
+| Summary generation request | Passes `need_env_message=False`; no regeneration | Passes `need_env_message=False`; no regeneration |
+| Successfully applied summary | Regenerates the active message 1 once | Regenerates the active message 1 once |
 
-A fact that changes during a session therefore reaches the model at the next refresh point without a
-restart. That is the reason to use this entry point instead of the main system prompt: the main
-prompt is built once, while the environment message is rebuilt at every iteration.
+A changing fact therefore reaches a preserved Agent context after that context is actually rebuilt by a summary. Without persistence, it continues to reach the model through the existing turn, iteration, and requested direct-chat refresh points. The same rule applies to both `ENV_PROMPT` and command-produced Environment content because both use `generate_prompt_for_env()`.
 
 ### Launcher-Managed Dynamic Context
 
@@ -483,7 +479,7 @@ Two names look like system-prompt switches and are not.
 | A file path in `TOPSAILAI_OBTAIN_SYSTEM_PROMPT_SCRIPT` | Ignored silently, as shown in Quick Start. |
 | `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` is a command | The value is run by a shell; a file path in it produces no output and logs a warning (`ret=(126, '', '... Permission denied\n')`), unlike the system prompt script. |
 | `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` timeout cleanup | The 60-second timeout fires, but the cleanup waits for the stdout pipe without a timeout, so a command that escapes the process group (`setsid`, `ssh -f`) can block past it. Measured: `exec_cmd("setsid sh -c 'sleep 4' &", timeout=1)` raised `TimeoutExpired` after 4.0 seconds. |
-| `ENV_PROMPT` refresh points | `PromptBase.__init__`, `PromptBase.init_prompt()` (every `new_session()`, and every turn when `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` keeps the message list), the end of every Agent iteration, and `LLMChat.chat(need_env_message=True)`. Summary requests pass `need_env_message=False`. |
+| `ENV_PROMPT` refresh points | Always at `PromptBase.__init__` and after each applied summary. With `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS=0`, also at `PromptBase.init_prompt()` / `new_session()`, the end of every Agent iteration, and `LLMChat.chat(need_env_message=True)`. With persistence enabled, those ordinary refreshes preserve the existing message. Summary generation requests pass `need_env_message=False`; regeneration occurs only after successful application. |
 | `ENV_PROMPT` bare name | A value that is not path-like and is not a file is used as literal text, so `ENV_PROMPT=ops.md` with no such file becomes the prompt text `ops.md`. |
 | `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` timeout | 60 seconds. Unlike the other prompt scripts, a timeout is logged instead of raised, because this command runs on every regeneration. |
 | `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` failure | A non-zero exit, empty stdout, timeout or exception logs a warning and keeps the content the same command last produced successfully, so a transient failure leaves the environment prompt unchanged. The retained value lives for the process lifetime only, is dropped when the variable is cleared, and is never inherited by a different command; on the first run, or after the command changed, the fragment is empty. |

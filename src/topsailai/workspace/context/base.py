@@ -104,7 +104,10 @@ class ContextRuntimeBase(object):
         self.session_runtime = SessionRuntimeTracker()
 
     def _record_summary_applied(self):
-        """Count an applied summary locally and best-effort persist its exact delta."""
+        """Refresh rebuilt context, count its summary, and persist the delta."""
+        update_environment = getattr(self.ai_agent, "update_message_for_env", None)
+        if callable(update_environment):
+            update_environment()
         self.summary_count += 1
         if not self.session_id:
             return

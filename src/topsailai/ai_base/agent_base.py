@@ -584,8 +584,8 @@ class AgentRun(AgentBase):
                 print_critical(f"Task terminated: {e}")
                 return None
 
-            # update env
-            self.update_message_for_env()
+            # Preserve the Environment message while cross-turn context is kept.
+            self.refresh_message_for_env_on_ordinary_context()
 
         # raise RuntimeError("Unreachable code reached")
 

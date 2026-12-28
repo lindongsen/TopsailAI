@@ -90,7 +90,7 @@ class TestLLMChat(unittest.TestCase):
         response = chat.chat(message="Hi, who are you?")
 
         self.mock_prompt_ctl.add_user_message.assert_called_once_with("Hi, who are you?", need_print=True)
-        self.mock_prompt_ctl.update_message_for_env.assert_called_once()
+        self.mock_prompt_ctl.refresh_message_for_env_on_ordinary_context.assert_called_once()
         self.mock_llm_model.chat.assert_called_once()
         self.mock_prompt_ctl.add_assistant_message.assert_called_once_with("Hello, I am an AI assistant.")
         self.assertEqual(chat.last_message, "Hello, I am an AI assistant.")
@@ -106,7 +106,7 @@ class TestLLMChat(unittest.TestCase):
         response = chat.chat(message="")
 
         self.mock_prompt_ctl.add_user_message.assert_not_called()
-        self.mock_prompt_ctl.update_message_for_env.assert_called_once()
+        self.mock_prompt_ctl.refresh_message_for_env_on_ordinary_context.assert_called_once()
         self.assertEqual(response, "Continuing conversation.")
 
     def test_chat_with_need_print_false(self):
