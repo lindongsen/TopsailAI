@@ -323,6 +323,12 @@ def create_session_meta(
         "start_ts": _now_iso8601(),
         "end_ts": None,
         "status": STATUS_RUNNING,
+        "started_at": None,
+        "ended_at": None,
+        "wall_seconds": 0.0,
+        "active_seconds": 0.0,
+        "waiting_seconds": 0.0,
+        "turn_count": 0,
         "project_workspace": project_workspace,
         "pwd": pwd,
         "agent_name": agent_name,
@@ -349,7 +355,9 @@ def _finalize_on_exit(path: str) -> None:
     """Mark the session metadata as interrupted if it is still running.
 
     This is registered as an atexit handler. It is safe to call even if the
-    metadata file has already been finalized.
+    metadata file has already been finalized. Runtime fields already flushed at
+    lifecycle boundaries are preserved; an abrupt interpreter exit cannot
+    recover an unflushed in-memory interval.
 
     Args:
         path: Path to the metadata file.
@@ -358,19 +366,25 @@ def _finalize_on_exit(path: str) -> None:
     if meta is None:
         return
     if meta.get("status") == STATUS_RUNNING:
+        stamp = _now_iso8601()
         meta["status"] = STATUS_INTERRUPTED
-        meta["end_ts"] = _now_iso8601()
+        meta["end_ts"] = stamp
+        if "ended_at" in meta:
+            meta["ended_at"] = stamp
         _atomic_write(path, meta)
 
 
 @safe_session_meta
 @_serialized_session_meta
-def update_session_meta_status(status: str, session_id: str | None = None) -> None:
-    """Update the status and end_ts of the session metadata file.
+def update_session_meta_status(
+    status: str, session_id: str | None = None, runtime: dict | None = None
+) -> None:
+    """Update terminal status and optional additive runtime fields.
 
     Args:
         status: One of "completed", "error", or "interrupted".
         session_id: Optional session identifier.
+        runtime: Optional runtime tracker snapshot finalized by the caller.
     """
     path = get_session_meta_path(session_id)
     meta = _read_meta(path)
@@ -379,7 +393,45 @@ def update_session_meta_status(status: str, session_id: str | None = None) -> No
 
     meta["status"] = status
     if status in (STATUS_COMPLETED, STATUS_ERROR, STATUS_INTERRUPTED):
-        meta["end_ts"] = _now_iso8601()
+        stamp = _now_iso8601()
+        meta["end_ts"] = stamp
+        if runtime is not None:
+            _merge_runtime_fields(meta, runtime)
+        elif "ended_at" in meta:
+            meta["ended_at"] = stamp
+    _atomic_write(path, meta)
+
+
+_RUNTIME_FIELDS = (
+    "started_at",
+    "ended_at",
+    "wall_seconds",
+    "active_seconds",
+    "waiting_seconds",
+    "turn_count",
+)
+
+
+def _merge_runtime_fields(meta: dict, runtime: dict) -> None:
+    """Copy only the additive runtime fields into a metadata document."""
+    for field in _RUNTIME_FIELDS:
+        if field in runtime:
+            meta[field] = runtime[field]
+
+
+@safe_session_meta
+@_serialized_session_meta
+def update_session_runtime(runtime: dict, session_id: str | None = None) -> None:
+    """Persist one in-memory lifecycle-boundary snapshot.
+
+    Legacy metadata is intentionally not backfilled by reads or unrelated
+    updates; this explicit lifecycle operation adds only the runtime fields.
+    """
+    path = get_session_meta_path(session_id)
+    meta = _read_meta(path)
+    if meta is None or not isinstance(runtime, dict):
+        return
+    _merge_runtime_fields(meta, runtime)
     _atomic_write(path, meta)
 
 

@@ -95,10 +95,13 @@ class ContextRuntimeBase(object):
 
         Sets up default values for session ID, messages list, and AI agent reference.
         """
+        from topsailai.workspace.session_runtime import SessionRuntimeTracker
+
         self.summary_count = 0
         self.session_id = ""
         self.messages = []
         self.ai_agent: AgentBase = None
+        self.session_runtime = SessionRuntimeTracker()
 
     def _record_summary_applied(self):
         """Count an applied summary locally and best-effort persist its exact delta."""
@@ -155,6 +158,7 @@ class ContextRuntimeBase(object):
         """
         self.session_id = session_id
         self.ai_agent = ai_agent
+        self.session_runtime.bind(session_id)
         self.reset_messages()
         return
 
