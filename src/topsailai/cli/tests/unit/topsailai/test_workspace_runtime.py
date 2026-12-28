@@ -45,7 +45,17 @@ def static_payload(**overrides):
     """Build the payload ``/runtime.static-data`` returns, as a JSON string."""
     data = {
         "ok": True,
-        "session": {"id": "sample", "ephemeral": False},
+        "session": {
+            "id": "sample",
+            "ephemeral": False,
+            "runtime": {
+                "started_at": "2026-12-28T00:00:00",
+                "active_seconds": 2.5,
+                "waiting_seconds": 4.0,
+                "state": "waiting_input",
+                "turn_count": 3,
+            },
+        },
         "model": {"name": "example-model", "max_tokens": 400000},
         "agent2llm": {"messages": 17},
         "user2agent": {"messages": 2},
@@ -81,6 +91,13 @@ def test_ok_row_publishes_decoded_runtime_data(tmp_path):
     assert record["state"] == "ok"
     assert record["error_code"] is None
     assert record["pid"] == 123
+    assert record["data"]["session"]["runtime"] == {
+        "started_at": "2026-12-28T00:00:00",
+        "active_seconds": 2.5,
+        "waiting_seconds": 4.0,
+        "state": "waiting_input",
+        "turn_count": 3,
+    }
     assert record["data"]["model"]["name"] == "example-model"
     assert record["data"]["model"]["max_tokens"] == 400000
     assert record["data"]["agent2llm"]["messages"] == 17

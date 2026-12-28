@@ -43,7 +43,7 @@ The values depend on the active model and messages. The report must be printed e
 
 ## Direct-Read Facts: `/runtime.static-data`
 
-`/runtime.static-data [json=1]` reports facts that need no computation: session
+`/runtime.static-data [json=1]` reports direct process facts, including live session timing from the in-memory tracker: session
 identity, model name and maximum tokens, both message-layer counts, available
 tool count, and total tool-call count. Token estimates and watermark levels are
 deliberately absent because they require computation and already belong to

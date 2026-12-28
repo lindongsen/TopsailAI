@@ -1071,3 +1071,50 @@ def test_owner_prefix_rejects_unexpected_metadata_names():
     assert session_meta._owner_prefix_from_meta("/tmp/abc.123.session.meta") == "abc.123."
     assert session_meta._owner_prefix_from_meta("/tmp/bad.meta") is None
     assert session_meta._owner_prefix_from_meta("/tmp/x.1.session.meta.tmp") is None
+
+
+def test_create_session_meta_initializes_runtime_fields():
+    """New metadata exposes additive runtime fields with explicit units."""
+    path = session_meta.create_session_meta("s-runtime-new")
+
+    meta = _read_meta(path)
+    assert meta["started_at"] is None
+    assert meta["ended_at"] is None
+    assert meta["wall_seconds"] == 0.0
+    assert meta["active_seconds"] == 0.0
+    assert meta["waiting_seconds"] == 0.0
+    assert meta["turn_count"] == 0
+
+
+def test_legacy_session_meta_without_runtime_fields_still_loads():
+    """Read an old metadata shape without migrating or rejecting it."""
+    path = session_meta.get_session_meta_path("s-runtime-legacy")
+    legacy = {"version": 1, "session_id": "s-runtime-legacy", "status": "running"}
+    session_meta._atomic_write(path, legacy)
+
+    assert session_meta._read_meta(path) == legacy
+    assert session_meta.read_session_meta_status("s-runtime-legacy") == "running"
+    assert _read_meta(path) == legacy
+
+
+def test_terminal_status_merges_final_runtime_values():
+    """Write terminal state and final runtime values in one metadata transaction."""
+    session_meta.create_session_meta("s-runtime-finished")
+    runtime = {
+        "started_at": "2026-12-28T00:00:00",
+        "ended_at": "2026-12-28T00:00:07",
+        "wall_seconds": 7.0,
+        "active_seconds": 3.0,
+        "waiting_seconds": 4.0,
+        "turn_count": 2,
+        "state": "completed",
+    }
+
+    session_meta.update_session_meta_status(
+        "completed", "s-runtime-finished", runtime=runtime,
+    )
+
+    meta = _read_meta(session_meta.get_session_meta_path("s-runtime-finished"))
+    assert meta["status"] == "completed"
+    for field in session_meta._RUNTIME_FIELDS:
+        assert meta[field] == runtime[field]

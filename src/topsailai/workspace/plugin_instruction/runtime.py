@@ -288,9 +288,9 @@ def _format_count(value: Any) -> str:
 def _static_data_payload(ctx_runtime_data=None) -> dict | None:
     """Build the directly readable fact set exactly once.
 
-    Only plain attribute reads and `len()` are allowed here. Token counting,
-    watermark classification and every other derived value belong to
-    `/agent.tokens`; adding one here would silently make this entry expensive.
+    Plain attributes, collection lengths, and the process-owned session timing
+    snapshot are allowed here. Token counting, watermark classification and every
+    other expensive derived value belong to `/agent.tokens`.
 
     Returns:
         The shared payload, or `None` when no Agent is bound.
@@ -302,10 +302,28 @@ def _static_data_payload(ctx_runtime_data=None) -> dict | None:
     session_id = _read_attr(ctx_runtime_data, "session_id", "")
     llm_model = _read_attr(agent, "llm_model")
     tool_stat = _read_attr(_read_attr(agent, "runtime"), "tool_stat")
+    session_runtime = _read_attr(ctx_runtime_data, "session_runtime")
+    runtime_snapshot = session_runtime.snapshot() if session_runtime is not None else {
+        "started_at": None,
+        "active_seconds": 0.0,
+        "waiting_seconds": 0.0,
+        "state": "not_started",
+        "turn_count": 0,
+    }
 
     return {
         "ok": True,
-        "session": {"id": session_id, "ephemeral": not session_id},
+        "session": {
+            "id": session_id,
+            "ephemeral": not session_id,
+            "runtime": {
+                field: runtime_snapshot[field]
+                for field in (
+                    "started_at", "active_seconds", "waiting_seconds",
+                    "state", "turn_count",
+                )
+            },
+        },
         "model": {
             "name": _read_attr(llm_model, "model_name", "unavailable"),
             "max_tokens": _read_attr(llm_model, "max_tokens", 0),
@@ -325,6 +343,10 @@ def _format_static_data(payload: dict) -> str:
     model = payload["model"]
     lines = [
         f"Session: {session['id'] or '(ephemeral/unsaved session)'}",
+        f"Session runtime state: {session['runtime']['state']}",
+        f"Session active seconds: {session['runtime']['active_seconds']}",
+        f"Session waiting seconds: {session['runtime']['waiting_seconds']}",
+        f"Session turn count: {session['runtime']['turn_count']}",
         f"Model: {model['name']}",
         f"Model maximum tokens: {_format_count(model['max_tokens'])}",
         "",

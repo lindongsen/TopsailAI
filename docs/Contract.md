@@ -36,6 +36,18 @@ programming_language: python
 - Owner: AI-team plugin.
 - Related requirement: PRD-M01.
 
+### S-03 Agent process to runtime observer
+
+- Sides: running Agent process and control-channel runtime observer.
+- Direction: Agent process to observer.
+- Transport: existing control-channel instruction response.
+- Semantics: the process publishes its current session start, active time, waiting time, lifecycle state, and settled turn count from its in-memory tracker.
+- Error behavior: existing per-process runtime collection errors remain isolated to that runtime record.
+- Timeout and retry: the existing control-channel timeout and no-retry behavior apply.
+- Compatibility: live timing fields are additive.
+- Owner: AI Core session lifecycle.
+- Related requirement: PRD-M02.
+
 ## Ownership and invariants
 
 - The launcher owns settings-origin provenance.

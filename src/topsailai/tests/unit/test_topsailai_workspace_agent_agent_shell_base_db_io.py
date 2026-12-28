@@ -497,6 +497,15 @@ def test_run_returns_failure_answer_for_escaping_io_failure(agent_chat):
     """A database failure escaping _run must not become an uncaught traceback."""
     io_error = _sqlite_error(13, "database or disk is full")
     agent_chat._run = MagicMock(side_effect=io_error)
+    runtime_snapshot = {
+        "started_at": "2026-12-28T00:00:00",
+        "ended_at": "2026-12-28T00:00:01",
+        "wall_seconds": 1.0,
+        "active_seconds": 1.0,
+        "waiting_seconds": 0.0,
+        "turn_count": 0,
+    }
+    agent_chat.ctx_runtime_data.session_runtime.finish.return_value = runtime_snapshot
 
     with (
         patch(
@@ -513,7 +522,9 @@ def test_run_returns_failure_answer_for_escaping_io_failure(agent_chat):
     assert "database or disk is full" in result
     assert agent_chat._terminal_failure is True
     assert agent_chat.last_message == result
-    meta_status.assert_called_once_with("error", "db-io-session")
+    meta_status.assert_called_once_with(
+        "error", "db-io-session", runtime=runtime_snapshot,
+    )
 
 
 def test_run_still_raises_for_unrelated_escaping_exception(agent_chat):

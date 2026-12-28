@@ -30,6 +30,10 @@ from topsailai.ai_base.agent_types.init import (
     get_agent_step_call,
 )
 from topsailai.workspace.session_meta import update_session_meta_status
+from topsailai.workspace.session_summary_writer import (
+    append_session_summary,
+    build_session_summary,
+)
 from topsailai.ai_base.agent_types import (
     exception as agent_exception,
 )
@@ -542,6 +546,33 @@ def _get_session_summary_count(session_id: str, runtime) -> int:
     return _summary_count(runtime)
 
 
+def _finish_session_runtime(ctx_runtime_data, state):
+    """Finalize runtime accounting when the context owns a real tracker."""
+    runtime = getattr(ctx_runtime_data, "session_runtime", None)
+    if runtime is None or not callable(getattr(runtime, "finish", None)):
+        return None
+    return runtime.finish(state)
+
+
+def _update_terminal_meta(ctx_runtime_data, state, ai_agent=None):
+    """Write terminal metadata and append one best-effort session summary."""
+    session_id = getattr(ctx_runtime_data, "session_id", None)
+    runtime_snapshot = _finish_session_runtime(ctx_runtime_data, state)
+    if runtime_snapshot is None:
+        update_session_meta_status(state, session_id)
+        return
+    update_session_meta_status(state, session_id, runtime=runtime_snapshot)
+    if ai_agent is None or getattr(ctx_runtime_data, "session_summary_written", False):
+        return
+    try:
+        append_session_summary(
+            build_session_summary(ctx_runtime_data, ai_agent, runtime_snapshot),
+        )
+        ctx_runtime_data.session_summary_written = True
+    except Exception:
+        logger.warning("Cannot append terminal session summary", exc_info=True)
+
+
 def _get_agent_model_name(ai_agent) -> str:
     """
     Resolve the model name currently used by the agent for the turn summary.
@@ -612,6 +643,9 @@ class AgentChat(AgentChatBase):
             result = self._run(*args, **kwargs)
             completed = True
             return result
+        except KeyboardInterrupt:
+            _update_terminal_meta(self.ctx_runtime_data, "interrupted", self.ai_agent)
+            raise
         except SystemExit:
             # A deliberate exit command (`q`, `exit`, `quit`) raises
             # SystemExit, which is a BaseException and therefore never reaches
@@ -626,10 +660,7 @@ class AgentChat(AgentChatBase):
             raise
         except Exception as e:
             db_error = _resolve_db_io_failure(e)
-            update_session_meta_status(
-                "error",
-                getattr(self.ctx_runtime_data, "session_id", None),
-            )
+            _update_terminal_meta(self.ctx_runtime_data, "error", self.ai_agent)
             if db_error is None:
                 raise
             # Last-resort net: a database I/O failure must never escape as an
@@ -651,10 +682,8 @@ class AgentChat(AgentChatBase):
             return failure_answer
         finally:
             if completed:
-                update_session_meta_status(
-                    "error" if self._terminal_failure else "completed",
-                    getattr(self.ctx_runtime_data, "session_id", None),
-                )
+                terminal_state = "error" if self._terminal_failure else "completed"
+                _update_terminal_meta(self.ctx_runtime_data, terminal_state, self.ai_agent)
             try:
                 if self._stats_binding is not None:
                     self._stats_binding.close()
@@ -691,11 +720,14 @@ class AgentChat(AgentChatBase):
 
     def _read_next_user_message(self, func_print_pre_input_message):
         """Read a fresh non-empty message after an abandoned User2Agent turn."""
+        runtime = self.ctx_runtime_data.session_runtime
+        runtime.enter_waiting_input()
         func_print_pre_input_message()
         while True:
             message = input_message(hook=self.hook_instruction).strip()
             message = self.format_message(message)
             if message:
+                runtime.leave_waiting_input()
                 return message
 
     def _start_control_server(self):
@@ -871,6 +903,8 @@ class AgentChat(AgentChatBase):
         if message:
             message = self.format_message(message)
 
+        runtime = self.ctx_runtime_data.session_runtime
+
         # set terminal title once at session start
         # the session name is generated asynchronously after the first turn
         # starts, so the cache is reset here to make sure the later refresh
@@ -887,12 +921,14 @@ class AgentChat(AgentChatBase):
         # start
         while True:
             if self.interrupted:
+                runtime.enter_waiting_input()
                 func_print_pre_input_message()
                 try:
                     while True:
                         message = input_message(hook=self.hook_instruction).strip()
                         if message:
                             message = self.format_message(message)
+                            runtime.leave_waiting_input()
                             self._clear_interrupt_state()
                             break
                 except EOFError:
@@ -903,6 +939,7 @@ class AgentChat(AgentChatBase):
                     exit_reason = "input channel closed while resuming"
                     break
                 continue
+            runtime.start()
             flag_abort = False
             back_to_chat_requested = False
             summary_count_before = _summary_count(self.ctx_runtime_data)
@@ -1353,6 +1390,8 @@ class AgentChat(AgentChatBase):
                 except Exception as e:
                     logger.debug("Failed to refresh terminal title: %s", e)
 
+                runtime.turn_finished()
+
                 # check times after the completed-turn summary is emitted
                 if reached_times_limit:
                     exit_reason = "turn budget spent"
@@ -1372,9 +1411,11 @@ class AgentChat(AgentChatBase):
                     # shape and lets the injected payload become the last user
                     # message of the new turn.
                     message = ""
+                    runtime.resume_active()
                     _report_auto_continue(curr_count=curr_count, times=times)
                     continue
 
+                runtime.enter_waiting_input()
                 func_print_pre_input_message()
                 # The wakeup callback is installed only here, on the turn
                 # boundary's own input wait. A session that never reaches this
@@ -1394,6 +1435,7 @@ class AgentChat(AgentChatBase):
                         message = message.strip()
                         if message:
                             message = self.format_message(message)
+                            runtime.leave_waiting_input()
                             break
                 except InputWakeup:
                     # A payload is waiting, so start the next turn instead of
@@ -1405,6 +1447,7 @@ class AgentChat(AgentChatBase):
                     # boundary does not consume from waking the wait again, so
                     # this path cannot spin.
                     message = ""
+                    runtime.leave_waiting_input()
                     _report_auto_continue(curr_count=curr_count, times=times)
                     continue
                 except EOFError:
