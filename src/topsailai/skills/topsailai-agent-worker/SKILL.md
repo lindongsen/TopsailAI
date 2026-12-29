@@ -603,6 +603,12 @@ appears to do nothing.
 - `.env.local` holds user-specific overrides and secrets.
 - To change agent behavior: find the variable in `.env`, add the override to
   `.env.local`, then restart the agent.
+- A restart applies the file only to processes started afterwards. A service that
+  adopts an already-running agent instead of starting a new one never passes the
+  new environment to it, so the symptom can continue after a clean restart.
+- A variable is read by the process that runs the reading code, which may be the
+  agent rather than the service that owns the configuration. Confirm the reader
+  before choosing the target.
 - To change a **running** agent without restarting it, see
   `references/runtime-emergency-env-override.md`. That path is an emergency
   mitigation only; it is not persisted and does not replace a real fix.

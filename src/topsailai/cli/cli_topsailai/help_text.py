@@ -216,6 +216,8 @@ def print_help(
                 "summing the request rates and reporting the p95 average, maximum and minimum as whole seconds; "
                 "Model: the model name in use, taken from the live process when its runtime data resolved, "
                 "otherwise from the session metadata record, or - when neither has one; "
+                "CTS: current turn runtime in seconds, taken from the live process, or - when no turn is active "
+                "or the runtime data is unavailable; "
                 "Created: stdout-log creation time; "
                 "Project Workspace: project working directory recorded for the session."
             ),

@@ -491,6 +491,7 @@ When the CLI starts, it prints the workspace task list built by scanning `{TOPSA
 | `Status` | `INPUT`, `RUN`, `DONE`, or `-` |
 | `LLM` | Current request rate, request-duration p95, and nonzero trailing-five-minute failure counts |
 | `Model` | Model name in use, from the live process when its runtime data resolved, otherwise from the session metadata record, or `-` |
+| `CTS` | Current turn runtime in seconds, from the live process, or `-` when no turn is active or the runtime data is unavailable |
 | `Created` | Creation time |
 | `Project Workspace` | Recorded project workspace, or `-` |
 

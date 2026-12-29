@@ -67,7 +67,7 @@ def test_model_column_present_after_llm(tmp_path):
     header, rendered = cells(rows)
     assert header[6] == "LLM"
     assert header[7] == "Model"
-    assert len(header) == len(rendered) == 10
+    assert len(header) == len(rendered) == 11
 
 
 def test_runtime_model_preferred_over_metafile(tmp_path):

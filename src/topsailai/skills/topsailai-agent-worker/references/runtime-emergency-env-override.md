@@ -232,6 +232,63 @@ If the first override does not fix the symptom, revert it before trying a second
 one. Two unknown changes make it impossible to attribute the result, and the
 process may end up in a state nobody can reproduce.
 
+### The reader may be a different process
+
+A variable is read by whichever process runs the code that consults it, and that
+is not always the process you first think of. A hook, a plugin or a tool can run
+inside the agent process while the service that owns the configuration is a
+separate listener; the listener's environment then has no effect on the reader.
+
+Find the reader before choosing the target:
+
+```bash
+grep -rn "VARIABLE_NAME" --include=*.py . | grep -v tests
+```
+
+Then confirm which process actually executes that code. Setting the value on the
+wrong process reports success and changes nothing.
+
+### A restart does not always re-read the file for a running agent
+
+Editing the environment file and restarting the service is the normal way to
+apply a change, but a service that adopts an already-running agent instead of
+starting a new one never passes the new environment to it. The agent keeps the
+environment it started with, and the symptom continues after a clean restart.
+
+Check whether the running process was started before the file changed. If it
+was, the file edit reached only processes started afterwards; the live process
+needs the in-memory override, or a real restart of that process.
+
+### Children inherit the live environment, not the file
+
+A child process inherits its parent's current environment at spawn time. A child
+spawned after the override inherits the new value; a child spawned before it
+keeps the old one and is unaffected. When several agents or workers share the
+variable, list the ones that predate the change and treat them separately.
+
+### A default-on switch is not off when unset
+
+When `env.get` returns `null`, the variable was never set and the effective value
+is the code default. For a switch whose default is on, an unset variable means
+the feature is active, not disabled. Look up the default in the source before
+concluding anything from a `null` read.
+
+### The effect may not be greppable
+
+The code that reads the variable may write its confirmation to a pipe, a
+terminal or the agent's own stderr rather than to a log file, so a grep of the
+service log finds nothing even after a successful override. Verify by the
+observable behaviour the variable controls — the record that stops appearing, the
+counter that stops growing — and say in the report which signal you used.
+
+### Fixing the live process does not fix the default
+
+An in-memory override repairs one process. The shipped default, the template
+configuration and the environment file still carry the old value, so a fresh
+install or a new process starts with the old behaviour again. Record the default
+as a separate change with its own review, and state in the report that the
+override alone does not persist.
+
 ## Worked example: a derived limit chain
 
 Many limits are computed from other values rather than configured directly:
@@ -300,6 +357,7 @@ reverse. Do not let it look like a clean fix.
 | Read a value | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"env.get","args":["NAME"]}' --json` |
 | Set a value | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"env.set","args":["NAME","VALUE"]}' --json` |
 | List instructions | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"help","args":[]}' --json` |
+| Control socket path | `{TOPSAILAI_HOME}/workspace/task/{session_id}.{pid}.session.sock` |
 | Recover original value | `tr '\0' '\n' < /proc/PID/environ \| grep NAME` |
 
 Exit codes from the control CLI: `0` acknowledged, `2` usage error, `3` target
