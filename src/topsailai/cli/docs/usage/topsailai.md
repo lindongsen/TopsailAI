@@ -56,6 +56,35 @@ configured and does not fall back, and the first use of an old name prints one
 | `TOPSAILAI_CLI_ENTRY` | Overrides the deployed CLI entry point used by the detached supervisor of a background (`-b`) `workspace agent` or `workspace resume` launch. Set it when the entry point cannot be derived from `argv[0]`, for example when the CLI is started through a wrapper. Unset means the resolved `argv[0]` is used. A foreground launch does not use it. |
 | `TOPSAILAI_CLI_NEED_TIPS` | Boolean controlling the startup tips printed by `llm_chat` and `llm_chats`; defaults to enabled and is forced off in debug mode. |
 
+## Global Non-Interactive Mode
+
+`--json` is a global flag. It is accepted before the subcommand, as in
+`topsailai --json workspace list`, and it selects non-interactive mode: every
+command writes a machine-parseable JSON document on stdout and nothing else. No
+table, no prompt, no progress decoration.
+
+The flag is read before the command is dispatched, so it also reaches the
+subcommands that are routed before argument parsing (`runtime`, `session`, and
+the `workspace` subcommands that forward their arguments). A command that
+already declares its own `--json` option keeps working unchanged; the global
+flag simply sets the same switch.
+
+A command that has no structured form refuses the request instead of printing a
+human-readable table. It writes one JSON failure document and exits with status
+`2`:
+
+```json
+{
+  "ok": false,
+  "exit_code": 2,
+  "error_code": "json_output_unsupported",
+  "message": "topsailai project add does not support --json; declare a --json option"
+}
+```
+
+The refusal is terminal: the command does not run, and no human-readable line
+follows the receipt.
+
 ## Options
 
 These options apply only to the default interactive mode (no subcommand). They control the runtime/watch behavior when you start the CLI interactively.
@@ -67,6 +96,7 @@ These options apply only to the default interactive mode (no subcommand). They c
 | `-t`, `--tui`, `--runtime-tui` | Use the two-pane curses UI when watching a log. |
 | `-n N`, `--tail-lines N` | Number of recent log lines to echo on startup in runtime mode (default: 300). |
 | `-m [MODE]`, `--agent-mode [MODE]` | raw \| dtach \| tmux. When omitted, auto-detect: tmux if available, else dtach if available, else raw. |
+| `--json` | Global non-interactive mode. Accepted before the subcommand, as in `topsailai --json workspace list`. Every command writes a machine-parseable JSON document on stdout and nothing else. A command with no structured form refuses the request with a JSON failure document and exit status `2`. See [Global Non-Interactive Mode](#global-non-interactive-mode). |
 
 ## Build Version
 
@@ -941,6 +971,12 @@ Public result fields are `ok`, `exit_code`, `action`, `session_id`, `pid`, `deli
 - Non-interactive runtime supports only `/send`, `/ctx.btw`, `/control`, `/control.ACTION`. It does not support arbitrary shell/YAML dispatch, multiple commands, broadcast, log following, or runtime `/ctx.add_msg`. Existing interactive scope commands remain separate.
 
 ## Subcommands
+
+The global `--json` flag applies to every subcommand below. A subcommand that
+already declares its own `--json` option accepts it in either position. The
+subcommands that have no structured form — `project add`, `project del`,
+`project launch` and `project resume` — refuse the request with a JSON failure
+document and exit status `2` instead of printing a table.
 
 | Command | Description |
 |---------|-------------|
