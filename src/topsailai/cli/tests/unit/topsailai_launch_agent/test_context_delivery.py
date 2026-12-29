@@ -16,8 +16,12 @@ from topsailai.context import prompt_env
 _LAUNCHER_PATH = Path(launcher.__file__).resolve()
 
 
-def _write_settings(workspace, driver, mode=None, item="default"):
-    """Write settings with distinct base and selected-item context markers."""
+def _write_settings(workspace, driver, mode=None, item="default", script=None):
+    """Write settings with distinct base and selected-item context markers.
+
+    ``script`` overrides the configured context-delivery command; ``None`` keeps
+    the launcher command, and an empty string exercises the default fallback.
+    """
     (workspace / "base.md").write_text("BASE-CONTEXT", encoding="utf-8")
     (workspace / "item.md").write_text("ITEM-CONTEXT", encoding="utf-8")
     lines = [
@@ -25,7 +29,8 @@ def _write_settings(workspace, driver, mode=None, item="default"):
         'workspace: "."',
     ]
     if mode is not None:
-        script = f"{shlex.quote(sys.executable)} {shlex.quote(str(_LAUNCHER_PATH))}"
+        if script is None:
+            script = f"{shlex.quote(sys.executable)} {shlex.quote(str(_LAUNCHER_PATH))}"
         lines.extend([
             "context_delivery:",
             f"  mode: {mode}",
@@ -194,3 +199,89 @@ def test_dynamic_empty_context_disables_the_script(monkeypatch, tmp_path):
     assert error.value.code == 0
     assert observed["TOPSAILAI_CONTEXT_USER_MESSAGE"] == ""
     assert observed["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] == ""
+
+
+def test_empty_script_defaults_to_the_launcher_command(monkeypatch, tmp_path):
+    """An empty script keeps the default launcher command and its arguments."""
+    _write_settings(tmp_path, "fake-driver", mode="dynamic", script="")
+    observed = {}
+
+    def capture_run(command, **kwargs):
+        observed.update(kwargs["env"])
+        return mock.Mock(returncode=0)
+
+    _run_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher.subprocess, "run", capture_run)
+
+    with pytest.raises(SystemExit) as error:
+        launcher.main()
+
+    assert error.value.code == 0
+    command = shlex.split(observed["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"])
+    assert command[0] == "topsailai_launch_agent"
+    assert "--print-context" in command
+    assert command[command.index("--item") + 1] == "default"
+
+
+def test_custom_script_is_used_verbatim_without_launcher_arguments(
+    monkeypatch, tmp_path
+):
+    """A custom script owns its arguments and reads the workspace from the env."""
+    _write_settings(
+        tmp_path, "fake-driver", mode="dynamic", script="echo CUSTOM-CONTEXT"
+    )
+    observed = {}
+
+    def capture_run(command, **kwargs):
+        observed.update(kwargs["env"])
+        return mock.Mock(returncode=0)
+
+    _run_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher.subprocess, "run", capture_run)
+
+    with pytest.raises(SystemExit) as error:
+        launcher.main()
+
+    assert error.value.code == 0
+    assert observed["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] == "echo CUSTOM-CONTEXT"
+    assert observed["TOPSAILAI_CONTEXT_ITEM"] == "default"
+    keys = observed["TOPSAILAI_CMD_ENV_KEYS"].split(";")
+    assert "TOPSAILAI_PROJECT_WORKSPACE" in keys
+    assert "TOPSAILAI_CONTEXT_ITEM" in keys
+
+
+def test_empty_dynamic_context_warns_before_launch(monkeypatch, tmp_path, capsys):
+    """An empty dynamic context emits a warning before the agent starts."""
+    settings_dir = tmp_path / ".topsailai"
+    settings_dir.mkdir()
+    settings_dir.joinpath("settings.yaml").write_text(
+        "\n".join([
+            "ai_agent_driver: 'fake-driver'",
+            'workspace: "."',
+            "context_delivery:",
+            "  mode: dynamic",
+            "context:",
+            "  _: []",
+            "  default: []",
+            "environment:",
+            "  _: {}",
+            "  default: {}",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    _run_launcher(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher, "_scan_workspace_files", lambda *args, **kwargs: "")
+    monkeypatch.setattr(launcher.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0))
+
+    with pytest.raises(SystemExit) as error:
+        launcher.main()
+
+    assert error.value.code == 0
+    assert "[TopsailAI-Launcher] Warning:" in capsys.readouterr().err
+
+
+def test_probe_warns_when_the_command_prints_nothing(capsys):
+    """A command that exits zero without output is reported as empty content."""
+    assert launcher._probe_dynamic_context_command("true", ".", {}) is False
+    assert "produced no content" in capsys.readouterr().err
