@@ -163,6 +163,38 @@ def _model_display(file_info: dict, runtime_record: object) -> str:
     return "-"
 
 
+def _turn_seconds_display(runtime_record: object) -> str:
+    """Return the current turn runtime shown in the CTS column, or ``-``.
+
+    The live process is the only source: the turn runtime describes the turn
+    in progress, so no metadata fallback exists. ``turn_started_at`` is null
+    while no turn is active, and ``current_turn_seconds`` is then ``0.0``, so
+    the null marker decides "no active turn" instead of the zero value. A
+    missing, non-``ok``, or malformed record renders ``-`` and never fails the
+    table.
+    """
+    if not isinstance(runtime_record, dict) or runtime_record.get("state") != "ok":
+        return "-"
+    data = runtime_record.get("data")
+    if not isinstance(data, dict):
+        return "-"
+    session = data.get("session")
+    if not isinstance(session, dict):
+        return "-"
+    runtime = session.get("runtime")
+    if not isinstance(runtime, dict) or runtime.get("turn_started_at") is None:
+        return "-"
+    seconds = runtime.get("current_turn_seconds")
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds) or seconds < 0):
+        return "-"
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes = int(seconds // 60)
+    remainder = int(seconds % 60)
+    return f"{minutes}m{remainder:02d}s"
+
+
 def _meta_display_pid(file_info: dict) -> int | None:
     """Return the PID recorded in the row's exact metadata record, if any.
 
@@ -474,6 +506,9 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None,
                 "model": _model_display(
                     file_info, runtime_by_filename.get(file_info.get("filename"))
                 ),
+                "cts": _turn_seconds_display(
+                    runtime_by_filename.get(file_info.get("filename"))
+                ),
                 "created": format_timestamp(file_info["ctime"]),
                 "project_workspace": file_info.get("project_workspace") or "-",
                 "color": Colors.YELLOW
@@ -496,6 +531,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None,
     w_status = dynamic_width("Status", "status")
     w_llm = dynamic_width("LLM", "llm")
     w_model = dynamic_width("Model", "model")
+    w_cts = dynamic_width("CTS", "cts")
 
     header = (
         f"{Colors.BOLD}{Colors.BG_BLUE}{Colors.WHITE}"
@@ -507,6 +543,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None,
         f" {_fit_table_cell('Status', w_status, 'center')} |"
         f" {_fit_table_cell('LLM', w_llm, 'center')} |"
         f" {_fit_table_cell('Model', w_model, 'center')} |"
+        f" {_fit_table_cell('CTS', w_cts, 'center')} |"
         f" {_fit_table_cell('Created', w_created, 'center')} |"
         f" {_fit_table_cell('Project Workspace', w_project, 'center')} "
         f"{Colors.RESET}"
@@ -521,6 +558,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None,
         f"{'-' * (w_status + 2)}+"
         f"{'-' * (w_llm + 2)}+"
         f"{'-' * (w_model + 2)}+"
+        f"{'-' * (w_cts + 2)}+"
         f"{'-' * (w_created + 2)}+"
         f"{'-' * (w_project + 1)}"
         f"{Colors.RESET}"
@@ -542,6 +580,7 @@ def print_table(files: List[dict], *, agent_stats_by_filename=None,
             f" {_fit_table_cell(row_info['status'], w_status, 'center')} |"
             f" {llm_cell} |"
             f" {_fit_table_cell(row_info['model'], w_model)} |"
+            f" {_fit_table_cell(row_info['cts'], w_cts, 'center')} |"
             f" {_fit_table_cell(row_info['created'], w_created, 'center')} |"
             f" {_fit_table_cell(row_info['project_workspace'], w_project, truncate_from='head')} "
             f"{Colors.RESET}"
