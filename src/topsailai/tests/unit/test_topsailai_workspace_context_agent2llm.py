@@ -734,7 +734,8 @@ class TestSummarizeMessagesForProcessing(TestContextRuntimeAgent2LLM):
             with patch('topsailai.workspace.context.agent2llm.print_info'):
                 self.test_instance.summarize_messages_for_processing()
                 self.assertNotEqual(len(self.test_instance._ai_agent.messages), original_len)
-        self.test_instance._ai_agent.update_message_for_env.assert_called_once_with()
+        self.test_instance._ai_agent.update_message_for_env.assert_called_once_with(
+            trigger='summary_applied')
         self.assertTrue(any(m.get("content") == payload for m in self.test_instance._ai_agent.messages))
         rendered = [call.args[0] % call.args[1:] for call in log.info.call_args_list]
         self.assertTrue(any("layer=Agent2LLM" in line for line in rendered))

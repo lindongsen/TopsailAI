@@ -12,6 +12,7 @@ from topsailai.ai_base.constants import (
     ROLE_USER, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_TOOL,
     NON_SYSTEM_PROMPT_MESSAGE_INDEX,
     STEP_NAME_OBSERVATION,
+    ENV_REFRESH_TRIGGER_ITERATION_END,
 )
 from topsailai.ai_base.exception import (
     ContextWindowLimitError,
@@ -517,23 +518,45 @@ class PromptBase(object):
             # last
             self.append_message({"role": ROLE_SYSTEM, "content": self.tool_prompt}, to_suppress_log)
 
-    def update_message_for_env(self):
-        """Replace the Environment system message with current dynamic data."""
+    def update_message_for_env(self, trigger=None):
+        """Replace the Environment system message with current dynamic data.
+
+        Args:
+            trigger (str, optional): The refresh trigger timing. Recorded for
+                future per-timing refresh policies; the current implementation
+                always regenerates the Environment message regardless of the
+                trigger. See ``ai_base.constants.ENV_REFRESH_TRIGGERS``.
+        """
         self.messages[1] = {"role": ROLE_SYSTEM, "content": generate_prompt_for_env()}
         return
 
-    def refresh_message_for_env_on_ordinary_context(self) -> bool:
+    def refresh_message_for_env_on_ordinary_context(self, trigger=None) -> bool:
         """Refresh Environment data unless the context persists across turns.
+
+        The ``trigger`` parameter expresses when the refresh was requested so a
+        future environment prompt can refresh only at selected timings. The
+        per-iteration timing is intentionally ignored for now: the trigger point
+        stays in the Agent run loop, but no refresh happens at the end of an
+        ordinary iteration. This keeps the Environment message stable across
+        iterations while preserving the seam for future use.
+
+        Args:
+            trigger (str, optional): The refresh trigger timing.
 
         Returns:
             bool: True when the Environment message was regenerated.
         """
+        # The per-iteration trigger is ignored on purpose: the call site stays
+        # so a future scenario can adopt it, but ordinary iterations no longer
+        # regenerate the Environment message.
+        if trigger == ENV_REFRESH_TRIGGER_ITERATION_END:
+            return False
         keep_messages = EnvReaderInstance.check_bool(
             "TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS", default=False
         )
         if keep_messages:
             return False
-        self.update_message_for_env()
+        self.update_message_for_env(trigger=trigger)
         return True
 
     def update_message_for_tool(self):

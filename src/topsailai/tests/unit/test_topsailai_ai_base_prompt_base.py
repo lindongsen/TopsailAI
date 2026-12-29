@@ -1236,6 +1236,83 @@ class TestPromptBase(unittest.TestCase):
 
     @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
     @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_iteration_end_trigger_is_ignored_even_when_persistence_disabled(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """The per-iteration trigger never refreshes, even with KEEP=0."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_ITERATION_END
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "0"
+        self.assertFalse(
+            pb.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_ITERATION_END))
+        self.assertEqual(pb.messages[1]["content"], "initial")
+        self.assertEqual(mock_generate_prompt.call_count, 1)
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_iteration_end_trigger_is_ignored_when_persistence_enabled(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """The per-iteration trigger never refreshes, even with KEEP=1."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_ITERATION_END
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "1"
+        self.assertFalse(
+            pb.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_ITERATION_END))
+        self.assertEqual(pb.messages[1]["content"], "initial")
+        self.assertEqual(mock_generate_prompt.call_count, 1)
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_summary_applied_trigger_refreshes_when_persistence_disabled(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """A non-iteration trigger still refreshes with KEEP=0."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_SUMMARY_APPLIED
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "0"
+        self.assertTrue(
+            pb.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_SUMMARY_APPLIED))
+        self.assertEqual(pb.messages[1]["content"], "refreshed")
+        self.assertEqual(mock_generate_prompt.call_count, 2)
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_update_message_for_env_accepts_trigger(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """update_message_for_env regenerates regardless of the trigger."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_DIRECT_CHAT
+
+        mock_generate_prompt.return_value = "new_env_prompt"
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        pb.update_message_for_env(trigger=ENV_REFRESH_TRIGGER_DIRECT_CHAT)
+
+        self.assertEqual(pb.messages[1]["content"], "new_env_prompt")
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
     def test_update_message_for_tool(self, mock_generate_prompt, mock_get_managers):
         """Test updating tool message."""
         from topsailai.ai_base.prompt_base import PromptBase
