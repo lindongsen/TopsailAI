@@ -10,6 +10,7 @@ from topsailai.utils.env_tool import (
     is_debug_mode,
     is_use_tool_calls,
     is_archive_message_enabled,
+    is_team_task_pool_session_message_persist_enabled,
     is_chat_multi_line,
     is_input_pipe_enabled,
     get_input_pipe_timeout,
@@ -116,6 +117,55 @@ class TestArchiveMessageEnabled:
         for value in ("true", "TRUE", "yes", "on", "enabled", " 1 "):
             with patch.dict(os.environ, {"TOPSAILAI_ARCHIVE_MESSAGE_ENABLED": value}):
                 assert is_archive_message_enabled() is True, value
+
+class TestTeamTaskPoolSessionMessagePersist:
+    """Test the task-pool session-message persistence switch"""
+
+    def test_disabled_default(self):
+        """Test the switch is off when the variable is unset"""
+        with patch.dict(os.environ, {}, clear=True):
+            assert is_team_task_pool_session_message_persist_enabled() is False
+
+    def test_disabled_explicit_0(self):
+        """Test the switch is off when the variable is 0"""
+        with patch.dict(
+                os.environ,
+                {"TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST": "0"},
+        ):
+            assert is_team_task_pool_session_message_persist_enabled() is False
+
+    def test_disabled_empty_value(self):
+        """Test an empty value disables the switch, matching the unset default"""
+        with patch.dict(
+                os.environ,
+                {"TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST": ""},
+        ):
+            assert is_team_task_pool_session_message_persist_enabled() is False
+
+    def test_enabled_1(self):
+        """Test the switch is on when the variable is 1"""
+        with patch.dict(
+                os.environ,
+                {"TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST": "1"},
+        ):
+            assert is_team_task_pool_session_message_persist_enabled() is True
+
+    def test_enabled_truthy_values(self):
+        """Test the switch is on for every accepted truthy spelling"""
+        for value in ("true", "TRUE", "yes", "on", "enabled", " 1 "):
+            with patch.dict(
+                    os.environ,
+                    {"TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST": value},
+            ):
+                assert is_team_task_pool_session_message_persist_enabled() is True, value
+
+    def test_non_affirmative_value_disables(self):
+        """Test an unrecognised value disables the switch instead of enabling it"""
+        with patch.dict(
+                os.environ,
+                {"TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST": "maybe"},
+        ):
+            assert is_team_task_pool_session_message_persist_enabled() is False
 
 
 class TestChatMultiLine:

@@ -473,6 +473,7 @@ These variables configure the optional runtime message source that injects messa
 | `TOPSAILAI_TEAM_PROMPT` | `""` | Team prompt, file or content. |
 | `TOPSAILAI_TEAM_PATH` | `""` | Folder path to team member definitions. |
 | `TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE` | `""` | `1` to save, `0` to not save. A team agent can store the first message (task) and the last message (final answer). |
+| `TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` | `0` | `1` to keep a task-pool member agent's task message and final answer out of the session record, `0` to record them. The member still reports its answer through its result file. |
 | `TOPSAILAI_TEAM_ENV_KEYS` | `""` | Environment keys passed to team_agent, separated by `;`. |
 | `TOPSAILAI_TEAM_MANAGER_ONLY_AGENT` | `1` | `1` = manager is an agent (enabled), `0` = disabled. |
 | `TOPSAILAI_TEAM_MANAGER_NAME` | `"TopsailAI"` | Manager name. |

@@ -214,6 +214,10 @@ The system includes a plugin architecture under this workspace's `plugin_ai_team
 
 `call_agent(member_id, task, timeout_seconds=0)` accepts a finite numeric timeout in seconds. A positive timeout below 86400 seconds is raised to 86400 seconds, values at or above 86400 are used without an upper limit, and zero or negative values wait indefinitely. Invalid or non-finite values return `status: invalid_request` without launching a member.
 
+### Task-Pool Session-Message Persistence
+
+`TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` is opt-in and defaults to `0`. When it is `1`, a task-pool member agent's task message and its final answer are not written into the session record; the member still reports its answer through its result file, so nothing is lost. The manager forwards the value to every member it starts, and a member's own `.env` may override it. The manager's own record of the dispatch and of the member result is written by the manager's loop and is not affected by this switch.
+
 ### Parallel Agent Calls
 
 When `TOPSAILAI_TEAM_PARALLEL_AGENTS_ENABLED=1`, the plugin exposes `call_agents(requests, timeout_seconds=0)` for bounded concurrent autonomous work and removes `call_agent` from `TOOLS`. Parallel invocation is opt-in: when disabled or unset, only `call_agent(member_id, task)` is exposed and `call_agents` is omitted. The underlying Python functions remain available for internal compatibility, but the LLM-facing tools are mutually exclusive.
