@@ -1779,3 +1779,24 @@ Two traps made this hard to see: the failure reads as a liveness defect rather t
 identity defect, and the portable probe that "fixes" it returns a confident wrong answer
 instead of an error, so no test that only asserts "the session is reported alive" can
 distinguish the two.
+
+## A compiled `.so` shadows its `.py`, and importing the package injects the env template
+
+Editing a `.py` under `src/topsailai` does not change runtime behaviour: a sibling
+`.so` with the same stem wins the import, so the old compiled code keeps running.
+Measured 2026-12-30 while flipping `TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST`:
+the edited `env_tool.py` was ignored until `dev-tools python-compile pyver=3.13 <file>`
+rebuilt `env_tool.so`. A second trap hid the first: importing `topsailai` loads
+`/root/.topsailai/.env` (a symlink to `src/topsailai/env_template`), so a probe that
+reads `os.getenv` after the import sees the template value, not the caller's
+environment — the "unset" case was never unset.
+
+Action: after editing any module that has a sibling `.so`, rebuild it with
+`CYTHON_OPTS="--directive annotation_typing=False" dev-tools python-compile pyver=3.13 <file>`
+and confirm the `.so` is newer than the `.py`. When probing an env switch, pop the
+variable after the import or run with `env -u`.
+
+Why this prevents recurrence: both traps produce a confident wrong answer — the
+stale `.so` makes a correct edit look broken, and the template injection makes an
+unset variable look set — so no test that only asserts the final boolean can tell
+which layer answered.
