@@ -12,6 +12,7 @@ from topsailai.ai_base.constants import (
     ROLE_USER, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_TOOL,
     NON_SYSTEM_PROMPT_MESSAGE_INDEX,
     STEP_NAME_OBSERVATION,
+    STEP_NAME_TASK,
     ENV_REFRESH_TRIGGER_ITERATION_END,
 )
 from topsailai.ai_base.exception import (
@@ -36,6 +37,7 @@ from topsailai.utils import (
 from topsailai.utils.env_tool import (
     EnvReaderInstance,
     is_archive_message_enabled,
+    is_team_task_pool_session_message_persist_enabled,
     is_use_tool_calls,
 )
 from topsailai.utils.thread_local_tool import (
@@ -306,6 +308,39 @@ class PromptBase(object):
                 logger.exception("failed to call hook [%s]: %s", hook, e)
         return
 
+    def _is_suppressed_task_pool_message(self) -> bool:
+        """Return whether the last message must stay out of the session record.
+
+        A task-pool member agent runs in task mode, so its first user message is
+        a task message. When
+        ``TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST`` is affirmative, that
+        task message is kept out of the session record; every other message is
+        still recorded. When the switch is off this always returns False, so the
+        default behaviour is unchanged.
+
+        Returns:
+            bool: True when the last message is a task message and the switch is
+                on, False otherwise.
+        """
+        if not is_team_task_pool_session_message_persist_enabled():
+            return False
+        if not self.messages:
+            return False
+        last = self.messages[-1]
+        if not isinstance(last, dict):
+            return False
+        content = last.get("content")
+        if isinstance(content, dict):
+            return content.get("step_name") == STEP_NAME_TASK
+        if isinstance(content, str):
+            try:
+                parsed = json_load(content)
+            except Exception:
+                return False
+            if isinstance(parsed, dict):
+                return parsed.get("step_name") == STEP_NAME_TASK
+        return False
+
     def call_hooks_ctx_history(self):
         """
         Call context history hooks to manage message history
@@ -319,7 +354,7 @@ class PromptBase(object):
             return
 
         # record session
-        if get_session_id():
+        if get_session_id() and not self._is_suppressed_task_pool_message():
             for hook in self.hooks_ctx_history:
                 # last message is not system role
                 if self.messages[-1]["role"] == ROLE_SYSTEM:
