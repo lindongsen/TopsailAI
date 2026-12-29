@@ -674,13 +674,13 @@ The environment variable `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` adds a
 ### Behavior
 
 - **Default (`0`)**: `PromptBase.init_prompt()` resets `ai_agent.messages` to the system prompts at the start of each turn. The `hook_after_init_prompt` then reloads the User2Agent session and `ContextRuntimeAIAgent.add_runtime_messages()` appends the full session to `ai_agent.messages`.
-- **Persistence mode (`1`)**: `PromptBase.init_prompt()` skips `reset_messages()` when `ai_agent.messages` already exist, and only calls `update_message_for_env()` to refresh environment information. `ContextRuntimeAIAgent.add_runtime_messages()` then appends only the User2Agent session messages that are not already present in `ai_agent.messages`, using `ContextRuntimeBase._message_in_list()` for semantic deduplication.
+- **Persistence mode (`1`)**: `PromptBase.init_prompt()` skips `reset_messages()` when `ai_agent.messages` already exist, so the existing message list including its Environment message is preserved and no refresh happens at turn start. `ContextRuntimeAIAgent.add_runtime_messages()` then appends only the User2Agent session messages that are not already present in `ai_agent.messages`, using `ContextRuntimeBase._message_in_list()` for semantic deduplication.
 
 ### Why this matters
 
 - Preserving Agent2LLM context allows the agent to retain previous ReAct reasoning, tool calls, and observations across human turns.
 - Deduplication is required because the User2Agent session contains all historical turns, most of which are already present in `ai_agent.messages` from previous appends.
-- The env message is refreshed each turn so environment context (current date, project folder, etc.) stays current even when messages are preserved.
+- The env message is NOT refreshed each turn in persistence mode: it is refreshed only at session start and once after an applied summary rebuilds the context (`ContextRuntimeBase._record_summary_applied()` → `update_message_for_env()`). Ordinary iterations and turn starts keep the existing Environment message so the prompt prefix stays stable.
 
 ### Note for maintainers
 
