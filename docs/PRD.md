@@ -22,11 +22,11 @@ A manager receives the selected base and item values from `settings.yaml` `envir
 
 ### PRD-M02 Session runtime recording
 
-Each new session metadata record reports when work first started, when the session ended, elapsed wall time, active work time, input-wait time, and settled turn count. Partial values are retained at persisted lifecycle boundaries while the session is running and are available live through runtime inspection. A terminal session appends one historical summary row. Legacy metadata remains valid without migration.
+Each new session metadata record reports when work first started, when the session ended, elapsed wall time, active work time, input-wait time, and settled turn count. Partial values are retained at persisted lifecycle boundaries while the session is running and are available live through runtime inspection, which also reports the current turn's start time and elapsed time while a turn is in progress. A terminal session appends one historical summary row. Legacy metadata remains valid without migration.
 
 ### PRD-M03 Dynamic Environment context refresh timing
 
-The Environment system message is regenerated after an applied context summary. When Agent-to-LLM messages persist across turns, ordinary turns and iterations retain that message unchanged; when persistence is disabled, existing turn and iteration refresh behavior remains unchanged.
+The Environment system message is regenerated after an applied context summary. When Agent-to-LLM messages persist across turns, ordinary turns and iterations retain that message unchanged; when persistence is disabled, turn start and requested direct-chat refresh points regenerate it, while the end of an ordinary Agent iteration does not (the per-iteration trigger is accepted but ignored for now).
 
 ## Goals and non-goals
 
@@ -73,7 +73,7 @@ PRD-M01, PRD-M02, and PRD-M03 are required.
 - An old metadata record without runtime fields remains readable and unchanged.
 - Each applied context summary regenerates the active Environment system message once.
 - With Agent-to-LLM message persistence enabled, an ordinary turn or iteration does not regenerate the Environment message.
-- With Agent-to-LLM message persistence disabled, existing turn, iteration, and requested direct-chat regeneration remains unchanged.
+- With Agent-to-LLM message persistence disabled, turn start and requested direct-chat regeneration remain unchanged, while the end of an ordinary Agent iteration does not regenerate the Environment message.
 
 ## Assumptions, constraints, and open questions
 

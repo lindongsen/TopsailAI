@@ -584,6 +584,95 @@ class TestAgentRunRunEdgeCases(unittest.TestCase):
         tool.assert_not_called()
         self.assertEqual(step_call.execution_count, 1)
 
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_run_iteration_loop_keeps_environment_message_stable(
+        self, mock_generate_prompt
+    ):
+        """End-to-end: the Environment message stays stable across iterations.
+
+        Drives two AgentRun._run() iterations (CODE_STEP_FINAL then
+        CODE_TASK_FINAL) and asserts the Environment message (messages[1]) is
+        not regenerated at the end of an ordinary iteration. The refresh entry
+        point is still called with the iteration_end trigger, so the seam is
+        preserved for future per-timing refresh policies.
+        """
+        from topsailai.ai_base.agent_base import AgentRun
+        from topsailai.ai_base import agent_base as agent_base_module
+        from topsailai.ai_base.tool_call import StepCallBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_ITERATION_END
+
+        agent_base_module.env_tool.EnvReaderInstance.check_bool.return_value = False
+        agent_base_module.get_tools_for_chat.return_value = {}
+
+        # generate_prompt_for_env would return a new value if a refresh ran.
+        mock_generate_prompt.return_value = "ENV_REFRESHED"
+
+        agent = AgentRun(
+            system_prompt="You are a helpful assistant",
+            tools={},
+            agent_name="TestAgent",
+        )
+        agent.available_tools = {}
+        agent.messages = []
+        agent.hooks_ctx_history = []
+        agent.threshold_ctx_history = MagicMock()
+        agent._inject_runtime_messages = MagicMock()
+        agent._check_hard_interrupt = MagicMock()
+        agent._check_pause_request = MagicMock()
+        agent.call_hooks_pre_chat = MagicMock()
+
+        # new_session seeds messages[1] with a known Environment message.
+        def seed_session(_message):
+            agent.messages = [
+                {"role": "system", "content": "SYSTEM"},
+                {"role": "system", "content": "ENV_V1"},
+            ]
+
+        agent.new_session = MagicMock(side_effect=seed_session)
+
+        response_object = MagicMock()
+        response_object.tool_calls = None
+        agent.llm_model.chat = MagicMock(
+            return_value=(response_object, ["step"])
+        )
+        agent.llm_model.get_response_message = MagicMock(
+            return_value=response_object
+        )
+
+        class TwoIterationStepCall(StepCallBase):
+            """First iteration continues the loop, second finishes the task."""
+
+            def __init__(self):
+                super().__init__()
+                self.execution_count = 0
+
+            def _execute(self, *args, **kwargs):
+                self.execution_count += 1
+                if self.execution_count == 1:
+                    self.code = self.CODE_STEP_FINAL
+                    self.user_msg = "continue"
+                    self.tool_msg = "tool result"
+                else:
+                    self.code = self.CODE_TASK_FINAL
+                    self.result = "done"
+
+        step_call = TwoIterationStepCall()
+
+        # Spy on the refresh entry point while keeping its real behaviour.
+        refresh_spy = MagicMock(wraps=agent.refresh_message_for_env_on_ordinary_context)
+        agent.refresh_message_for_env_on_ordinary_context = refresh_spy
+
+        result = agent._run(step_call, "task")
+
+        self.assertEqual(result, "done")
+        self.assertEqual(step_call.execution_count, 2)
+        # The Environment message was never regenerated during the iterations.
+        self.assertEqual(agent.messages[1]["content"], "ENV_V1")
+        mock_generate_prompt.assert_not_called()
+        # The refresh entry point was still called with the iteration trigger.
+        refresh_spy.assert_called_with(
+            trigger=ENV_REFRESH_TRIGGER_ITERATION_END)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -30,7 +30,10 @@ from topsailai.utils import (
 from topsailai.workspace.input_tool import get_message
 from topsailai.context import ctx_manager
 from topsailai.context.session_category import load_session_category
-from topsailai.ai_base.constants import SESSION_CATEGORY_CHAT
+from topsailai.ai_base.constants import (
+    SESSION_CATEGORY_CHAT,
+    ENV_REFRESH_TRIGGER_DIRECT_CHAT,
+)
 
 
 class LLMChat(object):
@@ -115,7 +118,8 @@ class LLMChat(object):
             self.prompt_ctl.add_user_message(message, need_print=need_print)
 
         if need_env_message:
-            self.prompt_ctl.refresh_message_for_env_on_ordinary_context()
+            self.prompt_ctl.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_DIRECT_CHAT)
 
         answer = self.llm_model.chat(
             self.prompt_ctl.messages,

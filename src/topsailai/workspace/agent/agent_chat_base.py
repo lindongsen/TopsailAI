@@ -32,6 +32,7 @@ from topsailai.workspace.context.base import (
     CONTEXT_WATERMARK_HARD,
     CONTEXT_WATERMARK_HIGH,
     CONTEXT_WATERMARK_LOW,
+    ContextRuntimeBase,
 )
 from topsailai.workspace.context.agent import (
     ContextRuntimeAIAgent,
@@ -286,12 +287,30 @@ class AgentChatBase(object):
             """
             # ctx_runtime_data is user2agent, persistent storage
             # self.messages is agent2llm, in-memory storage
+            suppress_task_message = (
+                env_tool.is_team_task_pool_session_message_persist_enabled()
+            )
+
+            def _is_task_message(msg) -> bool:
+                """Return whether one message is a user task message."""
+                if msg is None:
+                    return False
+                return ContextRuntimeBase._is_task_message(msg)
+
             if not ctx_runtime_data.messages:
                 # this is a new session
                 for _msg in self.ai_agent.messages[:]:
                     if _msg["role"] == ROLE_SYSTEM:
                         continue
+                    if suppress_task_message and _is_task_message(_msg):
+                        # Task-pool mode keeps the member's task message out of
+                        # the session record.
+                        continue
                     ctx_rt_aiagent.add_session_message(_msg)
+                return
+            if suppress_task_message and _is_task_message(
+                self.ai_agent.messages[-1] if self.ai_agent.messages else None
+            ):
                 return
             ctx_rt_aiagent.add_session_message()
             return

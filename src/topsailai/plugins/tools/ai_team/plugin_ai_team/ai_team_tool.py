@@ -74,6 +74,21 @@ def need_session_tee_out():
     # default False
     return False
 
+def team_task_pool_session_message_persist() -> str:
+    """Return the task-pool session-message persistence value for a member.
+
+    The manager launcher hardcodes
+    ``TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE=1``, so a member would
+    otherwise inherit that value and always write its task message and its final
+    answer into the session record. This resolves the task-pool switch from the
+    manager's own environment and forwards it explicitly, so the member's
+    behaviour is decided by the switch rather than by inheritance.
+
+    Returns:
+        str: "1" when the switch is affirmative, "0" otherwise.
+    """
+    return "1" if env_tool.is_team_task_pool_session_message_persist_enabled() else "0"
+
 def get_env_keys() -> list[str]:
     return env_tool.EnvReaderInstance.get_list_str("TOPSAILAI_TEAM_ENV_KEYS") or []
 
@@ -449,6 +464,11 @@ def _build_agent_environment(member_name: str, sys_prompt_file_path: str, task_f
         "TOPSAILAI_TASK": task_file,
         "TOPSAILAI_TASK_ID": task_id or os.path.basename(task_file),
         "TOPSAILAI_SAVE_RESULT_TO_FILE": result_file,
+        # Forwarded explicitly so the member's session-message persistence is
+        # decided by the task-pool switch instead of by inheriting the manager's
+        # hardcoded TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE=1.
+        "TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST":
+            team_task_pool_session_message_persist(),
     })
     return environment
 

@@ -12,6 +12,8 @@ from topsailai.ai_base.constants import (
     ROLE_USER, ROLE_ASSISTANT, ROLE_SYSTEM, ROLE_TOOL,
     NON_SYSTEM_PROMPT_MESSAGE_INDEX,
     STEP_NAME_OBSERVATION,
+    STEP_NAME_TASK,
+    ENV_REFRESH_TRIGGER_ITERATION_END,
 )
 from topsailai.ai_base.exception import (
     ContextWindowLimitError,
@@ -35,6 +37,7 @@ from topsailai.utils import (
 from topsailai.utils.env_tool import (
     EnvReaderInstance,
     is_archive_message_enabled,
+    is_team_task_pool_session_message_persist_enabled,
     is_use_tool_calls,
 )
 from topsailai.utils.thread_local_tool import (
@@ -305,6 +308,39 @@ class PromptBase(object):
                 logger.exception("failed to call hook [%s]: %s", hook, e)
         return
 
+    def _is_suppressed_task_pool_message(self) -> bool:
+        """Return whether the last message must stay out of the session record.
+
+        A task-pool member agent runs in task mode, so its first user message is
+        a task message. When
+        ``TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST`` is affirmative, that
+        task message is kept out of the session record; every other message is
+        still recorded. When the switch is off this always returns False, so the
+        default behaviour is unchanged.
+
+        Returns:
+            bool: True when the last message is a task message and the switch is
+                on, False otherwise.
+        """
+        if not is_team_task_pool_session_message_persist_enabled():
+            return False
+        if not self.messages:
+            return False
+        last = self.messages[-1]
+        if not isinstance(last, dict):
+            return False
+        content = last.get("content")
+        if isinstance(content, dict):
+            return content.get("step_name") == STEP_NAME_TASK
+        if isinstance(content, str):
+            try:
+                parsed = json_load(content)
+            except Exception:
+                return False
+            if isinstance(parsed, dict):
+                return parsed.get("step_name") == STEP_NAME_TASK
+        return False
+
     def call_hooks_ctx_history(self):
         """
         Call context history hooks to manage message history
@@ -318,7 +354,7 @@ class PromptBase(object):
             return
 
         # record session
-        if get_session_id():
+        if get_session_id() and not self._is_suppressed_task_pool_message():
             for hook in self.hooks_ctx_history:
                 # last message is not system role
                 if self.messages[-1]["role"] == ROLE_SYSTEM:
@@ -517,23 +553,45 @@ class PromptBase(object):
             # last
             self.append_message({"role": ROLE_SYSTEM, "content": self.tool_prompt}, to_suppress_log)
 
-    def update_message_for_env(self):
-        """Replace the Environment system message with current dynamic data."""
+    def update_message_for_env(self, trigger=None):
+        """Replace the Environment system message with current dynamic data.
+
+        Args:
+            trigger (str, optional): The refresh trigger timing. Recorded for
+                future per-timing refresh policies; the current implementation
+                always regenerates the Environment message regardless of the
+                trigger. See ``ai_base.constants.ENV_REFRESH_TRIGGERS``.
+        """
         self.messages[1] = {"role": ROLE_SYSTEM, "content": generate_prompt_for_env()}
         return
 
-    def refresh_message_for_env_on_ordinary_context(self) -> bool:
+    def refresh_message_for_env_on_ordinary_context(self, trigger=None) -> bool:
         """Refresh Environment data unless the context persists across turns.
+
+        The ``trigger`` parameter expresses when the refresh was requested so a
+        future environment prompt can refresh only at selected timings. The
+        per-iteration timing is intentionally ignored for now: the trigger point
+        stays in the Agent run loop, but no refresh happens at the end of an
+        ordinary iteration. This keeps the Environment message stable across
+        iterations while preserving the seam for future use.
+
+        Args:
+            trigger (str, optional): The refresh trigger timing.
 
         Returns:
             bool: True when the Environment message was regenerated.
         """
+        # The per-iteration trigger is ignored on purpose: the call site stays
+        # so a future scenario can adopt it, but ordinary iterations no longer
+        # regenerate the Environment message.
+        if trigger == ENV_REFRESH_TRIGGER_ITERATION_END:
+            return False
         keep_messages = EnvReaderInstance.check_bool(
             "TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS", default=False
         )
         if keep_messages:
             return False
-        self.update_message_for_env()
+        self.update_message_for_env(trigger=trigger)
         return True
 
     def update_message_for_tool(self):

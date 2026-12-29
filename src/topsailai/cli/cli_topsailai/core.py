@@ -1842,6 +1842,126 @@ def _build_workspace_json_items(
     ]
 
 
+GLOBAL_JSON_FLAG = "--json"
+
+
+def _global_json_consumed(args: argparse.Namespace, remainder: List[str]) -> bool:
+    """Report whether the command already consumed the ``--json`` request.
+
+    A command with a structured form takes the flag through its own ``--json``
+    option, or through a ``REMAINDER`` argument that forwards it to a runner
+    which parses it. Both leave the flag inside the parsed namespace. A command
+    with no structured form leaves it in the remainder, which is the only case
+    the global request has to refuse.
+
+    The declared destinations differ per command (``json``, ``json_output``),
+    so a destination counts when its name carries ``json`` as a whole word
+    rather than only when it ends with it.
+    """
+    if GLOBAL_JSON_FLAG in remainder:
+        return False
+    for value in vars(args).values():
+        if isinstance(value, (list, tuple)) and GLOBAL_JSON_FLAG in value:
+            return True
+    for name, value in vars(args).items():
+        if value is True and "json" in name.split("_"):
+            return True
+    return False
+
+
+def _enforce_global_json_request(
+    args: argparse.Namespace,
+    remainder: List[str],
+    requested: bool,
+    argv: List[str],
+) -> None:
+    """Fail loudly when a global ``--json`` request has no structured form.
+
+    A command that cannot consume the flag would print a human table, so the
+    request is refused with a JSON error document instead of silently breaking
+    the machine-parseable contract.
+    """
+    if not requested:
+        return
+    if _global_json_consumed(args, remainder):
+        return
+    _fail_without_json(" ".join(argv[:2]) or "topsailai")
+
+
+def extract_global_json_flag(
+    argv: List[str],
+    value_options: Optional[Tuple[str, ...]] = None,
+) -> Tuple[List[str], bool]:
+    """Split a global ``--json`` request out of the raw argument list.
+
+    The flag is global, so it is accepted before the subcommand
+    (``topsailai --json workspace list``) as well as after it. Every standalone
+    occurrence is removed and reported once; the caller re-injects the flag into
+    the argument list it forwards, so each command keeps parsing it through its
+    own existing ``--json`` option.
+
+    A token after a ``--`` terminator is positional data and never a flag, and a
+    token that follows an option which always consumes one value is that
+    option's value rather than a flag. Both rules mirror the raw-argv version
+    scan used for ``--version``.
+    """
+    if GLOBAL_JSON_FLAG not in argv:
+        return list(argv), False
+    if value_options is None:
+        value_options = value_consuming_options()
+    value_options = set(value_options)
+    remaining: List[str] = []
+    requested = False
+    expect_value = False
+    terminated = False
+    for token in argv:
+        if not terminated and token == "--":
+            terminated = True
+            remaining.append(token)
+            expect_value = False
+            continue
+        if not terminated and not expect_value and token == GLOBAL_JSON_FLAG:
+            requested = True
+            continue
+        expect_value = terminated is False and token in value_options
+        remaining.append(token)
+    return remaining, requested
+
+
+def _reinject_global_json_flag(argv: List[str]) -> List[str]:
+    """Append the flag to an argument list forwarded to a command runner.
+
+    Early-dispatch runners parse their own arguments, so the global request has
+    to reach them as the ``--json`` token they already understand.
+    """
+    if GLOBAL_JSON_FLAG in argv:
+        return list(argv)
+    return [*argv, GLOBAL_JSON_FLAG]
+
+
+def _fail_without_json(command: str) -> None:
+    """Refuse a command that has no structured output form.
+
+    A global ``--json`` request promises machine-parseable output. Printing a
+    human table would break that promise silently, so an uncovered command
+    fails loudly with a JSON error document instead.
+    """
+    from cli_topsailai.workspace_receipt import emit_failure
+
+    emit_failure(
+        action=command,
+        exit_code=2,
+        error_code="json_output_unsupported",
+        message=(
+            f"'{command}' has no JSON output form; the global --json flag "
+            "covers only commands that declare a --json option"
+        ),
+    )
+    # The refusal is terminal: continuing would run the command and print a
+    # human line after the receipt, breaking the machine-parseable contract.
+    sys.exit(2)
+
+
 def _print_workspace_json(
     include_completed: bool = False,
     session_ids: Optional[List[str]] = None,
@@ -1887,6 +2007,15 @@ def main(argv: Optional[List[str]] = None) -> None:
     global _project_scope_mode
     if argv is None:
         argv = []
+
+    # A global ``--json`` request is split out before any dispatch, because the
+    # early branches below match on raw arguments and never reach argparse. The
+    # flag is re-injected into every argument list that is forwarded, so each
+    # command keeps producing output through the ``--json`` option it already
+    # declares instead of a second global output contract.
+    argv, global_json_requested = extract_global_json_flag(argv)
+    if global_json_requested:
+        argv = _reinject_global_json_flag(argv)
 
     # Answer a version request before any dispatch or configuration work, so a
     # binary with no configuration still reports its version and a version
@@ -2146,6 +2275,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.read_doc:
         _warn_deprecated("--read-doc", "topsailai docs read <name>")
         sys.exit(_handle_docs_read_subcommand(args))
+    # A global --json request must never fall through to a human table. Every
+    # command that can consume the flag has already received it through the
+    # re-injected argument list, so anything still unmatched here has no
+    # structured form and is refused with a JSON error document.
+    _enforce_global_json_request(args, remainder, global_json_requested, argv)
 
     # Fail-safe: any subcommand (valid or invalid) must be handled and must
     # never fall through to the interactive loop. Interactive mode is only

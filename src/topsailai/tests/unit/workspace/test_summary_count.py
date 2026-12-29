@@ -78,7 +78,8 @@ def test_applied_summary_refreshes_active_environment_message(monkeypatch):
 
     runtime._record_summary_applied()
 
-    runtime.ai_agent.update_message_for_env.assert_called_once_with()
+    runtime.ai_agent.update_message_for_env.assert_called_once_with(
+        trigger='summary_applied')
     runtime.ai_agent.refresh_message_for_env_on_ordinary_context.assert_not_called()
     assert runtime.summary_count == 1
     factory.assert_not_called()

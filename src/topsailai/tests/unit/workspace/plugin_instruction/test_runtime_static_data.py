@@ -32,6 +32,8 @@ def _runtime(agent=None, messages=None, session_id="session-1"):
             "waiting_seconds": 4.0,
             "state": "waiting_input",
             "turn_count": 3,
+            "turn_started_at": None,
+            "current_turn_seconds": 0.0,
         }),
         del_session_message_by_ids=MagicMock(),
         _get_current_tokens=MagicMock(
@@ -100,6 +102,8 @@ def test_static_data_json_reports_the_same_facts():
                 "waiting_seconds": 4.0,
                 "state": "waiting_input",
                 "turn_count": 3,
+                "turn_started_at": None,
+                "current_turn_seconds": 0.0,
             },
         },
         "model": {"name": "test-model", "max_tokens": 1000},
@@ -121,6 +125,8 @@ def test_static_data_reports_live_session_runtime_from_memory():
         "waiting_seconds": 3.5,
         "state": "waiting_input",
         "turn_count": 2,
+        "turn_started_at": None,
+        "current_turn_seconds": 0.0,
     }
     ctx_runtime_data = _runtime()
     ctx_runtime_data.session_runtime = tracker
@@ -284,3 +290,40 @@ def test_static_data_never_reports_token_counts():
     assert "token" not in report.lower().replace("model maximum tokens", "")
     assert "estimated_tokens" not in json.dumps(payload)
     assert "watermark" not in json.dumps(payload)
+
+
+def test_static_data_reports_the_current_turn_while_active():
+    """Publish the active turn start and elapsed seconds from the tracker."""
+    tracker = MagicMock()
+    tracker.snapshot.return_value = {
+        "started_at": "2026-12-28T00:00:01",
+        "active_seconds": 1.25,
+        "waiting_seconds": 3.5,
+        "state": "running",
+        "turn_count": 2,
+        "turn_started_at": "2026-12-28T00:00:05",
+        "current_turn_seconds": 1.5,
+    }
+    ctx_runtime_data = _runtime()
+    ctx_runtime_data.session_runtime = tracker
+
+    payload = json.loads(runtime.static_data(ctx_runtime_data, json="1"))
+    report = runtime.static_data(ctx_runtime_data)
+
+    assert payload["session"]["runtime"]["turn_started_at"] == "2026-12-28T00:00:05"
+    assert payload["session"]["runtime"]["current_turn_seconds"] == 1.5
+    assert "Session turn started at: 2026-12-28T00:00:05" in report
+    assert "Session current turn seconds: 1.5" in report
+
+
+def test_static_data_reports_no_active_turn_when_idle():
+    """Report an idle session without inventing a turn start or elapsed time."""
+    ctx_runtime_data = _runtime()
+
+    payload = json.loads(runtime.static_data(ctx_runtime_data, json="1"))
+    report = runtime.static_data(ctx_runtime_data)
+
+    assert payload["session"]["runtime"]["turn_started_at"] is None
+    assert payload["session"]["runtime"]["current_turn_seconds"] == 0.0
+    assert "Session turn started at: (no active turn)" in report
+    assert "Session current turn seconds: 0.0" in report

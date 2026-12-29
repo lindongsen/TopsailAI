@@ -1236,6 +1236,83 @@ class TestPromptBase(unittest.TestCase):
 
     @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
     @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_iteration_end_trigger_is_ignored_even_when_persistence_disabled(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """The per-iteration trigger never refreshes, even with KEEP=0."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_ITERATION_END
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "0"
+        self.assertFalse(
+            pb.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_ITERATION_END))
+        self.assertEqual(pb.messages[1]["content"], "initial")
+        self.assertEqual(mock_generate_prompt.call_count, 1)
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_iteration_end_trigger_is_ignored_when_persistence_enabled(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """The per-iteration trigger never refreshes, even with KEEP=1."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_ITERATION_END
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "1"
+        self.assertFalse(
+            pb.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_ITERATION_END))
+        self.assertEqual(pb.messages[1]["content"], "initial")
+        self.assertEqual(mock_generate_prompt.call_count, 1)
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_summary_applied_trigger_refreshes_when_persistence_disabled(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """A non-iteration trigger still refreshes with KEEP=0."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_SUMMARY_APPLIED
+
+        mock_generate_prompt.side_effect = ["initial", "refreshed"]
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        os.environ["TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS"] = "0"
+        self.assertTrue(
+            pb.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_SUMMARY_APPLIED))
+        self.assertEqual(pb.messages[1]["content"], "refreshed")
+        self.assertEqual(mock_generate_prompt.call_count, 2)
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
+    def test_update_message_for_env_accepts_trigger(
+        self, mock_generate_prompt, mock_get_managers
+    ):
+        """update_message_for_env regenerates regardless of the trigger."""
+        from topsailai.ai_base.prompt_base import PromptBase
+        from topsailai.ai_base.constants import ENV_REFRESH_TRIGGER_DIRECT_CHAT
+
+        mock_generate_prompt.return_value = "new_env_prompt"
+        mock_get_managers.return_value = []
+        pb = PromptBase(system_prompt="test")
+
+        pb.update_message_for_env(trigger=ENV_REFRESH_TRIGGER_DIRECT_CHAT)
+
+        self.assertEqual(pb.messages[1]["content"], "new_env_prompt")
+
+    @patch("topsailai.ai_base.prompt_base.get_managers_by_env")
+    @patch("topsailai.ai_base.prompt_base.generate_prompt_for_env")
     def test_update_message_for_tool(self, mock_generate_prompt, mock_get_managers):
         """Test updating tool message."""
         from topsailai.ai_base.prompt_base import PromptBase
@@ -1437,6 +1514,133 @@ class TestPromptStartupContextOptOut(unittest.TestCase):
         context_property.assert_not_called()
         clean_context.assert_not_called()
         self.assertFalse(prompt.load_startup_context)
+
+class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
+    """Test the task-pool session-message persistence gate in PromptBase."""
+
+    def setUp(self):
+        """Create a PromptBase with a single recording history hook."""
+        tmp_root = Path(__file__).resolve().parents[2] / ".tmp"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        self.home = Path(tempfile.mkdtemp(
+            dir=tmp_root,
+            prefix="task-pool-persist-",
+        ))
+        self.home_patch = patch(
+            "topsailai.workspace.folder_constants.TOPSAILAI_HOME",
+            str(self.home),
+        )
+        self.home_patch.start()
+        self.addCleanup(self.home_patch.stop)
+        self.addCleanup(shutil.rmtree, str(self.home), True)
+
+        self.generate_patch = patch(
+            "topsailai.ai_base.prompt_base.generate_prompt_for_env",
+            return_value="env_prompt",
+        )
+        self.generate_patch.start()
+        self.addCleanup(self.generate_patch.stop)
+
+        self.managers_patch = patch(
+            "topsailai.ai_base.prompt_base.get_managers_by_env",
+            return_value=[],
+        )
+        self.managers_patch.start()
+        self.addCleanup(self.managers_patch.stop)
+
+        self.session_patch = patch(
+            "topsailai.ai_base.prompt_base.get_session_id",
+            return_value="session_123",
+        )
+        self.session_patch.start()
+        self.addCleanup(self.session_patch.stop)
+
+        from topsailai.ai_base.prompt_base import PromptBase
+
+        self.pb = PromptBase(system_prompt="test")
+        self.hook = MagicMock()
+        self.pb.hooks_ctx_history.append(self.hook)
+
+    def _task_message(self):
+        """Return a task message in the shape a task-pool member receives."""
+        return {"role": "user", "content": json.dumps({"step_name": "task"})}
+
+    def test_task_message_recorded_when_switch_off(self):
+        """Default mode still records the task message."""
+        self.pb.messages.append(self._task_message())
+
+        self.pb.call_hooks_ctx_history()
+
+        self.hook.add_session_message.assert_called()
+
+    def test_task_message_suppressed_when_switch_on(self):
+        """The task message stays out of the session record when the switch is on."""
+        with patch(
+                "topsailai.ai_base.prompt_base."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=True,
+        ):
+            self.pb.messages.append(self._task_message())
+
+            self.pb.call_hooks_ctx_history()
+
+        self.hook.add_session_message.assert_not_called()
+
+    def test_dict_content_task_message_suppressed_when_switch_on(self):
+        """A dict-shaped task message is suppressed the same way."""
+        with patch(
+                "topsailai.ai_base.prompt_base."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=True,
+        ):
+            self.pb.messages.append(
+                {"role": "user", "content": {"step_name": "task"}}
+            )
+
+            self.pb.call_hooks_ctx_history()
+
+        self.hook.add_session_message.assert_not_called()
+
+    def test_plain_message_still_recorded_when_switch_on(self):
+        """Only task messages are suppressed; ordinary messages still record."""
+        with patch(
+                "topsailai.ai_base.prompt_base."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=True,
+        ):
+            self.pb.messages.append({"role": "user", "content": "hello"})
+
+            self.pb.call_hooks_ctx_history()
+
+        self.hook.add_session_message.assert_called()
+
+    def test_final_answer_still_recorded_when_switch_on(self):
+        """The member's final answer is not a task message, so it still records."""
+        with patch(
+                "topsailai.ai_base.prompt_base."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=True,
+        ):
+            self.pb.messages.append(
+                {"role": "assistant", "content": "final answer"}
+            )
+
+            self.pb.call_hooks_ctx_history()
+
+        self.hook.add_session_message.assert_called()
+
+    def test_malformed_content_is_not_suppressed(self):
+        """Unparsable content falls through to the normal recording path."""
+        with patch(
+                "topsailai.ai_base.prompt_base."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=True,
+        ):
+            self.pb.messages.append({"role": "user", "content": "{not json"})
+
+            self.pb.call_hooks_ctx_history()
+
+        self.hook.add_session_message.assert_called()
 
 
 if __name__ == "__main__":

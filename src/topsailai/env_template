@@ -648,6 +648,9 @@ TOPSAILAI_FLAG_DUMP_MESSAGES=0
 # TOPSAILAI_CONTEXT_USER_MESSAGE remains independent.
 TOPSAILAI_CONTEXT_LOAD_USER_MD_ENABLED=1
 # TOPSAILAI_CONTEXT_USER_MESSAGE=""
+# Context item name selected by the launcher for this launch. A custom
+# context_delivery.script reads it together with TOPSAILAI_PROJECT_WORKSPACE.
+# TOPSAILAI_CONTEXT_ITEM=""
 
 # =============================================================================
 # Tool Configuration
@@ -986,6 +989,8 @@ TOPSAILAI_TEAM_PATH=""
 
 # 1 to save, 0 is not save. team_agent can store the first message (task) and the last message (final_answer)
 TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE=""
+# 1 to keep a task-pool member agent's task message and final answer out of the session record, 0 to record them
+TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST=0
 
 # one number for offset (msgs[:offset] + msgs[-offset:])
 TOPSAILAI_TEAM_SESSION_HEAD_AND_TAIL_OFFSET=""

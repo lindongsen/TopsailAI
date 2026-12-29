@@ -238,7 +238,7 @@ These variables tune the conditions under which the agent-layer summarizer keeps
 
 `TOPSAILAI_AGENT2LLM_KEEP_MESSAGES_ACROSS_TURNS` controls whether the agent-layer message context is reset at the start of each user turn.
 
-- When `0` (default), the agent context is reset to the system prompts at the start of each turn and then filled with the full current session messages. Environment content is also regenerated at the existing per-iteration and requested direct-chat refresh points.
+- When `0` (default), the agent context is reset to the system prompts at the start of each turn and then filled with the full current session messages. Environment content is also regenerated at turn start and at requested direct-chat refresh points; the end of an ordinary Agent iteration does not regenerate it (the per-iteration trigger is accepted but ignored for now).
 - When `1`, the existing agent messages, including the Environment message, are preserved on ordinary turns and iterations. Session messages not already present are appended, so the agent context accumulates across turns and keeps previous reasoning, tool calls, and observations. After an applied context summary rebuilds the context, the Environment message is regenerated once so `ENV_PROMPT` and `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` changes enter the rebuilt context.
 
 Enabling persistence makes the agent context grow faster, so the agent-layer quantity and token thresholds may need to be lowered to trigger summarization sooner.
@@ -262,6 +262,7 @@ For team agents, the effective offset is resolved in this order:
 |----------|---------|-------------|
 | `TOPSAILAI_FLAG_DUMP_MESSAGES` | `0` | When `1`, chat history messages are automatically dumped to a file after each execution for debugging and analysis. |
 | `TOPSAILAI_CONTEXT_USER_MESSAGE` | `""` | File path or raw text combined into the startup user observation; valid non-whitespace content from `{TOPSAILAI_HOME}/USER.md` is appended. Explicit context remains independent of the USER.md switch. |
+| `TOPSAILAI_CONTEXT_ITEM` | `""` | The context item name the launcher selected for this launch. A custom `context_delivery.script` reads it together with `TOPSAILAI_PROJECT_WORKSPACE` to assemble the dynamic Environment context. |
 | `TOPSAILAI_CONTEXT_LOAD_USER_MD_ENABLED` | `1` | Controls automatic loading of `{TOPSAILAI_HOME}/USER.md`. Unset enables the first process attempt, after which the variable is set to `0` so later agents in the same process do not reload it. Truthy values (`1`, `true`, `yes`, `on`, `enabled`) enable the attempt; false, empty, or invalid values disable only USER.md loading. |
 | `TOPSAILAI_LOG_SUMMARIZE_MESSAGE_IDENTITY_CHANGES` | `1` | When `1`, context summarization logs a warning for any message in the rebuilt list that is not the same object instance as an original message, which helps detect unexpected replacements or insertions. Set to `0` to disable the check. |
 
@@ -473,6 +474,7 @@ These variables configure the optional runtime message source that injects messa
 | `TOPSAILAI_TEAM_PROMPT` | `""` | Team prompt, file or content. |
 | `TOPSAILAI_TEAM_PATH` | `""` | Folder path to team member definitions. |
 | `TOPSAILAI_TEAM_AGENT_SESSION_NEED_SAVE_MESSAGE` | `""` | `1` to save, `0` to not save. A team agent can store the first message (task) and the last message (final answer). |
+| `TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` | `0` | `1` to keep a task-pool member agent's task message and final answer out of the session record, `0` to record them. The member still reports its answer through its result file. |
 | `TOPSAILAI_TEAM_ENV_KEYS` | `""` | Environment keys passed to team_agent, separated by `;`. |
 | `TOPSAILAI_TEAM_MANAGER_ONLY_AGENT` | `1` | `1` = manager is an agent (enabled), `0` = disabled. |
 | `TOPSAILAI_TEAM_MANAGER_NAME` | `"TopsailAI"` | Manager name. |

@@ -30,6 +30,7 @@ from topsailai.ai_base.constants import (
     STEP_NAME_TASK,
     STEP_NAME_OBSERVATION,
     DEFAULT_AGENT_ROLE,
+    ENV_REFRESH_TRIGGER_ITERATION_END,
 )
 from topsailai.ai_base.agent_types.exception import (
     AgentNoCareResult,
@@ -585,7 +586,10 @@ class AgentRun(AgentBase):
                 return None
 
             # Preserve the Environment message while cross-turn context is kept.
-            self.refresh_message_for_env_on_ordinary_context()
+            # The per-iteration trigger is passed for future per-timing refresh
+            # policies; the refresh method currently ignores it.
+            self.refresh_message_for_env_on_ordinary_context(
+                trigger=ENV_REFRESH_TRIGGER_ITERATION_END)
 
         # raise RuntimeError("Unreachable code reached")
 

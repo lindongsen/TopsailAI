@@ -5,6 +5,7 @@ Author: DawsonLin
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -60,12 +61,12 @@ def outputs_are_identical(context_delivery_ctx: dict[str, Any]) -> None:
     assert dynamic_output == static_content
 
 
-@then("the dynamic script output equals the cached context file content")
-def cache_matches_output(context_delivery_ctx: dict[str, Any]) -> None:
-    """Require the cached bytes to be what the command prints."""
+@then("the dynamic script output reflects the current context sources")
+def output_reflects_sources(context_delivery_ctx: dict[str, Any]) -> None:
+    """Require the command to assemble the configured sources on each run."""
     record = context_delivery_ctx["scenario"].record("dynamic")
-    assert record["context_cache_content"] == record["env_script_fragment"]
-
+    assert "BASE-CONTEXT" in record["env_script_fragment"]
+    assert "ITEM-CONTEXT" in record["env_script_fragment"]
 
 @then("the dynamic script output equals the command stdout")
 def stdout_matches_output(context_delivery_ctx: dict[str, Any]) -> None:
@@ -98,16 +99,12 @@ def static_observation_present(context_delivery_ctx: dict[str, Any]) -> None:
     assert record["env_script_fragment"] == ""
 
 
-@then("the dynamic command names the cached context file")
-def command_names_cache(context_delivery_ctx: dict[str, Any]) -> None:
-    """Require the command to read the launcher's timestamped cache file."""
+@then("the dynamic command carries no cached context file")
+def command_carries_no_cache(context_delivery_ctx: dict[str, Any]) -> None:
+    """Require the command to re-assemble the context instead of reading a cache."""
     scenario = context_delivery_ctx["scenario"]
-    record = scenario.record("dynamic")
     command = scenario.dynamic_command()
-    cache_path = Path(command[command.index("--context-cache") + 1])
-    assert cache_path == Path(record["context_cache_path"])
-    assert cache_path.parent == scenario.workspace / ".tmp"
-    assert CONTEXT_FILE_PATTERN.match(cache_path.name), cache_path.name
+    assert "--context-cache" not in command
     assert command[command.index("--print-context")] == "--print-context"
     assert command[command.index("--project-workspace") + 1] == str(
         scenario.workspace
@@ -115,9 +112,40 @@ def command_names_cache(context_delivery_ctx: dict[str, Any]) -> None:
     assert command[command.index("--item") + 1] == "default"
 
 
-@then("the dynamic cache file is removed after the driver exits")
-def cache_removed_after_exit(context_delivery_ctx: dict[str, Any]) -> None:
-    """Require the launcher to clean up its own cache file."""
+@when("a context source document is rewritten after the launch")
+def rewrite_source_document(context_delivery_ctx: dict[str, Any]) -> None:
+    """Change one context source document while the session is running."""
+    context_delivery_ctx["scenario"].rewrite_source(
+        "item.md", "ITEM-CONTEXT-EDITED"
+    )
+
+
+@when("the dynamic environment prompt command runs again")
+def run_dynamic_command_again(context_delivery_ctx: dict[str, Any]) -> None:
+    """Trigger one more Environment refresh through the same command."""
     scenario = context_delivery_ctx["scenario"]
-    cache_path = Path(scenario.record("dynamic")["context_cache_path"])
-    assert not cache_path.exists()
+    context_delivery_ctx["refreshed_output"] = scenario.run_dynamic_command()
+
+
+@then("the refreshed output reflects the rewritten document")
+def refreshed_output_reflects_rewrite(
+    context_delivery_ctx: dict[str, Any]
+) -> None:
+    """Require the refreshed content to carry the edited source document."""
+    output = context_delivery_ctx["refreshed_output"]
+    assert "ITEM-CONTEXT-EDITED" in output
+    assert "ITEM-CONTEXT" not in output.replace("ITEM-CONTEXT-EDITED", "")
+
+
+@then("the launcher context file is removed after the driver exits")
+def context_file_removed_after_exit(context_delivery_ctx: dict[str, Any]) -> None:
+    """Require the launcher to clean up the context file it wrote for the launch."""
+    scenario = context_delivery_ctx["scenario"]
+    record = scenario.record("dynamic")
+    assert record["tmp_context_files"], "no launcher context file was present"
+    tmp_dir = scenario.workspace / ".tmp"
+    leftovers = [
+        name for name in os.listdir(tmp_dir)
+        if CONTEXT_FILE_PATTERN.match(name)
+    ] if tmp_dir.is_dir() else []
+    assert leftovers == []

@@ -1175,6 +1175,72 @@ class TestAgentChatControlServer(unittest.TestCase):
 
             self.assertFalse(os.path.exists(socket_path))
 
+class TestAgentChatRunTaskPoolSessionPersist(unittest.TestCase):
+    """Test the task-pool session-message gate in the task-mode branch."""
+
+    def setUp(self):
+        """Set up the shared doubles for AgentChat.run."""
+        self.hook_instruction = MagicMock()
+        self.ctx_rt_aiagent = MagicMock()
+        self.ctx_rt_instruction = MagicMock()
+        self.mock_ai_agent = MagicMock()
+        self.ctx_rt_aiagent.ai_agent = self.mock_ai_agent
+        self.ctx_rt_aiagent.ctx_runtime_data = MagicMock()
+        self.need_print_patcher = patch(
+            "topsailai.workspace.agent.agent_shell_base.env_tool.is_need_print",
+            return_value=False,
+        )
+        self.need_print_patcher.start()
+        self.addCleanup(self.need_print_patcher.stop)
+
+    def _run_task_mode(self, persist_enabled):
+        """Run one task-mode turn and return the session-save call count."""
+        from topsailai.workspace.agent.agent_shell_base import AgentChat
+
+        with patch(
+                "topsailai.workspace.agent.hooks.base.init.get_hooks",
+                return_value=[],
+        ), patch(
+                "topsailai.workspace.agent.agent_chat_base.set_ai_agent",
+        ), patch(
+                "topsailai.workspace.agent.agent_chat_base.env_tool",
+        ), patch(
+                "topsailai.workspace.agent.agent_shell_base.lock_tool",
+        ) as mock_lock_tool, patch(
+                "topsailai.workspace.agent.agent_shell_base.task_tool",
+        ) as mock_task_tool, patch(
+                "topsailai.workspace.agent.agent_shell_base.get_agent_step_call",
+        ), patch(
+                "topsailai.workspace.agent.agent_shell_base.env_tool."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=persist_enabled,
+        ):
+            mock_lock_tool.ctxm_void.return_value.__enter__ = MagicMock(
+                return_value={}
+            )
+            mock_lock_tool.ctxm_void.return_value.__exit__ = MagicMock(
+                return_value=False
+            )
+            mock_task_tool.TaskUtil.return_value.manifest = ""
+            mock_task_tool.TaskUtil.return_value.tool_call_count = 1
+
+            agent_chat = AgentChat(
+                hook_instruction=self.hook_instruction,
+                ctx_rt_aiagent=self.ctx_rt_aiagent,
+                ctx_rt_instruction=self.ctx_rt_instruction,
+            )
+            agent_chat.run(message="Hello", times=1, task_id="task-1")
+
+        return self.ctx_rt_aiagent.ctx_runtime_data.add_session_message.call_count
+
+    def test_task_mode_saves_answer_when_switch_off(self):
+        """Default task mode still saves the final answer to the session."""
+        self.assertEqual(self._run_task_mode(persist_enabled=False), 4)
+
+    def test_task_mode_skips_answer_when_switch_on(self):
+        """Task-pool mode keeps the final answer out of the session record."""
+        self.assertEqual(self._run_task_mode(persist_enabled=True), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

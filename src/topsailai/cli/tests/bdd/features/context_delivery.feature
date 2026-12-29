@@ -1,11 +1,11 @@
 @bdd @noninteractive
 Feature: Deliver launcher context in static or dynamic mode
   The launcher assembles one context message. In static mode it passes the
-  message file as the opening user observation; in dynamic mode it keeps the
-  same bytes in a launcher-owned cache and exposes a command that reads that
-  cache into the Environment system prompt. Both modes must deliver identical
-  content, so moving the context between message roles cannot change what the
-  agent reads.
+  message file as the opening user observation; in dynamic mode it exposes a
+  command that re-assembles the same context into the Environment system
+  prompt on every refresh. Both modes must deliver identical content, so moving
+  the context between message roles cannot change what the agent reads, and a
+  source document edited while the session runs must reach the next refresh.
 
   Scenario: Dynamic script output equals the static user observation content
     Given a workspace whose launcher context is delivered in static mode
@@ -13,10 +13,10 @@ Feature: Deliver launcher context in static or dynamic mode
     When the dynamic environment prompt command runs
     Then the dynamic script output equals the static user observation content
 
-  Scenario: Dynamic script output equals the cached context file content
+  Scenario: Dynamic script output reflects the current context sources
     Given a workspace whose launcher context is delivered in dynamic mode
     When the dynamic environment prompt command runs
-    Then the dynamic script output equals the cached context file content
+    Then the dynamic script output reflects the current context sources
 
   Scenario: Dynamic script output equals the command stdout
     Given a workspace whose launcher context is delivered in dynamic mode
@@ -36,10 +36,17 @@ Feature: Deliver launcher context in static or dynamic mode
     Given a workspace whose launcher context is delivered in static mode
     Then the static launch keeps the opening user observation and no script
 
-  Scenario: The dynamic command names the cached context file
+  Scenario: The dynamic command carries no cached context file
     Given a workspace whose launcher context is delivered in dynamic mode
-    Then the dynamic command names the cached context file
+    Then the dynamic command carries no cached context file
 
-  Scenario: The dynamic cache file is removed after the driver exits
+  Scenario: A source document edited after launch reaches the next refresh
     Given a workspace whose launcher context is delivered in dynamic mode
-    Then the dynamic cache file is removed after the driver exits
+    When the dynamic environment prompt command runs
+    And a context source document is rewritten after the launch
+    And the dynamic environment prompt command runs again
+    Then the refreshed output reflects the rewritten document
+
+  Scenario: The launcher context file is removed after the driver exits
+    Given a workspace whose launcher context is delivered in dynamic mode
+    Then the launcher context file is removed after the driver exits

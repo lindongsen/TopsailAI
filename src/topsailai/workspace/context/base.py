@@ -16,6 +16,7 @@ from topsailai.ai_base.constants import (
     ROLE_USER,
     STEP_NAME_OBSERVATION,
     STEP_NAME_TASK,
+    ENV_REFRESH_TRIGGER_SUMMARY_APPLIED,
 )
 from topsailai.ai_base.agent_base import (
     AgentBase,
@@ -107,7 +108,7 @@ class ContextRuntimeBase(object):
         """Refresh rebuilt context, count its summary, and persist the delta."""
         update_environment = getattr(self.ai_agent, "update_message_for_env", None)
         if callable(update_environment):
-            update_environment()
+            update_environment(trigger=ENV_REFRESH_TRIGGER_SUMMARY_APPLIED)
         self.summary_count += 1
         if not self.session_id:
             return

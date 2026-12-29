@@ -29,6 +29,23 @@ Reads `.topsailai/settings.yaml` from the current working directory, resolves th
 Because the files are discovered rather than configured, deleting one stops its injection without any configuration change, and adding one starts it on the next launch.
 
 
+## Context Source Order
+
+The assembled context is a fixed, deterministic sequence. Nothing is sorted or
+shuffled, so the same configuration always produces the same bytes in the same
+order, and a diff between two runs shows only real content changes.
+
+1. Base context sources: `_default` first, then `_`, each in the order written
+   in `settings.yaml`.
+2. The selected item's own sources, in the order written in `settings.yaml`.
+3. Automatic workspace instruction files: `AGENTS.md`, then `LEARN.md`, then
+   `MEMORY.md`, within each search root, the workspace root first and
+   `TOPSAILAI_PROJECT_FOLDER` second. A file already configured in
+   `settings.yaml` is skipped, so it keeps its configured position.
+4. The workspace folder tree, appended last.
+
+`--no-base-context` removes steps 1 and 3 and leaves steps 2 and 4 in that order.
+
 ## Context Delivery Mode
 
 The top-level `context_delivery` setting controls where launcher-produced context lands:
@@ -41,7 +58,9 @@ context_delivery:
 
 `mode` accepts `static` and `dynamic`; omitting the section is identical to `static`. Static mode keeps the current behavior: configured context, automatic workspace instruction files, command output, and the workspace tree are passed in `TOPSAILAI_CONTEXT_USER_MESSAGE` and become the persisted opening user observation.
 
-Dynamic mode assembles those same launcher-owned parts once, writes them to a launcher-owned cache under `{workspace}/.tmp/`, and sets `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` to the configured `script` plus `--print-context`, the selected project workspace, the resolved item, the effective `--no-base-context` choice, and the private cache path. Environment-prompt regeneration therefore reads the cached bytes instead of scanning files or running context commands again. The cache lasts for one launcher process, is removed when its driver exits, and is rebuilt on the next launch; changing source files or configuration does not invalidate a running launch's cache.
+Dynamic mode sets `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` to the configured `script`. An empty or omitted `script` means the default launcher command, which receives `--print-context`, the selected project workspace, the resolved item, and the effective `--no-base-context` choice. Any other `script` value is used verbatim: it owns its own arguments, and the launcher exports `TOPSAILAI_PROJECT_WORKSPACE` and `TOPSAILAI_CONTEXT_ITEM` so the script can read the workspace and item from the environment. Both names are added to `TOPSAILAI_CMD_ENV_KEYS` for a custom script, because the command-execution tool builds a whitelist environment. The command carries no cache path, so every Environment-prompt regeneration re-runs the context-only assembly path and re-reads the configured files, command output, automatic workspace instruction files, and workspace tree; a source document edited while the session runs reaches the model at the next refresh point. The launcher still writes one assembled context file under `{workspace}/.tmp/` for its own launch-time token count, and removes it when the driver exits.
+
+Before launching the driver, the launcher runs the dynamic context command once itself (skipped by `--dry-run`) and prints a `[TopsailAI-Launcher] Warning:` line on stderr when the command exits non-zero, times out, or prints no content. The probe uses the same whitelist environment the command-execution tool gives the script, so a variable the probe sees is a variable the agent's run sees. When the assembled context is empty and the script is disabled, the launcher warns on stderr as well.
 
 Dynamic delivery moves only the context assembled by this launcher. Tool `OBSERVATION` blocks and automatic `USER.md` loading are produced later by `PromptBase`, so they remain in the opening user observation. `--clear-opening-context` still clears an existing persisted opening observation before launch, and `release_opening_observation_after_summary` still applies to the residual tool/`USER.md` observation; neither option removes the dynamic Environment content. A failed or empty environment-prompt command keeps the last successful output of that same command for the process lifetime. If dynamic context is empty at launch, the launcher clears the command instead of replacing an existing Environment fragment with a command that can only fail.
 ## Project Folder Scoping
@@ -372,12 +391,12 @@ You can still override the driver with `--driver` or the `TOPSAILAI_AGENT_DRIVER
 Environment variables are merged in this order, with later sources taking precedence:
 
 1. The system (OS) environment.
-2. `_` — the base configuration shared by all items.
-3. `_default` — legacy backward compatibility.
+2. `_default` — legacy backward compatibility.
+3. `_` — the base configuration shared by all items.
 4. Item-specific values.
 5. `--env KEY=VALUE` supplied by the caller on the command line.
 
-Context sources are read in the same order: `_` first, then `_default` for legacy compatibility, then item-specific sources.
+Context sources are read in the same order: `_default` first, then `_`, then item-specific sources. See "Context Source Order" for the full fixed sequence.
 
 `TOPSAILAI_AGENT_DRIVER` is the one value a caller cannot override through `--env`: the launcher always sets it to the driver it actually runs, because the child must advertise the driver that is really running. Every other name supplied through `--env` wins over the project configuration. An empty value is preserved rather than treated as unset, a malformed entry or an invalid variable name is a usage error, and a repeated name with a different value is rejected instead of silently keeping one of them.
 
@@ -392,7 +411,7 @@ The selected settings `environment` names belong to the launched manager. The la
 - Appends `AGENTS.md`, `LEARN.md`, and `MEMORY.md` from the workspace (and `TOPSAILAI_PROJECT_FOLDER`) when they exist and are not already configured. See "Automatic Workspace Context Files".
 - Appends a workspace folder tree to the assembled launcher context.
 - Writes the assembled context once to a temporary file under `{workspace}/.tmp/` to avoid exceeding environment-variable size limits.
-- In `static` mode, passes that file through `TOPSAILAI_CONTEXT_USER_MESSAGE`; in `dynamic` mode, exposes a cache-reading `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` command and leaves the launcher portion of the opening observation empty.
+- In `static` mode, passes that file through `TOPSAILAI_CONTEXT_USER_MESSAGE`; in `dynamic` mode, exposes a re-assembling `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` command and leaves the launcher portion of the opening observation empty.
 - Launches the configured `ai_agent_driver` using `os.system` by default, or `subprocess.run` when `--subprocess` is passed.
 - Cleans up the temporary context file on exit, uncaught exceptions, and `SIGINT`/`SIGTERM`.
 - Loads the optional top-level `self_environs` section into the launcher's own process environment (`os.environ`) at startup as initial settings. These variables are NOT merged into the launched driver's environment.

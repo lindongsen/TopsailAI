@@ -56,6 +56,35 @@ configured and does not fall back, and the first use of an old name prints one
 | `TOPSAILAI_CLI_ENTRY` | Overrides the deployed CLI entry point used by the detached supervisor of a background (`-b`) `workspace agent` or `workspace resume` launch. Set it when the entry point cannot be derived from `argv[0]`, for example when the CLI is started through a wrapper. Unset means the resolved `argv[0]` is used. A foreground launch does not use it. |
 | `TOPSAILAI_CLI_NEED_TIPS` | Boolean controlling the startup tips printed by `llm_chat` and `llm_chats`; defaults to enabled and is forced off in debug mode. |
 
+## Global Non-Interactive Mode
+
+`--json` is a global flag. It is accepted before the subcommand, as in
+`topsailai --json workspace list`, and it selects non-interactive mode: every
+command writes a machine-parseable JSON document on stdout and nothing else. No
+table, no prompt, no progress decoration.
+
+The flag is read before the command is dispatched, so it also reaches the
+subcommands that are routed before argument parsing (`runtime`, `session`, and
+the `workspace` subcommands that forward their arguments). A command that
+already declares its own `--json` option keeps working unchanged; the global
+flag simply sets the same switch.
+
+A command that has no structured form refuses the request instead of printing a
+human-readable table. It writes one JSON failure document and exits with status
+`2`:
+
+```json
+{
+  "ok": false,
+  "exit_code": 2,
+  "error_code": "json_output_unsupported",
+  "message": "topsailai project add does not support --json; declare a --json option"
+}
+```
+
+The refusal is terminal: the command does not run, and no human-readable line
+follows the receipt.
+
 ## Options
 
 These options apply only to the default interactive mode (no subcommand). They control the runtime/watch behavior when you start the CLI interactively.
@@ -67,6 +96,7 @@ These options apply only to the default interactive mode (no subcommand). They c
 | `-t`, `--tui`, `--runtime-tui` | Use the two-pane curses UI when watching a log. |
 | `-n N`, `--tail-lines N` | Number of recent log lines to echo on startup in runtime mode (default: 300). |
 | `-m [MODE]`, `--agent-mode [MODE]` | raw \| dtach \| tmux. When omitted, auto-detect: tmux if available, else dtach if available, else raw. |
+| `--json` | Global non-interactive mode. Accepted before the subcommand, as in `topsailai --json workspace list`. Every command writes a machine-parseable JSON document on stdout and nothing else. A command with no structured form refuses the request with a JSON failure document and exit status `2`. See [Global Non-Interactive Mode](#global-non-interactive-mode). |
 
 ## Build Version
 
@@ -498,7 +528,7 @@ For non-interactive task-list output, `topsailai workspace list` defaults to the
 
 `topsailai workspace list --include-runtime` adds a `runtime` object to every JSON item, collected from each listed session process through its own control channel. The flag is a request for the data rather than a modifier of an already-chosen format, so it selects the JSON document by itself: `topsailai workspace list --include-runtime` prints JSON even without `--json`, and the table is never printed. This is deliberate, because runtime data has no table representation and silently dropping the request would be worse than changing the format.
 
-Collection asks each row's owner process for `runtime.static-data json=1`, so the CLI never reads another process's memory or log files. That instruction reads plain attributes, collection lengths, and a lock-protected snapshot of the process-owned session runtime tracker; it performs no token counting or other expensive derived computation. The payload reports the session identity, live `session.runtime.started_at`, `active_seconds`, `waiting_seconds`, `state`, and `turn_count`, the model name and maximum tokens, the Agent2LLM and User2Agent message counts, the number of available tools, and the total tool-call count. Because each request is dominated by waiting on another process rather than by computation, requests run concurrently in a thread pool of at most 20 workers. Collection runs after every filter, so a row excluded by `-a/--all`, `-s/--session`, or `--local` is never queried.
+Collection asks each row's owner process for `runtime.static-data json=1`, so the CLI never reads another process's memory or log files. That instruction reads plain attributes, collection lengths, and a lock-protected snapshot of the process-owned session runtime tracker; it performs no token counting or other expensive derived computation. The payload reports the session identity, live `session.runtime.started_at`, `active_seconds`, `waiting_seconds`, `state`, `turn_count`, `turn_started_at`, and `current_turn_seconds`, the model name and maximum tokens, the Agent2LLM and User2Agent message counts, the number of available tools, and the total tool-call count. `turn_started_at` and `current_turn_seconds` describe the turn in progress and are `null` and `0.0` while no turn is active. Because each request is dominated by waiting on another process rather than by computation, requests run concurrently in a thread pool of at most 20 workers. Collection runs after every filter, so a row excluded by `-a/--all`, `-s/--session`, or `--local` is never queried.
 
 Each row's `runtime` is `{"state", "error_code", "pid", "is_task", "data"}`. `state` is `ok` when usable data is present, and otherwise one of `rejected` (the answering process reported an error, which in practice means it does not know the `runtime.static-data` instruction because it started before that instruction existed), `timeout` (the process did not answer within the transport budget), `unavailable` (no socket, a stale socket, a refused connection, or an instruction that reported its own failure), `invalid_payload` (the answer could not be decoded), or `unsupported_row` (the row has no resolvable owner PID or no safe session identity). `error_code` preserves the original transport code for diagnosis and is `null` for `ok`. `pid` is the PID that was actually probed. Every agent process starts its own control server keyed by its own PID, so a row is answered by its own process whenever that process owns a channel; a task row falls back to its parent session PID only when its own channel is absent, and a row with no channel at all reports its own PID so the failure names the process the row describes. `is_task` describes the answering process rather than the row kind: it is `true` only when a task agent answered for itself, and `false` whenever a session process answered, including a task row answered by its parent and a subagent that shares its parent's process. `data` is the decoded instruction payload for `ok`, the raw payload for a self-reported failure, and `null` otherwise. A session running several agents therefore reports a different `pid`, `is_task` and payload per row, because each row is answered by its own process.
 
@@ -941,6 +971,12 @@ Public result fields are `ok`, `exit_code`, `action`, `session_id`, `pid`, `deli
 - Non-interactive runtime supports only `/send`, `/ctx.btw`, `/control`, `/control.ACTION`. It does not support arbitrary shell/YAML dispatch, multiple commands, broadcast, log following, or runtime `/ctx.add_msg`. Existing interactive scope commands remain separate.
 
 ## Subcommands
+
+The global `--json` flag applies to every subcommand below. A subcommand that
+already declares its own `--json` option accepts it in either position. The
+subcommands that have no structured form — `project add`, `project del`,
+`project launch` and `project resume` — refuse the request with a JSON failure
+document and exit status `2` instead of printing a table.
 
 | Command | Description |
 |---------|-------------|

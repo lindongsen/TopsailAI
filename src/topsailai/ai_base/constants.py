@@ -55,3 +55,21 @@ SESSION_CATEGORY_VALUES = (
     SESSION_CATEGORY_CHAT,
     SESSION_CATEGORY_AGENT_DRIVER,
 )
+# Environment message refresh trigger timings.
+# The refresh entry point accepts a trigger so future environment prompts can
+# refresh only at selected timings. The per-iteration timing is currently
+# ignored inside the refresh method (see prompt_base.refresh_message_for_env_on_ordinary_context)
+# but the trigger point stays so a future scenario can adopt it without a new
+# call site.
+ENV_REFRESH_TRIGGER_SESSION_START = "session_start"
+ENV_REFRESH_TRIGGER_TURN_START = "turn_start"
+ENV_REFRESH_TRIGGER_ITERATION_END = "iteration_end"
+ENV_REFRESH_TRIGGER_SUMMARY_APPLIED = "summary_applied"
+ENV_REFRESH_TRIGGER_DIRECT_CHAT = "direct_chat"
+ENV_REFRESH_TRIGGERS = (
+    ENV_REFRESH_TRIGGER_SESSION_START,
+    ENV_REFRESH_TRIGGER_TURN_START,
+    ENV_REFRESH_TRIGGER_ITERATION_END,
+    ENV_REFRESH_TRIGGER_SUMMARY_APPLIED,
+    ENV_REFRESH_TRIGGER_DIRECT_CHAT,
+)
