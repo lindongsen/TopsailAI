@@ -89,19 +89,12 @@ def test_unset_delivery_keeps_static_opening_observation(monkeypatch, tmp_path):
     assert "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT" not in observed
 
 
-def test_dynamic_delivery_uses_cached_context_in_environment_prompt(
+def test_dynamic_delivery_reassembles_context_on_each_refresh(
     monkeypatch, tmp_path
 ):
-    """Dynamic delivery emits one cached command whose output enters the Environment prompt."""
+    """Dynamic delivery re-runs the context assembly on every Environment refresh."""
     _write_settings(tmp_path, "fake-driver", mode="dynamic")
     observed = {}
-    context_reads = 0
-    original_read = launcher._read_context_blocks
-
-    def count_context_reads(sources, workspace):
-        nonlocal context_reads
-        context_reads += 1
-        return original_read(sources, workspace)
 
     def capture_run(command, **kwargs):
         env = kwargs["env"]
@@ -111,13 +104,13 @@ def test_dynamic_delivery_uses_cached_context_in_environment_prompt(
             env["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"],
         )
         first = prompt_env.generate_prompt_for_env()
+        (tmp_path / "item.md").write_text("ITEM-CONTEXT-EDITED", encoding="utf-8")
         second = prompt_env.generate_prompt_for_env()
         observed["first"] = first
         observed["second"] = second
         return mock.Mock(returncode=0)
 
     _run_launcher(monkeypatch, tmp_path)
-    monkeypatch.setattr(launcher, "_read_context_blocks", count_context_reads)
     monkeypatch.setattr(launcher.subprocess, "run", capture_run)
 
     with pytest.raises(SystemExit) as error:
@@ -128,22 +121,17 @@ def test_dynamic_delivery_uses_cached_context_in_environment_prompt(
     assert "# Environment" in observed["first"]
     assert "BASE-CONTEXT" in observed["first"]
     assert "ITEM-CONTEXT" in observed["first"]
-    assert observed["first"] == observed["second"]
-    assert context_reads == 1
+    assert "ITEM-CONTEXT-EDITED" in observed["second"]
+    assert observed["first"] != observed["second"]
 
 
 def test_dynamic_command_preserves_item_and_base_selection(monkeypatch, tmp_path):
-    """The cached content and command preserve the normal launch selection."""
+    """The dynamic command preserves the normal launch selection and carries no cache."""
     _write_settings(tmp_path, "fake-driver", mode="dynamic")
     observed = {}
 
     def capture_run(command, **kwargs):
         observed.update(kwargs["env"])
-        dynamic_command = shlex.split(
-            kwargs["env"]["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"]
-        )
-        cache_path = dynamic_command[dynamic_command.index("--context-cache") + 1]
-        observed["context"] = Path(cache_path).read_text(encoding="utf-8")
         return mock.Mock(returncode=0)
 
     _run_launcher(
@@ -161,9 +149,14 @@ def test_dynamic_command_preserves_item_and_base_selection(monkeypatch, tmp_path
     assert command[command.index("--project-workspace") + 1] == str(tmp_path)
     assert command[command.index("--item") + 1] == "default"
     assert "--no-base-context" in command
-    assert "--context-cache" in command
-    assert "BASE-CONTEXT" not in observed["context"]
-    assert "ITEM-CONTEXT" in observed["context"]
+    assert "--context-cache" not in command
+    monkeypatch.setenv(
+        "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT",
+        observed["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"],
+    )
+    output = prompt_env.get_prompt_by_env_script()
+    assert "BASE-CONTEXT" not in output
+    assert "ITEM-CONTEXT" in output
 
 
 def test_dynamic_empty_context_disables_the_script(monkeypatch, tmp_path):

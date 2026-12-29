@@ -47,17 +47,29 @@ _DRIVER_SOURCE = '''"""Record what the launcher delivered to this driver process
 
 import json
 import os
-import shlex
+import re
 import subprocess
 import sys
 
 from topsailai.context import prompt_env
 from topsailai.utils.env_tool import EnvReaderInstance
 
+_CONTEXT_FILE_PATTERN = re.compile(
+    r"^TOPSAILAI_CONTEXT_USER_MESSAGE\\.\\d{14}\\.data$"
+)
+
 
 def main() -> None:
-    """Write the delivered observation, cache bytes and environment fragment."""
+    """Write the delivered observation, temporary files and environment fragment."""
     script = os.environ.get("TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT", "")
+    workspace = os.environ.get("TOPSAILAI_PROJECT_WORKSPACE", "")
+    tmp_dir = os.path.join(workspace, ".tmp")
+    tmp_files = []
+    if os.path.isdir(tmp_dir):
+        tmp_files = sorted(
+            name for name in os.listdir(tmp_dir)
+            if _CONTEXT_FILE_PATTERN.match(name)
+        )
     record = {
         "context_user_message_env": os.environ.get(
             "TOPSAILAI_CONTEXT_USER_MESSAGE", ""
@@ -66,13 +78,9 @@ def main() -> None:
         "user_observation": EnvReaderInstance.context_user_message_content,
         "env_script_fragment": prompt_env.get_prompt_by_env_script(),
         "env_prompt": prompt_env.generate_prompt_for_env(),
+        "tmp_context_files": tmp_files,
     }
     if script:
-        parts = shlex.split(script)
-        cache_path = parts[parts.index("--context-cache") + 1]
-        record["context_cache_path"] = cache_path
-        with open(cache_path, encoding="utf-8") as handle:
-            record["context_cache_content"] = handle.read()
         completed = subprocess.run(
             script, shell=True, capture_output=True, text=True
         )
@@ -196,3 +204,21 @@ class ContextDeliveryScenario:
     def dynamic_command(self) -> list[str]:
         """Return the dynamic mode's environment prompt command as argv."""
         return shlex.split(self.record("dynamic")["obtain_env_prompt_script"])
+
+    def rewrite_source(self, name: str, content: str) -> None:
+        """Rewrite one context source document while the session is running."""
+        (self.workspace / name).write_text(content, encoding="utf-8")
+
+    def run_dynamic_command(self) -> str:
+        """Run the dynamic command once more and return its stdout."""
+        completed = subprocess.run(
+            self.dynamic_command(),
+            cwd=self.workspace,
+            env=self._environment(),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert completed.returncode == 0, completed.stderr
+        return completed.stdout

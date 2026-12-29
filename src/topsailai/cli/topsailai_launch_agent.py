@@ -343,13 +343,14 @@ def _resolve_context_delivery(settings):
 
 
 def _build_dynamic_context_command(script, project_workspace, item_name,
-                                   no_base_context=False, context_cache=None):
-    """Build the command that returns the launcher's cached dynamic context.
+                                   no_base_context=False):
+    """Build the command that re-assembles the launcher's dynamic context.
 
     The explicit item and base-context choice preserve the normal launch's
-    selection even though ``--print-context`` itself is non-interactive. A
-    non-empty cache path makes later environment-prompt refreshes read the
-    launcher's one-time result instead of rebuilding the context.
+    selection even though ``--print-context`` itself is non-interactive. The
+    command carries no cache path, so every environment-prompt refresh runs the
+    context-only assembly path again and picks up source changes made after the
+    launch.
     """
     parts = shlex.split(script)
     if not parts:
@@ -363,8 +364,6 @@ def _build_dynamic_context_command(script, project_workspace, item_name,
     ])
     if no_base_context:
         parts.append("--no-base-context")
-    if context_cache:
-        parts.extend(["--context-cache", context_cache])
     return " ".join(shlex.quote(part) for part in parts)
 
 
@@ -2736,6 +2735,9 @@ def main():
             "stdout carries only the context."
         ),
     )
+    # Retained so a session launched by an older launcher, whose environment
+    # prompt command still carries this flag, keeps refreshing instead of
+    # failing on an unknown argument. The launcher no longer emits it.
     parser.add_argument(
         "--context-cache",
         default=None,
@@ -3196,10 +3198,11 @@ def main():
 
     # Write large context messages to files to avoid environment-size limits.
     # Static delivery passes the file as the opening user observation. Dynamic
-    # delivery keeps the same assembled bytes in a launcher-owned cache and
-    # exposes a command that reads that cache into the Environment system
-    # prompt. The cache belongs to this launch and is removed when the driver
-    # exits, so configuration or source changes take effect on the next launch.
+    # delivery exposes a command that re-assembles the context into the
+    # Environment system prompt on every refresh, so a source change made after
+    # the launch reaches the model at the next refresh point. The file written
+    # here is only used for the launch-time token count and is removed when the
+    # driver exits.
     global _CONTEXT_MESSAGE_FILE, _TASK_MESSAGE_FILE
     _CONTEXT_MESSAGE_FILE = None
     _TASK_MESSAGE_FILE = None
@@ -3221,7 +3224,6 @@ def main():
                     base_dir,
                     item_name,
                     no_base_context=args.no_base_context,
-                    context_cache=_CONTEXT_MESSAGE_FILE,
                 )
             )
         else:
