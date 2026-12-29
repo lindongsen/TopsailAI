@@ -262,6 +262,7 @@ For team agents, the effective offset is resolved in this order:
 |----------|---------|-------------|
 | `TOPSAILAI_FLAG_DUMP_MESSAGES` | `0` | When `1`, chat history messages are automatically dumped to a file after each execution for debugging and analysis. |
 | `TOPSAILAI_CONTEXT_USER_MESSAGE` | `""` | File path or raw text combined into the startup user observation; valid non-whitespace content from `{TOPSAILAI_HOME}/USER.md` is appended. Explicit context remains independent of the USER.md switch. |
+| `TOPSAILAI_CONTEXT_ITEM` | `""` | The context item name the launcher selected for this launch. A custom `context_delivery.script` reads it together with `TOPSAILAI_PROJECT_WORKSPACE` to assemble the dynamic Environment context. |
 | `TOPSAILAI_CONTEXT_LOAD_USER_MD_ENABLED` | `1` | Controls automatic loading of `{TOPSAILAI_HOME}/USER.md`. Unset enables the first process attempt, after which the variable is set to `0` so later agents in the same process do not reload it. Truthy values (`1`, `true`, `yes`, `on`, `enabled`) enable the attempt; false, empty, or invalid values disable only USER.md loading. |
 | `TOPSAILAI_LOG_SUMMARIZE_MESSAGE_IDENTITY_CHANGES` | `1` | When `1`, context summarization logs a warning for any message in the rebuilt list that is not the same object instance as an original message, which helps detect unexpected replacements or insertions. Set to `0` to disable the check. |
 

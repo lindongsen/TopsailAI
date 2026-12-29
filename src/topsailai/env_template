@@ -648,6 +648,9 @@ TOPSAILAI_FLAG_DUMP_MESSAGES=0
 # TOPSAILAI_CONTEXT_USER_MESSAGE remains independent.
 TOPSAILAI_CONTEXT_LOAD_USER_MD_ENABLED=1
 # TOPSAILAI_CONTEXT_USER_MESSAGE=""
+# Context item name selected by the launcher for this launch. A custom
+# context_delivery.script reads it together with TOPSAILAI_PROJECT_WORKSPACE.
+# TOPSAILAI_CONTEXT_ITEM=""
 
 # =============================================================================
 # Tool Configuration

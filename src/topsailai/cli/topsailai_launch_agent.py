@@ -306,13 +306,35 @@ def _build_manager_settings_env_manifest(base_env, item_env):
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
+def _is_default_context_delivery_script(script):
+    """Return True when the configured script is the default launcher command.
+
+    The default may be spelled as the bare command name or as an interpreter
+    followed by the launcher file, so the check compares the basename of every
+    token instead of the whole string. Only the launcher keeps the appended
+    arguments; any other value is a custom command that owns its own arguments
+    and reads the workspace and item from the environment instead.
+    """
+    names = (
+        _DEFAULT_CONTEXT_DELIVERY_SCRIPT,
+        f"{_DEFAULT_CONTEXT_DELIVERY_SCRIPT}.py",
+        f"topsailai.cli.{_DEFAULT_CONTEXT_DELIVERY_SCRIPT}",
+    )
+    for part in shlex.split(script or ""):
+        if os.path.basename(part) in names:
+            return True
+    return False
+
+
 def _resolve_context_delivery(settings):
     """Return the configured context delivery mode and launcher command.
 
     ``context_delivery`` is a top-level mapping with ``mode`` (``static`` or
     ``dynamic``) and optional ``script``. The absent setting preserves the
-    historical static opening-observation path. Invalid values fail loudly so a
-    misspelling cannot silently move context to the wrong message role.
+    historical static opening-observation path. An empty or omitted ``script``
+    means the default launcher command, so a configuration that only selects
+    the mode keeps working. Invalid values fail loudly so a misspelling cannot
+    silently move context to the wrong message role.
 
     Args:
         settings: Parsed settings.yaml mapping.
@@ -337,24 +359,33 @@ def _resolve_context_delivery(settings):
         )
 
     script = raw.get("script", _DEFAULT_CONTEXT_DELIVERY_SCRIPT)
-    if not isinstance(script, str) or not script.strip():
-        raise ValueError("'context_delivery.script' must be a non-empty command")
-    return mode, script.strip()
+    if script is None:
+        script = _DEFAULT_CONTEXT_DELIVERY_SCRIPT
+    if not isinstance(script, str):
+        raise ValueError("'context_delivery.script' must be a string command")
+    script = script.strip()
+    if not script:
+        script = _DEFAULT_CONTEXT_DELIVERY_SCRIPT
+    return mode, script
 
 
 def _build_dynamic_context_command(script, project_workspace, item_name,
                                    no_base_context=False):
     """Build the command that re-assembles the launcher's dynamic context.
 
-    The explicit item and base-context choice preserve the normal launch's
-    selection even though ``--print-context`` itself is non-interactive. The
-    command carries no cache path, so every environment-prompt refresh runs the
-    context-only assembly path again and picks up source changes made after the
-    launch.
+    The default launcher command receives the explicit item and base-context
+    choice, which preserve the normal launch's selection even though
+    ``--print-context`` itself is non-interactive. A custom script is returned
+    verbatim: it owns its own arguments and reads the workspace and item from
+    the environment instead. The command carries no cache path, so every
+    environment-prompt refresh runs the context-only assembly path again and
+    picks up source changes made after the launch.
     """
     parts = shlex.split(script)
     if not parts:
         raise ValueError("'context_delivery.script' must be a non-empty command")
+    if not _is_default_context_delivery_script(script):
+        return script.strip()
     parts.extend([
         "--print-context",
         "--project-workspace",
@@ -365,6 +396,142 @@ def _build_dynamic_context_command(script, project_workspace, item_name,
     if no_base_context:
         parts.append("--no-base-context")
     return " ".join(shlex.quote(part) for part in parts)
+
+
+def _extend_cmd_env_keys(existing, names):
+    """Return a ``TOPSAILAI_CMD_ENV_KEYS`` value that also forwards ``names``.
+
+    The command-execution tool builds a whitelist environment, so a custom
+    context script only sees a variable that is named here. Existing entries
+    are preserved and a name already present is not repeated.
+    """
+    keys = [
+        key.strip()
+        for key in (existing or "").replace(",", ";").split(";")
+        if key.strip()
+    ]
+    for name in names:
+        if name not in keys:
+            keys.append(name)
+    return ";".join(keys)
+
+
+def _dynamic_command_env(merged_env):
+    """Return the environment the agent's command tool gives the context script.
+
+    The command tool builds a whitelist environment rather than inheriting the
+    process environment, so the launcher's pre-launch probe uses the same
+    whitelist. Otherwise the probe could succeed on a variable the agent's run
+    never sees, or fail on one it does.
+    """
+    whitelist = [
+        "HOME",
+        "PYTHONPATH",
+        "PATH",
+        "HOSTNAME",
+        "SHELL",
+        "GOCACHE",
+        "GOPATH",
+        "GOMODCACHE",
+    ]
+    extra = _extend_cmd_env_keys(
+        merged_env.get("TOPSAILAI_CMD_ENV_KEYS", ""), []
+    )
+    names = whitelist + [key for key in extra.split(";") if key]
+    env = {name: merged_env[name] for name in names if merged_env.get(name)}
+    if not env.get("HOME"):
+        env["HOME"] = os.path.abspath(os.curdir)
+    return env
+
+
+def _probe_dynamic_context_command(command, workspace, env, timeout=60):
+    """Run the dynamic context command once and report whether it has content.
+
+    The launcher runs the same command the agent will run on every Environment
+    refresh, so a missing executable, a non-zero exit or an empty result is
+    reported before the agent starts instead of silently leaving the
+    Environment prompt without context.
+
+    The probe uses ``Popen`` rather than ``subprocess.run`` because the driver
+    launch owns that seam: a caller or test that replaces ``subprocess.run`` to
+    observe the launched driver must not intercept this check, and a probe that
+    went through the same seam would recurse into itself.
+
+    Args:
+        command: The command string stored in ``TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT``.
+        workspace: Working directory for the command.
+        env: Environment for the command.
+        timeout: Seconds allowed for the probe run.
+
+    Returns:
+        bool: True when the command exited zero and printed non-whitespace text.
+    """
+    if not command:
+        return False
+    try:
+        process = subprocess.Popen(
+            command,
+            shell=True,
+            env=env,
+            cwd=workspace,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except Exception as exc:
+        print(
+            f"[TopsailAI-Launcher] Warning: dynamic context command failed: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        # Bound the drain as well: a descendant that escaped the process group
+        # can keep the pipes open after the direct child is killed, and an
+        # unbounded communicate() would then block the launcher forever.
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for stream in (process.stdout, process.stderr):
+                if stream:
+                    stream.close()
+            process.wait()
+        print(
+            "[TopsailAI-Launcher] Warning: dynamic context command timed out "
+            f"after {timeout}s: {command}",
+            file=sys.stderr,
+        )
+        return False
+    if process.returncode != 0:
+        detail = (stderr or "").strip()
+        print(
+            "[TopsailAI-Launcher] Warning: dynamic context command exited with "
+            f"{process.returncode}: {detail or command}",
+            file=sys.stderr,
+        )
+        return False
+    if not (stdout or "").strip():
+        print(
+            "[TopsailAI-Launcher] Warning: dynamic context command produced no "
+            f"content: {command}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _warn_if_dynamic_context_empty(command, workspace, env):
+    """Warn on stderr when the dynamic context command yields no content."""
+    if not command:
+        print(
+            "[TopsailAI-Launcher] Warning: dynamic context is empty; "
+            "TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT is cleared.",
+            file=sys.stderr,
+        )
+        return False
+    return _probe_dynamic_context_command(command, workspace, env)
 
 
 def _resolve_launch_base_dir(args):
@@ -3217,17 +3384,34 @@ def main():
 
     if context_delivery_mode == _CONTEXT_DELIVERY_DYNAMIC:
         merged_env["TOPSAILAI_CONTEXT_USER_MESSAGE"] = ""
+        merged_env["TOPSAILAI_CONTEXT_ITEM"] = item_name
         if _CONTEXT_MESSAGE_FILE:
-            merged_env["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] = (
-                _build_dynamic_context_command(
-                    context_delivery_script,
-                    base_dir,
-                    item_name,
-                    no_base_context=args.no_base_context,
-                )
+            dynamic_command = _build_dynamic_context_command(
+                context_delivery_script,
+                base_dir,
+                item_name,
+                no_base_context=args.no_base_context,
             )
+            merged_env["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] = dynamic_command
+            if not _is_default_context_delivery_script(context_delivery_script):
+                # A custom script owns its own arguments, so the workspace and
+                # item reach it through the environment. The command tool
+                # builds a whitelist environment, so both names must be listed
+                # in TOPSAILAI_CMD_ENV_KEYS for the script to see them.
+                merged_env["TOPSAILAI_CMD_ENV_KEYS"] = _extend_cmd_env_keys(
+                    merged_env.get("TOPSAILAI_CMD_ENV_KEYS", ""),
+                    ("TOPSAILAI_PROJECT_WORKSPACE", "TOPSAILAI_CONTEXT_ITEM"),
+                )
+            if not args.dry_run:
+                _warn_if_dynamic_context_empty(
+                    dynamic_command,
+                    workspace,
+                    _dynamic_command_env(merged_env),
+                )
         else:
             merged_env["TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT"] = ""
+            if not args.dry_run:
+                _warn_if_dynamic_context_empty("", workspace, {})
     elif _CONTEXT_MESSAGE_FILE:
         merged_env["TOPSAILAI_CONTEXT_USER_MESSAGE"] = _CONTEXT_MESSAGE_FILE
     else:
