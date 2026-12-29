@@ -357,6 +357,7 @@ reverse. Do not let it look like a clean fix.
 | Read a value | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"env.get","args":["NAME"]}' --json` |
 | Set a value | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"env.set","args":["NAME","VALUE"]}' --json` |
 | List instructions | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"help","args":[]}' --json` |
+| Control socket path | `{TOPSAILAI_HOME}/workspace/task/{session_id}.{pid}.session.sock` |
 | Recover original value | `tr '\0' '\n' < /proc/PID/environ \| grep NAME` |
 
 Exit codes from the control CLI: `0` acknowledged, `2` usage error, `3` target
