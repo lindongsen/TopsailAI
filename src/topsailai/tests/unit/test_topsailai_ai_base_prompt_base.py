@@ -1565,7 +1565,7 @@ class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
         """Return a task message in the shape a task-pool member receives."""
         return {"role": "user", "content": json.dumps({"step_name": "task"})}
 
-    def test_task_message_recorded_when_switch_off(self):
+    def test_task_message_recorded_when_switch_on(self):
         """Default mode still records the task message."""
         self.pb.messages.append(self._task_message())
 
@@ -1573,12 +1573,12 @@ class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
 
         self.hook.add_session_message.assert_called()
 
-    def test_task_message_suppressed_when_switch_on(self):
-        """The task message stays out of the session record when the switch is on."""
+    def test_task_message_suppressed_when_switch_off(self):
+        """The task message stays out of the session record when the switch is off."""
         with patch(
                 "topsailai.ai_base.prompt_base."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.pb.messages.append(self._task_message())
 
@@ -1586,12 +1586,12 @@ class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
 
         self.hook.add_session_message.assert_not_called()
 
-    def test_dict_content_task_message_suppressed_when_switch_on(self):
+    def test_dict_content_task_message_suppressed_when_switch_off(self):
         """A dict-shaped task message is suppressed the same way."""
         with patch(
                 "topsailai.ai_base.prompt_base."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.pb.messages.append(
                 {"role": "user", "content": {"step_name": "task"}}
@@ -1601,12 +1601,12 @@ class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
 
         self.hook.add_session_message.assert_not_called()
 
-    def test_plain_message_still_recorded_when_switch_on(self):
+    def test_plain_message_still_recorded_when_switch_off(self):
         """Only task messages are suppressed; ordinary messages still record."""
         with patch(
                 "topsailai.ai_base.prompt_base."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.pb.messages.append({"role": "user", "content": "hello"})
 
@@ -1614,12 +1614,12 @@ class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
 
         self.hook.add_session_message.assert_called()
 
-    def test_final_answer_still_recorded_when_switch_on(self):
+    def test_final_answer_still_recorded_when_switch_off(self):
         """The member's final answer is not a task message, so it still records."""
         with patch(
                 "topsailai.ai_base.prompt_base."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.pb.messages.append(
                 {"role": "assistant", "content": "final answer"}
@@ -1634,7 +1634,7 @@ class TestTeamTaskPoolSessionMessagePersist(unittest.TestCase):
         with patch(
                 "topsailai.ai_base.prompt_base."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.pb.messages.append({"role": "user", "content": "{not json"})
 

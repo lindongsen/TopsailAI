@@ -216,7 +216,7 @@ The system includes a plugin architecture under this workspace's `plugin_ai_team
 
 ### Task-Pool Session-Message Persistence
 
-`TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` is opt-in and defaults to `0`. When it is `1`, a task-pool member agent's task message and its final answer are not written into the session record; the member still reports its answer through its result file, so nothing is lost. The manager forwards the value to every member it starts, and a member's own `.env` may override it. The manager's own record of the dispatch and of the member result is written by the manager's loop and is not affected by this switch.
+`TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` is on by default (`1`). When it is `1`, a task-pool member agent's task message and its final answer are written into the session record as before. When it is `0`, those two messages are kept out of the session record; the member still reports its answer through its result file, so nothing is lost. The manager forwards the value to every member it starts, and a member's own `.env` may override it. The manager's own record of the dispatch and of the member result is written by the manager's loop and is not affected by this switch.
 
 ### Parallel Agent Calls
 

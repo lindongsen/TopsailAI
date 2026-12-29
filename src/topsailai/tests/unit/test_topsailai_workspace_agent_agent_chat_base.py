@@ -632,9 +632,35 @@ class TestAgentChatBaseHookAfterNewSessionTaskPool(unittest.TestCase):
         """Return a plain assistant answer message."""
         return {"role": "assistant", "content": "final answer"}
 
-    def test_new_session_records_task_message_when_switch_off(self):
+    def test_new_session_records_task_message_when_switch_on(self):
         """Default mode copies the task message into the session record."""
         self.agent_chat.ai_agent.messages = [self._task_message()]
+
+        with patch(
+                "topsailai.workspace.agent.agent_chat_base.env_tool."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=True,
+        ):
+            self.hook(self.agent_chat.ai_agent)
+
+        self.ctx_rt_aiagent.add_session_message.assert_called()
+
+    def test_new_session_skips_task_message_when_switch_off(self):
+        """The task message stays out of the session record when the switch is off."""
+        self.agent_chat.ai_agent.messages = [self._task_message()]
+
+        with patch(
+                "topsailai.workspace.agent.agent_chat_base.env_tool."
+                "is_team_task_pool_session_message_persist_enabled",
+                return_value=False,
+        ):
+            self.hook(self.agent_chat.ai_agent)
+
+        self.ctx_rt_aiagent.add_session_message.assert_not_called()
+
+    def test_new_session_records_answer_when_switch_off(self):
+        """An answer message is not a task message, so it still records."""
+        self.agent_chat.ai_agent.messages = [self._answer_message()]
 
         with patch(
                 "topsailai.workspace.agent.agent_chat_base.env_tool."
@@ -645,33 +671,7 @@ class TestAgentChatBaseHookAfterNewSessionTaskPool(unittest.TestCase):
 
         self.ctx_rt_aiagent.add_session_message.assert_called()
 
-    def test_new_session_skips_task_message_when_switch_on(self):
-        """The task message stays out of the session record when the switch is on."""
-        self.agent_chat.ai_agent.messages = [self._task_message()]
-
-        with patch(
-                "topsailai.workspace.agent.agent_chat_base.env_tool."
-                "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
-        ):
-            self.hook(self.agent_chat.ai_agent)
-
-        self.ctx_rt_aiagent.add_session_message.assert_not_called()
-
-    def test_new_session_records_answer_when_switch_on(self):
-        """An answer message is not a task message, so it still records."""
-        self.agent_chat.ai_agent.messages = [self._answer_message()]
-
-        with patch(
-                "topsailai.workspace.agent.agent_chat_base.env_tool."
-                "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
-        ):
-            self.hook(self.agent_chat.ai_agent)
-
-        self.ctx_rt_aiagent.add_session_message.assert_called()
-
-    def test_existing_session_skips_task_answer_when_switch_on(self):
+    def test_existing_session_skips_task_answer_when_switch_off(self):
         """An existing session does not record a task message as its last one."""
         self.ctx_rt_aiagent.ctx_runtime_data.messages = [self._answer_message()]
         self.agent_chat.ai_agent.messages = [self._task_message()]
@@ -679,13 +679,13 @@ class TestAgentChatBaseHookAfterNewSessionTaskPool(unittest.TestCase):
         with patch(
                 "topsailai.workspace.agent.agent_chat_base.env_tool."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.hook(self.agent_chat.ai_agent)
 
         self.ctx_rt_aiagent.add_session_message.assert_not_called()
 
-    def test_existing_session_records_answer_when_switch_on(self):
+    def test_existing_session_records_answer_when_switch_off(self):
         """An existing session still records a plain last message."""
         self.ctx_rt_aiagent.ctx_runtime_data.messages = [self._answer_message()]
         self.agent_chat.ai_agent.messages = [self._answer_message()]
@@ -693,13 +693,13 @@ class TestAgentChatBaseHookAfterNewSessionTaskPool(unittest.TestCase):
         with patch(
                 "topsailai.workspace.agent.agent_chat_base.env_tool."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=True,
+                return_value=False,
         ):
             self.hook(self.agent_chat.ai_agent)
 
         self.ctx_rt_aiagent.add_session_message.assert_called()
 
-    def test_existing_session_records_task_message_when_switch_off(self):
+    def test_existing_session_records_task_message_when_switch_on(self):
         """Default mode keeps the existing-session fallback unchanged."""
         self.ctx_rt_aiagent.ctx_runtime_data.messages = [self._answer_message()]
         self.agent_chat.ai_agent.messages = [self._task_message()]
@@ -707,7 +707,7 @@ class TestAgentChatBaseHookAfterNewSessionTaskPool(unittest.TestCase):
         with patch(
                 "topsailai.workspace.agent.agent_chat_base.env_tool."
                 "is_team_task_pool_session_message_persist_enabled",
-                return_value=False,
+                return_value=True,
         ):
             self.hook(self.agent_chat.ai_agent)
 

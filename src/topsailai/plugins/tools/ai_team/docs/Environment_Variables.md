@@ -59,7 +59,7 @@ These variables are set by the plugin for each member-agent subprocess and are n
 | `TOPSAILAI_TASK_ID` | Temporary task filename | Identifies the delegated task. |
 | `TOPSAILAI_SAVE_RESULT_TO_FILE` | Generated result-file path | Tells the delegated agent where to write its final result. |
 | `TOPSAILAI_TEAM_MEMBER_NAME` | Resolved member name | Identifies the member for `call_chat`. |
-| `TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` | Manager value, `0` when unset | `1` keeps the member's task message and final answer out of the session record; the member still reports its answer through its result file. |
+| `TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST` | Manager value, `1` when unset | `1` records the member's task message and final answer in the session record; `0` keeps them out. The member still reports its answer through its result file. |
 
 ### A member must use the `TOPSAILAI_` name for its own denylist
 

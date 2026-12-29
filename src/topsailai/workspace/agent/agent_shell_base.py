@@ -1270,7 +1270,7 @@ class AgentChat(AgentChatBase):
                             and task.tool_call_count == 0
                         ):
                             answer += LAZY_EXECUTION_WARNING
-                        if env_tool.is_team_task_pool_session_message_persist_enabled():
+                        if not env_tool.is_team_task_pool_session_message_persist_enabled():
                             # Task-pool mode keeps the member's final answer out
                             # of the session record. The member still reports the
                             # answer through its result file, so nothing is lost.

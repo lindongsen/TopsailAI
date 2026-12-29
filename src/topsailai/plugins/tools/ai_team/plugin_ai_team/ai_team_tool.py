@@ -85,7 +85,8 @@ def team_task_pool_session_message_persist() -> str:
     behaviour is decided by the switch rather than by inheritance.
 
     Returns:
-        str: "1" when the switch is affirmative, "0" otherwise.
+        str: "1" when session-message persistence is enabled (the default),
+            "0" when the switch disables it.
     """
     return "1" if env_tool.is_team_task_pool_session_message_persist_enabled() else "0"
 

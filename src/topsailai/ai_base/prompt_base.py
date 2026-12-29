@@ -313,16 +313,17 @@ class PromptBase(object):
 
         A task-pool member agent runs in task mode, so its first user message is
         a task message. When
-        ``TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST`` is affirmative, that
-        task message is kept out of the session record; every other message is
-        still recorded. When the switch is off this always returns False, so the
-        default behaviour is unchanged.
+        ``TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST`` is falsy (for
+        example ``0``), that task message is kept out of the session record;
+        every other message is still recorded. When the switch is on (the
+        default) this always returns False, so the default behaviour is
+        unchanged.
 
         Returns:
             bool: True when the last message is a task message and the switch is
-                on, False otherwise.
+                off, False otherwise.
         """
-        if not is_team_task_pool_session_message_persist_enabled():
+        if is_team_task_pool_session_message_persist_enabled():
             return False
         if not self.messages:
             return False

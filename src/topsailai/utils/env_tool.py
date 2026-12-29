@@ -206,17 +206,17 @@ def is_team_task_pool_session_message_persist_enabled() -> bool:
     """Return whether a task-pool member agent persists its session messages.
 
     Reads ``TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST``. The switch is
-    opt-in: when it is unset, empty, or non-affirmative, a task-pool member
-    agent keeps writing its task message and its final answer into the session
-    record exactly as before. When it is affirmative, those two messages are
-    kept out of the session record.
+    on by default: when it is unset or empty, a task-pool member agent keeps
+    writing its task message and its final answer into the session record
+    exactly as before. When it is set to a falsy value such as ``0``, those
+    two messages are kept out of the session record.
 
     Returns:
         bool: True when session-message persistence is enabled for a
             task-pool member agent, False otherwise.
     """
     return is_true(
-        os.getenv("TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST", "0")
+        os.getenv("TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST") or "1"
     )
 
 def get_history_load_max_entries(default: int = 100) -> int:

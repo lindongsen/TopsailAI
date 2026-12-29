@@ -287,7 +287,7 @@ class AgentChatBase(object):
             """
             # ctx_runtime_data is user2agent, persistent storage
             # self.messages is agent2llm, in-memory storage
-            suppress_task_message = (
+            suppress_task_message = not (
                 env_tool.is_team_task_pool_session_message_persist_enabled()
             )
 

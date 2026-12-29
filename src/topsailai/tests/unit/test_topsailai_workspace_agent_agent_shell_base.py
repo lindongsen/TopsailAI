@@ -1233,13 +1233,13 @@ class TestAgentChatRunTaskPoolSessionPersist(unittest.TestCase):
 
         return self.ctx_rt_aiagent.ctx_runtime_data.add_session_message.call_count
 
-    def test_task_mode_saves_answer_when_switch_off(self):
+    def test_task_mode_saves_answer_when_switch_on(self):
         """Default task mode still saves the final answer to the session."""
-        self.assertEqual(self._run_task_mode(persist_enabled=False), 4)
+        self.assertEqual(self._run_task_mode(persist_enabled=True), 4)
 
-    def test_task_mode_skips_answer_when_switch_on(self):
+    def test_task_mode_skips_answer_when_switch_off(self):
         """Task-pool mode keeps the final answer out of the session record."""
-        self.assertEqual(self._run_task_mode(persist_enabled=True), 3)
+        self.assertEqual(self._run_task_mode(persist_enabled=False), 3)
 
 
 if __name__ == "__main__":

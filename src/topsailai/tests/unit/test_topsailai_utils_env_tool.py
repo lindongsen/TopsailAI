@@ -121,10 +121,10 @@ class TestArchiveMessageEnabled:
 class TestTeamTaskPoolSessionMessagePersist:
     """Test the task-pool session-message persistence switch"""
 
-    def test_disabled_default(self):
-        """Test the switch is off when the variable is unset"""
+    def test_enabled_default(self):
+        """Test the switch is on when the variable is unset"""
         with patch.dict(os.environ, {}, clear=True):
-            assert is_team_task_pool_session_message_persist_enabled() is False
+            assert is_team_task_pool_session_message_persist_enabled() is True
 
     def test_disabled_explicit_0(self):
         """Test the switch is off when the variable is 0"""
@@ -134,13 +134,13 @@ class TestTeamTaskPoolSessionMessagePersist:
         ):
             assert is_team_task_pool_session_message_persist_enabled() is False
 
-    def test_disabled_empty_value(self):
-        """Test an empty value disables the switch, matching the unset default"""
+    def test_enabled_empty_value(self):
+        """Test an empty value keeps the switch on, matching the unset default"""
         with patch.dict(
                 os.environ,
                 {"TOPSAILAI_TEAM_TASK_POOL_SESSION_MESSAGE_PERSIST": ""},
         ):
-            assert is_team_task_pool_session_message_persist_enabled() is False
+            assert is_team_task_pool_session_message_persist_enabled() is True
 
     def test_enabled_1(self):
         """Test the switch is on when the variable is 1"""
