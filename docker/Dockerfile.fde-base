@@ -62,7 +62,7 @@ RUN export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
 # the switch on (the product writes its own managed .gitignore and the initial
 # snapshot), and the image then sets the switch to 0: `topsailai-data git log`
 # and `git status` work against the store while no mutation commits by itself.
-RUN export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+RUN export PATH="/topsailai/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     && TOPSAILAI_DATA_GIT_AUDIT_AUTO_COMMIT=1 topsailai-data list >/dev/null \
     && test -d /root/.topsailai/data/.git \
     && test -f /root/.topsailai/data/.gitignore
