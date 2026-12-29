@@ -41,10 +41,12 @@ class SessionRuntimeTracker:
         self.active_seconds = 0.0
         self.waiting_seconds = 0.0
         self.turn_count = 0
+        self.turn_started_at = None
         self.state = STATE_NOT_STARTED
         self._started_clock = None
         self._active_since = None
         self._waiting_since = None
+        self._turn_started_clock = None
 
     def bind(self, session_id: str) -> None:
         """Bind the persistent session identity before lifecycle writes begin."""
@@ -60,6 +62,7 @@ class SessionRuntimeTracker:
             self.started_at = self._timestamp()
             self._started_clock = now
             self._active_since = now
+            self._begin_turn(now)
             self.state = STATE_RUNNING
             snapshot = self._snapshot_locked(now)
         self._flush(snapshot)
@@ -72,6 +75,7 @@ class SessionRuntimeTracker:
                 return self._snapshot_locked()
             now = self._clock()
             self._settle_active(now)
+            self._end_turn()
             self.turn_count += 1
             return self._snapshot_locked(now)
 
@@ -83,6 +87,7 @@ class SessionRuntimeTracker:
                 self.started_at = self._timestamp()
                 self._started_clock = now
                 self._active_since = now
+                self._begin_turn(now)
                 self.state = STATE_RUNNING
                 snapshot = self._snapshot_locked(now)
                 should_flush = True
@@ -92,6 +97,7 @@ class SessionRuntimeTracker:
                 now = self._clock()
                 self._settle_waiting(now)
                 self._active_since = now
+                self._begin_turn(now)
                 self.state = STATE_RUNNING
                 snapshot = self._snapshot_locked(now)
                 should_flush = False
@@ -106,6 +112,7 @@ class SessionRuntimeTracker:
                 return self._snapshot_locked()
             now = self._clock()
             self._settle_active(now)
+            self._end_turn()
             if self._waiting_since is None:
                 self._waiting_since = now
             self.state = STATE_WAITING_INPUT
@@ -121,6 +128,7 @@ class SessionRuntimeTracker:
             now = self._clock()
             self._settle_waiting(now)
             self._active_since = now
+            self._begin_turn(now)
             self.state = STATE_RUNNING
             snapshot = self._snapshot_locked(now)
         self._flush(snapshot)
@@ -135,6 +143,7 @@ class SessionRuntimeTracker:
             if self.started_at is not None:
                 self._settle_active(now)
                 self._settle_waiting(now)
+                self._end_turn()
                 self.ended_at = self._timestamp()
             self.state = state
             return self._snapshot_locked(now)
@@ -143,6 +152,16 @@ class SessionRuntimeTracker:
         """Return current values, including an unflushed active or waiting interval."""
         with self._lock:
             return self._snapshot_locked(self._clock())
+
+    def _begin_turn(self, now: float) -> None:
+        """Mark the start of the current turn while the tracker lock is held."""
+        self.turn_started_at = self._timestamp()
+        self._turn_started_clock = now
+
+    def _end_turn(self) -> None:
+        """Clear the current turn marker while the tracker lock is held."""
+        self.turn_started_at = None
+        self._turn_started_clock = None
 
     def _settle_active(self, now: float) -> None:
         """Move the open active interval into its accumulator."""
@@ -168,6 +187,9 @@ class SessionRuntimeTracker:
         wall = 0.0
         if self._started_clock is not None:
             wall = max(0.0, current - self._started_clock)
+        current_turn = 0.0
+        if self._turn_started_clock is not None:
+            current_turn = max(0.0, current - self._turn_started_clock)
         return {
             "started_at": self.started_at,
             "ended_at": self.ended_at,
@@ -175,6 +197,8 @@ class SessionRuntimeTracker:
             "active_seconds": _seconds(active),
             "waiting_seconds": _seconds(waiting),
             "turn_count": self.turn_count,
+            "turn_started_at": self.turn_started_at,
+            "current_turn_seconds": _seconds(current_turn),
             "state": self.state,
         }
 

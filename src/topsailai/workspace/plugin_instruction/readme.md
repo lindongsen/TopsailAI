@@ -45,7 +45,9 @@ The values depend on the active model and messages. The report must be printed e
 
 `/runtime.static-data [json=1]` reports direct process facts, including live session timing from the in-memory tracker: session
 identity, model name and maximum tokens, both message-layer counts, available
-tool count, and total tool-call count. Token estimates and watermark levels are
+tool count, and total tool-call count. The session timing block also carries the
+current turn's `turn_started_at` and `current_turn_seconds`, which are `null` and
+`0.0` while no turn is active. Token estimates and watermark levels are
 deliberately absent because they require computation and already belong to
 `/agent.tokens`.
 

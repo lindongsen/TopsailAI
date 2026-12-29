@@ -454,6 +454,9 @@ disagree.
 Admitted, because each is a plain attribute read or a `len()` call:
 
 - session identifier and whether the session is ephemeral
+- live session timing from the process-owned tracker: `started_at`,
+  `active_seconds`, `waiting_seconds`, `state`, `turn_count`, and the current
+  turn's `turn_started_at` and `current_turn_seconds`
 - model name and model maximum tokens
 - Agent2LLM message count
 - User2Agent message count
@@ -472,7 +475,19 @@ Excluded, because each requires computation or storage access:
 ```json
 {
   "ok": true,
-  "session": {"id": "session-id", "ephemeral": false},
+  "session": {
+    "id": "session-id",
+    "ephemeral": false,
+    "runtime": {
+      "started_at": "2026-12-28T00:00:00",
+      "active_seconds": 2.5,
+      "waiting_seconds": 4.0,
+      "state": "running",
+      "turn_count": 3,
+      "turn_started_at": "2026-12-28T00:00:05",
+      "current_turn_seconds": 1.5
+    }
+  },
   "model": {"name": "model-name", "max_tokens": 1000},
   "agent2llm": {"messages": 2},
   "user2agent": {"messages": 1},
@@ -480,6 +495,9 @@ Excluded, because each requires computation or storage access:
   "tool_calls": {"total": 7}
 }
 ```
+
+`turn_started_at` is `null` and `current_turn_seconds` is `0.0` while no turn is
+active, so an idle session reports no invented turn start.
 
 Errors reuse the existing tokens: `no_runtime`, `unknown_parameter`, and
 `too_many_arguments`. `json=0` and an omitted flag both select text mode.

@@ -41,7 +41,7 @@ programming_language: python
 - Sides: running Agent process and control-channel runtime observer.
 - Direction: Agent process to observer.
 - Transport: existing control-channel instruction response.
-- Semantics: the process publishes its current session start, active time, waiting time, lifecycle state, and settled turn count from its in-memory tracker.
+- Semantics: the process publishes its current session start, active time, waiting time, lifecycle state, settled turn count, and the current turn's start time and elapsed time from its in-memory tracker; the current-turn values are absent while no turn is active.
 - Error behavior: existing per-process runtime collection errors remain isolated to that runtime record.
 - Timeout and retry: the existing control-channel timeout and no-retry behavior apply.
 - Compatibility: live timing fields are additive.

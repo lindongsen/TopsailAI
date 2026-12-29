@@ -22,7 +22,7 @@ A manager receives the selected base and item values from `settings.yaml` `envir
 
 ### PRD-M02 Session runtime recording
 
-Each new session metadata record reports when work first started, when the session ended, elapsed wall time, active work time, input-wait time, and settled turn count. Partial values are retained at persisted lifecycle boundaries while the session is running and are available live through runtime inspection. A terminal session appends one historical summary row. Legacy metadata remains valid without migration.
+Each new session metadata record reports when work first started, when the session ended, elapsed wall time, active work time, input-wait time, and settled turn count. Partial values are retained at persisted lifecycle boundaries while the session is running and are available live through runtime inspection, which also reports the current turn's start time and elapsed time while a turn is in progress. A terminal session appends one historical summary row. Legacy metadata remains valid without migration.
 
 ### PRD-M03 Dynamic Environment context refresh timing
 

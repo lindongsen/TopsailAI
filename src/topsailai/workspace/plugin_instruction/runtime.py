@@ -309,6 +309,8 @@ def _static_data_payload(ctx_runtime_data=None) -> dict | None:
         "waiting_seconds": 0.0,
         "state": "not_started",
         "turn_count": 0,
+        "turn_started_at": None,
+        "current_turn_seconds": 0.0,
     }
 
     return {
@@ -320,7 +322,8 @@ def _static_data_payload(ctx_runtime_data=None) -> dict | None:
                 field: runtime_snapshot[field]
                 for field in (
                     "started_at", "active_seconds", "waiting_seconds",
-                    "state", "turn_count",
+                    "state", "turn_count", "turn_started_at",
+                    "current_turn_seconds",
                 )
             },
         },
@@ -347,6 +350,8 @@ def _format_static_data(payload: dict) -> str:
         f"Session active seconds: {session['runtime']['active_seconds']}",
         f"Session waiting seconds: {session['runtime']['waiting_seconds']}",
         f"Session turn count: {session['runtime']['turn_count']}",
+        f"Session turn started at: {session['runtime']['turn_started_at'] or '(no active turn)'}",
+        f"Session current turn seconds: {session['runtime']['current_turn_seconds']}",
         f"Model: {model['name']}",
         f"Model maximum tokens: {_format_count(model['max_tokens'])}",
         "",

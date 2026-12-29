@@ -54,6 +54,8 @@ def static_payload(**overrides):
                 "waiting_seconds": 4.0,
                 "state": "waiting_input",
                 "turn_count": 3,
+                "turn_started_at": None,
+                "current_turn_seconds": 0.0,
             },
         },
         "model": {"name": "example-model", "max_tokens": 400000},
@@ -97,6 +99,8 @@ def test_ok_row_publishes_decoded_runtime_data(tmp_path):
         "waiting_seconds": 4.0,
         "state": "waiting_input",
         "turn_count": 3,
+        "turn_started_at": None,
+        "current_turn_seconds": 0.0,
     }
     assert record["data"]["model"]["name"] == "example-model"
     assert record["data"]["model"]["max_tokens"] == 400000
