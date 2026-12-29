@@ -249,7 +249,7 @@ The tool has seven actions:
 |---|---|---|---|
 | `submit` | no | `requests`, `timeout_seconds` (optional) | Submit one or many tasks, return their ids immediately |
 | `wait` | yes | `timeout_seconds` (optional), `task_ids` (tolerated, ignored) | Block until a new message arrives or a hard interrupt is requested |
-| `status` | no | `task_ids` (omit or empty to list every retained task) | Cheap poll: state plus a short result preview |
+| `status` | no | `task_ids` (omit or empty to list retained tasks), `offset`, `limit`, `state` | Cheap poll: state plus a short result preview, paged and filterable |
 | `detail` | no | `task_id` | One bounded full record: original task, result, error, timestamps, member identity |
 | `cancel` | no | `task_ids` (required) | Stop the member process group of one or many tasks |
 | `btw` | no | `task_id`, `message` | Leave a message for a task that is still running |
@@ -262,6 +262,8 @@ The tool has seven actions:
 The intended sequence is submit, then wait, then read the injected message, then submit again if needed. `wait` breaks on any new message, not only on task completion, so an operator `/ctx.btw` also releases it. It never consumes the inject file, because consumption belongs to the loop's injection step.
 
 Task detail lives in a process-scoped in-memory registry, because the task temp file is deleted when the member run ends and the inject file is cleared after it is consumed. `status` and `detail` are the only ways to read a finished task's original text and result. An id that was never submitted, or one evicted by the record cap, reports `unknown` rather than an error.
+
+`status` pages its listing so one poll cannot flood the context: `offset` defaults to `0`, `limit` defaults to `20`, and `limit=0` means no limit. `state` keeps only tasks in that state. When `task_ids` and `state` are both omitted, running and queued tasks are listed first, each group in submission order, oldest first; explicit `task_ids` keep the order the caller named. The answer carries `count` (tasks in this page), `total` (matches before the page was cut), `offset`, `limit`, and `has_more`, plus a `note` on the listing path that says how many were shown of how many and how to continue.
 
 `detail` bounds every field with a head/tail truncation and marks the field `truncated: true` when it was cut, so a large task cannot exhaust the context budget.
 

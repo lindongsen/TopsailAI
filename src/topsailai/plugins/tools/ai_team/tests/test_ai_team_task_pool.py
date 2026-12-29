@@ -572,6 +572,125 @@ def test_status_explicit_unknown_id_still_reports_unknown(pool):
     assert response["tasks"][0]["state"] == "unknown"
 
 
+def _seed_status_store(pool, registry, states):
+    """Install a registry holding one record per state, in the given order."""
+    store = registry.TaskRegistry(max_records=len(states) + 5)
+    for index, state in enumerate(states):
+        task_id = f"task-{index}"
+        store.create(task_id, "one", "one", "payload")
+        if state == "running":
+            store.mark_running(task_id)
+        elif state != "queued":
+            store.finish(task_id, state, result="done")
+    pool._get_registry = lambda: store
+    return store
+
+
+def test_status_defaults_to_offset_zero_and_limit_twenty(pool, registry):
+    """An omitted page defaults to offset 0 and limit 20, and says more exist."""
+    _seed_status_store(pool, registry, ["succeeded"] * 25)
+
+    response = pool.operate_task_pool("status")
+
+    assert response["status"] == "ok"
+    assert response["offset"] == 0
+    assert response["limit"] == 20
+    assert response["count"] == 20
+    assert response["total"] == 25
+    assert response["has_more"] is True
+    assert "20 of 25" in response["note"]
+    assert "5 more exist" in response["note"]
+
+
+def test_status_offset_and_limit_slice_the_listing(pool, registry):
+    """offset skips records and limit bounds the page, with has_more on the tail."""
+    _seed_status_store(pool, registry, ["succeeded"] * 25)
+
+    response = pool.operate_task_pool("status", offset=20, limit=20)
+
+    assert response["count"] == 5
+    assert response["total"] == 25
+    assert response["offset"] == 20
+    assert response["has_more"] is False
+    assert [task["task_id"] for task in response["tasks"]] == [
+        f"task-{index}" for index in range(20, 25)
+    ]
+
+
+def test_status_limit_zero_lists_every_match(pool, registry):
+    """limit=0 is the explicit way to ask for every matching record."""
+    _seed_status_store(pool, registry, ["succeeded"] * 25)
+
+    response = pool.operate_task_pool("status", limit=0)
+
+    assert response["count"] == 25
+    assert response["total"] == 25
+    assert response["limit"] == 0
+    assert response["has_more"] is False
+
+
+def test_status_state_filter_keeps_only_that_state(pool, registry):
+    """state narrows the listing to one state and reports the filtered total."""
+    _seed_status_store(pool, registry, ["succeeded", "running", "failed", "running"])
+
+    response = pool.operate_task_pool("status", state="running")
+
+    assert response["count"] == 2
+    assert response["total"] == 2
+    assert [task["state"] for task in response["tasks"]] == ["running", "running"]
+    assert "filtered to state=running" in response["note"]
+
+
+def test_status_state_filter_with_no_match_is_empty(pool, registry):
+    """A state that matches nothing returns an empty page, not an error."""
+    _seed_status_store(pool, registry, ["succeeded", "failed"])
+
+    response = pool.operate_task_pool("status", state="running")
+
+    assert response["status"] == "ok"
+    assert response["count"] == 0
+    assert response["total"] == 0
+    assert response["has_more"] is False
+
+
+def test_status_lists_running_and_queued_first_when_state_is_omitted(pool, registry):
+    """The default listing puts live work first, each group in submission order."""
+    _seed_status_store(pool, registry, ["succeeded", "running", "failed", "queued"])
+
+    response = pool.operate_task_pool("status")
+
+    assert [task["task_id"] for task in response["tasks"]] == [
+        "task-1", "task-3", "task-0", "task-2"
+    ]
+    assert "running and queued tasks are listed first" in response["note"]
+
+
+def test_status_explicit_task_ids_keep_the_named_order(pool, registry):
+    """Explicit ids are not re-ordered by state, so the caller's order is kept."""
+    _seed_status_store(pool, registry, ["succeeded", "running"])
+
+    response = pool.operate_task_pool("status", task_ids=["task-0", "task-1"])
+
+    assert [task["task_id"] for task in response["tasks"]] == ["task-0", "task-1"]
+    assert "note" not in response
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "parameter"),
+    [
+        ({"offset": -1}, "offset"),
+        ({"limit": -1}, "limit"),
+        ({"state": "bogus"}, "state"),
+        ({"state": 3}, "state"),
+    ],
+)
+def test_status_rejects_an_invalid_page_parameter(pool, kwargs, parameter):
+    """A negative page bound or an unknown state is refused, not silently ignored."""
+    response = pool.operate_task_pool("status", **kwargs)
+
+    assert response["status"] == "invalid_request"
+    assert parameter in response["reason"]
+
 def test_registry_evicts_the_oldest_terminal_record_past_the_cap(registry):
     """The cap keeps the newest records and drops the oldest finished one."""
     store = registry.TaskRegistry(max_records=3)

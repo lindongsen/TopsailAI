@@ -818,8 +818,9 @@ def operate_task_pool(action: str, **kwargs) -> dict[str, Any]:
         submit: queue one or many tasks and return their ids immediately.
         wait: block until a new message arrives or a hard interrupt is
             requested. Always call this after submit.
-        status: cheap poll of state for many task ids, or for every retained
-            task when task_ids is omitted.
+        status: cheap poll of state for many task ids, or a page of retained
+            tasks when task_ids is omitted. The page is bounded by limit and
+            offset, and can be filtered by state.
         detail: read one task's full record, including the original task
             content and its result.
         cancel: stop the member process group of one or many tasks.
@@ -845,10 +846,19 @@ def operate_task_pool(action: str, **kwargs) -> dict[str, Any]:
         task_ids (list|str|int): status, cancel, and wait. A list, a JSON array
             string, or one id. Each id may be the full task_id returned by
             submit, or its short_id, written either as a number or as a numeric
-            string. For status, omit it, or pass an empty value, to list every
-            retained task. For cancel it is required, because an omitted value
-            would stop unrelated work. For wait it is accepted and ignored, so
-            passing the ids you just submitted is harmless.
+            string. For status, omit it, or pass an empty value, to list the
+            retained tasks as a page shaped by offset, limit, and state. For
+            cancel it is required, because an omitted value would stop
+            unrelated work. For wait it is accepted and ignored, so passing the
+            ids you just submitted is harmless.
+        offset (int): status only. How many matching tasks to skip before the
+            page starts. Defaults to 0. Negative values are rejected.
+        limit (int): status only. The largest number of tasks the answer may
+            carry. Defaults to 20. Zero means no limit, which is how to ask for
+            every match. Negative values are rejected.
+        state (str): status only. Keep only tasks in this state, one of the
+            states listed below. Omitted, every state is listed, with running
+            and queued tasks first.
         task_id (str|int): detail and btw. One id returned by submit, or its
             short_id as a number or numeric string.
         message (str): btw only. The text to deliver to the running member. It
@@ -878,11 +888,17 @@ def operate_task_pool(action: str, **kwargs) -> dict[str, Any]:
             result could not be delivered, or "deadline" when
             timeout_seconds elapsed. On "message" read the injected message
             next turn. On "delivery_failed" call status then detail.
-        status -> {"status": "ok", "count": N, "tasks": [{"task_id",
-            "short_id", "state", "member_name", "result_preview", "error",
-            "elapsed_seconds"}]}. Tasks are listed in submission order, oldest
-            first. Only the most recent tasks are retained, so an older id may
-            report "unknown".
+        status -> {"status": "ok", "count": N, "total": T, "offset": O,
+            "limit": L, "has_more": B, "tasks": [{"task_id", "short_id",
+            "state", "member_name", "result_preview", "error",
+            "elapsed_seconds"}]}. count is the number of tasks in this answer,
+            total is how many matched before the page was cut, and has_more is
+            true when a later page exists. state keeps only that state. When
+            task_ids is omitted and state is omitted, running and queued tasks
+            come first, each group in submission order, oldest first; explicit
+            task_ids keep the order you named. Pass offset to continue, and
+            limit=0 for every match. Only the most recent tasks are retained,
+            so an older id may report "unknown".
         detail -> {"status": "ok", "task_id", "short_id", "member_id",
             "member_name", "state", "task", "result", "error", "submitted_at",
             "started_at", "finished_at", "elapsed_seconds", "exit_code",

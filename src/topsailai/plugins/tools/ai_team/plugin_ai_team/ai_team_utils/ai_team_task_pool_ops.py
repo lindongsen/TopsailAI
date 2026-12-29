@@ -35,11 +35,13 @@ from topsailai.tools.tool_utils.parameter import (
 try:  # loaded as part of the plugin package
     from .ai_team_task_registry import (
         STATE_CANCELLED,
+        STATE_DELIVERY_FAILED,
         STATE_FAILED,
         STATE_QUEUED,
         STATE_RUNNING,
         STATE_SUCCEEDED,
         STATE_TIMED_OUT,
+        STATE_UNKNOWN,
         TERMINAL_STATES,
         get_registry,
         short_id_from_task_id,
@@ -47,11 +49,13 @@ try:  # loaded as part of the plugin package
 except ImportError:  # loaded as a standalone module from the plugin source folder
     from ai_team_utils.ai_team_task_registry import (
         STATE_CANCELLED,
+        STATE_DELIVERY_FAILED,
         STATE_FAILED,
         STATE_QUEUED,
         STATE_RUNNING,
         STATE_SUCCEEDED,
         STATE_TIMED_OUT,
+        STATE_UNKNOWN,
         TERMINAL_STATES,
         get_registry,
         short_id_from_task_id,
@@ -67,6 +71,31 @@ DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_WAIT_POLL_SECONDS = 0.2
 DEFAULT_MAX_RECORDS = 17
 DEFAULT_DETAIL_MAX_CHARS = 8000
+
+# The status action pages its listing so one poll cannot flood the context. The
+# default limit is above the default record cap, so a normal registry is still
+# listed whole; it only bounds the answer once the cap is raised. A limit of
+# zero means "no limit", which is the explicit way to ask for every record.
+DEFAULT_STATUS_OFFSET = 0
+DEFAULT_STATUS_LIMIT = 20
+STATUS_LIMIT_UNLIMITED = 0
+
+# The states a caller may filter on, in the order the docstring lists them.
+STATUS_FILTER_STATES = (
+    STATE_QUEUED,
+    STATE_RUNNING,
+    STATE_SUCCEEDED,
+    STATE_FAILED,
+    STATE_TIMED_OUT,
+    STATE_CANCELLED,
+    STATE_DELIVERY_FAILED,
+    STATE_UNKNOWN,
+)
+
+# When no state filter is given, live work is listed before finished work so a
+# poll shows what still needs attention first. The order inside each group stays
+# submission order, oldest first.
+STATUS_PRIORITY_STATES = (STATE_RUNNING, STATE_QUEUED)
 
 DELIVERY_MAX_ATTEMPTS = 3
 DELIVERY_RETRY_SECONDS = 0.05
@@ -769,40 +798,146 @@ class TaskWaitOperator:
             time.sleep(slice_seconds)
 
 
+def _resolve_status_offset(value: Any) -> tuple[int | None, dict | None]:
+    """Resolve the status page offset, defaulting to zero when omitted."""
+    if _is_blank(value):
+        return DEFAULT_STATUS_OFFSET, None
+    offset, error = resolve_finite_int(value, "offset")
+    if error:
+        return None, error
+    if offset < 0:
+        return None, invalid_request("offset", value, "must be zero or positive")
+    return offset, None
+
+
+def _resolve_status_limit(value: Any) -> tuple[int | None, dict | None]:
+    """Resolve the status page size, defaulting to the documented limit.
+
+    Zero is the explicit "no limit" spelling, so a caller that wants every
+    retained record can ask for it instead of guessing a large number.
+    """
+    if _is_blank(value):
+        return DEFAULT_STATUS_LIMIT, None
+    limit, error = resolve_finite_int(value, "limit")
+    if error:
+        return None, error
+    if limit < 0:
+        return None, invalid_request("limit", value, "must be zero or positive")
+    return limit, None
+
+
+def _resolve_status_state(value: Any) -> tuple[str | None, dict | None]:
+    """Resolve the optional state filter, refusing a state that cannot occur."""
+    if _is_blank(value):
+        return None, None
+    if not isinstance(value, str):
+        return None, invalid_request(
+            "state", value, f"must be one of {', '.join(STATUS_FILTER_STATES)}"
+        )
+    state = value.strip()
+    if state not in STATUS_FILTER_STATES:
+        return None, invalid_request(
+            "state", value, f"must be one of {', '.join(STATUS_FILTER_STATES)}"
+        )
+    return state, None
+
+
+def _prioritise_live_tasks(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """List running and queued tasks before finished ones, keeping submission order.
+
+    The registry only guarantees submission order, so the sort is stable and
+    each group keeps the oldest-first order a caller already expects. Live work
+    is what a poll needs to see first; finished records stay in the answer
+    instead of being hidden, so an overview still shows the whole registry.
+    """
+    live = [task for task in tasks if task.get("state") in STATUS_PRIORITY_STATES]
+    rest = [task for task in tasks if task.get("state") not in STATUS_PRIORITY_STATES]
+    return live + rest
+
+
+def _status_listing_note(
+    state: str | None, total: int, shown: int, offset: int, limit: int
+) -> str:
+    """Describe what the listing selected and whether more records exist."""
+    parts = ["task_ids was omitted, so retained tasks are listed"]
+    if state is None:
+        parts.append("running and queued tasks are listed first")
+    else:
+        parts.append(f"filtered to state={state}")
+    parts.append(f"{shown} of {total} shown from offset {offset}")
+    remaining = total - offset - shown
+    if remaining > 0:
+        parts.append(
+            f"{remaining} more exist; pass offset={offset + shown} to continue, "
+            "or limit=0 to list every match"
+        )
+    return "; ".join(parts)
+
+
 class TaskStatusOperator:
     """Report the cheap state projection for many task ids."""
 
-    ALLOWED_KEYS = frozenset({"task_ids"})
+    ALLOWED_KEYS = frozenset({"task_ids", "offset", "limit", "state"})
 
     def __init__(self, **kwargs: Any):
         self._task_ids = kwargs.get("task_ids")
+        self._offset = kwargs.get("offset")
+        self._limit = kwargs.get("limit")
+        self._state = kwargs.get("state")
 
     def run(self) -> dict[str, Any]:
-        """Return one status projection per requested id, or for every retained id."""
-        # An omitted or empty task_ids means "list everything retained", because
+        """Return one status projection per requested id, or a page of retained ids."""
+        offset, error = _resolve_status_offset(self._offset)
+        if error:
+            return error
+        limit, error = _resolve_status_limit(self._limit)
+        if error:
+            return error
+        state, error = _resolve_status_state(self._state)
+        if error:
+            return error
+
+        # An omitted or empty task_ids means "list the retained tasks", because
         # a caller that wants an overview has no ids to pass. A non-empty value
         # keeps the explicit-id path, so an unknown id still reports "unknown"
         # instead of being silently dropped from a full listing.
-        if _is_blank(self._task_ids):
-            registry = _get_registry()
-            task_ids = registry.all_task_ids()
-            tasks = [registry.status_view(task_id) for task_id in task_ids]
-            return {
-                "status": "ok",
-                "count": len(tasks),
-                "tasks": tasks,
-                "note": "task_ids was omitted, so every retained task is listed",
-            }
-
-        task_ids, error = _resolve_task_id_list(self._task_ids, "task_ids")
-        if error:
-            return error
         registry = _get_registry()
-        task_ids, error = _resolve_task_id_aliases(registry, task_ids)
-        if error:
-            return error
+        listed = _is_blank(self._task_ids)
+        if listed:
+            task_ids = registry.all_task_ids()
+        else:
+            task_ids, error = _resolve_task_id_list(self._task_ids, "task_ids")
+            if error:
+                return error
+            task_ids, error = _resolve_task_id_aliases(registry, task_ids)
+            if error:
+                return error
+
         tasks = [registry.status_view(task_id) for task_id in task_ids]
-        return {"status": "ok", "count": len(tasks), "tasks": tasks}
+        if state is not None:
+            tasks = [task for task in tasks if task.get("state") == state]
+        elif listed:
+            # Only the listing chooses the order; explicit ids stay in the order
+            # the caller named them.
+            tasks = _prioritise_live_tasks(tasks)
+
+        total = len(tasks)
+        if limit == STATUS_LIMIT_UNLIMITED:
+            page = tasks[offset:]
+        else:
+            page = tasks[offset:offset + limit]
+        response: dict[str, Any] = {
+            "status": "ok",
+            "count": len(page),
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "tasks": page,
+        }
+        if listed:
+            response["note"] = _status_listing_note(state, total, len(page), offset, limit)
+        return response
 
 
 class TaskDetailOperator:
