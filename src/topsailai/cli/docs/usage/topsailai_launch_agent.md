@@ -210,6 +210,7 @@ The variables below are consumed only by `topsailai_launch_agent`. They are inte
 | `TOPSAILAI_CLI_SCAN_MAX_TOKENS` | size of the scanned folder tree | integer | `20000` | `5000` |
 | `TOPSAILAI_CLI_SCAN_INCLUDE_FILES` | whether the scanned folder tree lists files | boolean-like string (`1`/`true`/`yes`/`on`, `0`/`false`/`no`/`off`) | unset (folders only) | `true` |
 | `TOPSAILAI_CLI_TMP_CLEANUP_MAX_AGE_DAYS` | stale-file cleanup in `{workspace}/.tmp/` on launch | float greater than zero | `1` | `0.5` |
+| `TOPSAILAI_CLI_LAUNCH_MIN_AVAILABLE_MEMORY_MB` | minimum available memory required to launch an agent | integer MiB; `0` disables the gate | `300` | `500` |
 
 When either session variable is supplied, the launcher uses its value and passes the same value through both variables. When neither is supplied, it creates one before launching the driver.
 
@@ -373,6 +374,14 @@ Example:
 [TopsailAI-Launcher] Removed stale temporary entries: cache/ (3 removed)
 ```
 
+## Launch Memory Gate
+
+Before an agent is actually launched, the launcher measures the memory the kernel reports as available for new work and refuses the launch when that value is below the configured floor. The floor defaults to 300 MiB and is set by `TOPSAILAI_CLI_LAUNCH_MIN_AVAILABLE_MEMORY_MB`; `0` disables the gate, and a non-numeric or negative value prints a warning and falls back to the default.
+
+- **Measurement:** `/proc/meminfo` `MemAvailable` is read first, because it is the kernel's own estimate and already accounts for reclaimable page cache. `psutil.virtual_memory().available` is the fallback on platforms without `/proc/meminfo`. When neither source answers, the launcher prints a warning and lets the launch proceed, so an unmeasurable platform is never blocked.
+- **Refusal:** the launcher prints the measured value, the required minimum, the measurement source, and what the user can do (free memory or lower the variable), then exits with status `1` without starting the driver.
+- **Scope:** only the launch path is gated. Context-only output (`--print-context`, `--scan`) and the `--dry-run` preview return before the gate, so inspecting what would be launched is never refused.
+
 ## Missing Settings File
 
 If `.topsailai/settings.yaml` is missing, the launcher asks how to proceed:
@@ -412,6 +421,7 @@ The selected settings `environment` names belong to the launched manager. The la
 - Appends a workspace folder tree to the assembled launcher context.
 - Writes the assembled context once to a temporary file under `{workspace}/.tmp/` to avoid exceeding environment-variable size limits.
 - In `static` mode, passes that file through `TOPSAILAI_CONTEXT_USER_MESSAGE`; in `dynamic` mode, exposes a re-assembling `TOPSAILAI_OBTAIN_ENV_PROMPT_SCRIPT` command and leaves the launcher portion of the opening observation empty.
+- Checks available memory and refuses the launch when it is below the configured floor. See "Launch Memory Gate".
 - Launches the configured `ai_agent_driver` using `os.system` by default, or `subprocess.run` when `--subprocess` is passed.
 - Cleans up the temporary context file on exit, uncaught exceptions, and `SIGINT`/`SIGTERM`.
 - Loads the optional top-level `self_environs` section into the launcher's own process environment (`os.environ`) at startup as initial settings. These variables are NOT merged into the launched driver's environment.

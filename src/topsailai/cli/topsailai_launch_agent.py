@@ -73,6 +73,7 @@ import time
 # DONOT REMOVE THIS
 import readline
 from cli_topsailai.env_compat import get_env
+from cli_topsailai.launch_memory_gate import check_launch_memory
 from cli_topsailai.launch_parameters import LaunchParameterError, parse_env_overrides
 
 PWD = os.getenv("TOPSAILAI_PWD")
@@ -3525,6 +3526,14 @@ def main():
                 value = merged_env.get(key, "")
             print(f"  {key}={value}")
         sys.exit(0)
+
+    # Refuse the launch when the machine has too little memory left for a new
+    # agent. Context-only output and the dry-run preview returned above, so
+    # inspecting what would be launched is never refused.
+    refusal = check_launch_memory()
+    if refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
 
     try:
         if args.use_subprocess:
