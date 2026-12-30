@@ -53,6 +53,7 @@ topsailai --help
 | [topsailai_simulate_agent_execute](topsailai_simulate_agent_execute.md) | Simulate the agent execution phase for an LLM response without a live LLM. |
 | [topsailai_team](topsailai_team.md) | Launch or manage a multi-agent team workflow. |
 | [topsailai_test_tool_approval_rules](topsailai_test_tool_approval_rules.md) | Validate `tool_approval.json` rules. |
+| [topsailai_token_usage](topsailai_token_usage.md) | Report total token usage grouped by LLM model, with an optional start time. |
 
 ## Shared mechanisms
 

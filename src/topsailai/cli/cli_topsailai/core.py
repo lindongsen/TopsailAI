@@ -2034,6 +2034,11 @@ def main(argv: Optional[List[str]] = None) -> None:
 
         sys.exit(run_session_cli(argv[1:]))
 
+    if argv and argv[0] == "token-usage":
+        from cli_topsailai.token_usage import run_token_usage_cli
+
+        sys.exit(run_token_usage_cli(argv[1:]))
+
     if argv and argv[0] == "--internal-workspace-agent-supervisor":
         from cli_topsailai.agent_launch_background import _supervisor_entry
 
@@ -2074,7 +2079,7 @@ def main(argv: Optional[List[str]] = None) -> None:
 
         sys.exit(run_workspace_delete_task_records_cli(argv[2:]))
 
-    _TOP_LEVEL_COMMANDS = {"workspace", "docs", "project", "models", "runtime", "session"}
+    _TOP_LEVEL_COMMANDS = {"workspace", "docs", "project", "models", "runtime", "session", "token-usage"}
     _TOP_LEVEL_OPTIONS = {
         "-h", "--help", "--version", "-v", "-w", "--workspace",
         "--list-docs", "--read-doc", "-t", "--tui", "--runtime-tui",
@@ -2230,6 +2235,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         )
         subparsers.add_parser("runtime", help="send, inject, control or read recent session logs", add_help=False)
         subparsers.add_parser("session", help="inspect or update one session without entering session scope", add_help=False)
+        subparsers.add_parser("token-usage", help="report total token usage grouped by LLM model", add_help=False)
         help_parser.print_help()
         sys.exit(1)
 
@@ -2894,6 +2900,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("runtime", help="send, inject, control or read recent session logs", add_help=False)
     subparsers.add_parser("session", help="inspect or update one session without entering session scope", add_help=False)
+    subparsers.add_parser("token-usage", help="report total token usage grouped by LLM model", add_help=False)
 
     # Deprecated non-interactive options. They are kept for backward
     # compatibility and route to the new subcommand behavior with a warning.
