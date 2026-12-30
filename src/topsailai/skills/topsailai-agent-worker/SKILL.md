@@ -354,7 +354,7 @@ topsailai runtime send -s SESSION_ID -p PID -m 'message'
 # Inject a by-the-way message into the agent2llm context
 topsailai runtime btw -s SESSION_ID -m 'message'
 
-# Query session messages
+# Query persisted user2agent session messages
 topsailai runtime control get_session_messages \
   -s SESSION_ID -p PID -a '{}' --json
 
@@ -374,6 +374,54 @@ topsailai runtime -s SESSION_ID -p PID -i '/control get_session_messages {}'
 Delivery success means that the operation was sent or queued; it does not
 necessarily mean that the running agent has already consumed it. Use `--json`
 for machine-readable results and `--stdin` for bounded non-interactive input.
+
+### Reading the live agent2llm context
+
+Two different message lists exist, and picking the wrong one answers the wrong
+question:
+
+| List | What it holds | Command |
+|---|---|---|
+| agent2llm | the messages actually sent to the LLM — the live context | `call_instruction` with `agent.messages`, or `get_runtime_messages` |
+| user2agent | the persisted conversation history for a session | `get_session_messages`, or the `ctx.history` instruction |
+
+`get_session_messages` and `ctx.history` return the persisted user2agent
+history, not the live context. To read what the LLM is currently being sent:
+
+```bash
+topsailai runtime -s SESSION_ID -p PID control call_instruction \
+  -a '{"instruction":"/agent.messages"}' --json
+```
+
+`-s` is the session id and `-p` the PID of the exact agent process to read, so
+a session running several agents answers for the one PID named. The leading `/`
+is optional (`agent.messages` is the same instruction). The `-i` form accepts
+only `/send`, `/ctx.btw`, `/control` and `/control.<action>`, so a bare
+`-i '/agent.messages'` is rejected with `usage_error`; reach the instruction
+through `control call_instruction` instead.
+
+`response.result` is a **string**: a JSON array of message objects followed by
+a `\n\n---\n\nTotalCount: N` trailer. Each message carries `role` (`system`,
+`user`, `assistant`, `tool`) and `content`, plus `tool_calls`, `tool_call_id`
+or `create_time` where applicable. Message content can itself contain the text
+`TotalCount:`, so split on the **last** `\n\n---\n\nTotalCount:` occurrence and
+parse the array before it; the trailer count is the authoritative message count.
+
+The sibling control action returns the same list already parsed:
+
+```bash
+topsailai runtime control get_runtime_messages -s SESSION_ID -p PID -a '{}' --json
+```
+
+Its `response.result` is an object with `count` and `messages`. Both read the
+answering process's own `agent.messages`, so both describe the agent2llm
+context of that exact PID.
+
+The control transport caps one response at 1 MiB. A large context therefore
+fails with `error_code: invalid_response` (exit `6`) even though the agent
+answered `status: ok`; the list is not truncated, the frame is refused. Use
+`agent.tokens` for the counts (`Agent2LLM: Messages: N`) when the context is
+large, or query a smaller session.
 
 Query recent session stdout without entering the watcher or contacting the
 agent:
@@ -497,6 +545,8 @@ Use the right command for the question:
 | Which PIDs belong to this session? | `topsailai workspace list --json` |
 | What did this agent print? | `topsailai runtime logs -s SESSION_ID -p PID` |
 | Is this session alive? | `topsailai runtime control call_instruction -s SESSION_ID -p PID -a '{"instruction":"agent.models"}' --json` — see "Answering \"is this session alive?\"" |
+| What is the live context sent to the LLM? | `topsailai runtime -s SESSION_ID -p PID control call_instruction -a '{"instruction":"/agent.messages"}' --json` — see "Reading the live agent2llm context" |
+| What is the persisted conversation history? | `topsailai runtime control get_session_messages -s SESSION_ID -p PID -a '{}' --json` |
 
 `session info --include-runtime` always queries the session process, so its own
 `runtime` never carries a worker's data. Reaching a worker's runtime requires
