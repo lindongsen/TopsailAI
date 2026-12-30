@@ -258,9 +258,10 @@ class ContextRuntimeAgent2LLM(ContextRuntimeBase):
             )
             message_groups.append(messages[tail_start:])
 
-        last_user_msg = self.last_user_message
-        if last_user_msg:
-            message_groups.append([last_user_msg])
+        if self._get_keep_last_user_message_in_summary():
+            last_user_msg = self.last_user_message
+            if last_user_msg:
+                message_groups.append([last_user_msg])
 
         for message_group in message_groups:
             for message in message_group:
@@ -378,7 +379,9 @@ class ContextRuntimeAgent2LLM(ContextRuntimeBase):
         - head_offset: the first `head_offset_to_keep` messages kept verbatim.
         - tail_offset: the last `tail_offset_to_keep` messages kept verbatim.
         - summary_answer: exactly one assistant message produced by the LLM.
-        - last_user_message: exactly one final user message kept at the tail.
+        - last_user_message: exactly one final user message kept at the tail
+          when ``TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE`` is enabled
+          (default); disabled drops it.
 
         The summarizer receives the current runtime messages. In the default
         "runtime" summary mode the LLM is fed from self.ai_agent.messages, so
@@ -536,10 +539,12 @@ class ContextRuntimeAgent2LLM(ContextRuntimeBase):
             # The message to preserve here is the most recent real human input to
             # the agent, not an internal tool observation or ReAct turn. This
             # ensures the summarized Agent2LLM context still ends with a clear
-            # user prompt for the next LLM call.
-            last_user_msg = self.last_user_message
+            # user prompt for the next LLM call. The switch
+            # ``TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE`` disables the rule.
+            keep_last_user_message = self._get_keep_last_user_message_in_summary()
+            last_user_msg = self.last_user_message if keep_last_user_message else None
 
-            print_info(f"!!! [Agent2LLM] [Summarization] head_offset_to_keep={head_offset_to_keep}, tail_offset_to_keep={tail_offset_to_keep}, last_user_message_to_keep=1")
+            print_info(f"!!! [Agent2LLM] [Summarization] head_offset_to_keep={head_offset_to_keep}, tail_offset_to_keep={tail_offset_to_keep}, last_user_message_to_keep={int(keep_last_user_message)}")
 
             # new messages: start with head_offset, then add session messages
             # if configured, then add tail_offset, then add summary answer, then
