@@ -246,11 +246,12 @@ class ContextRuntimeData(ContextRuntimeAgent2LLM):
             )
             preserved_indexes.update(range(max(tail_start, 0), len(messages)))
 
-        for index in range(len(messages) - 1, -1, -1):
-            msg_dict = json_tool.json_load(messages[index])
-            if msg_dict["role"] == ROLE_USER:
-                preserved_indexes.add(index)
-                break
+        if self._get_keep_last_user_message_in_summary():
+            for index in range(len(messages) - 1, -1, -1):
+                msg_dict = json_tool.json_load(messages[index])
+                if msg_dict["role"] == ROLE_USER:
+                    preserved_indexes.add(index)
+                    break
 
         for index, message in enumerate(messages):
             if index not in preserved_indexes:
@@ -365,7 +366,9 @@ class ContextRuntimeData(ContextRuntimeAgent2LLM):
         - head_offset: the first `head_offset_to_keep` messages kept verbatim.
         - tail_offset: the last `tail_offset_to_keep` messages kept verbatim.
         - summary_answer: exactly one assistant message produced by the LLM.
-        - last_user_message: exactly one final user message kept at the tail.
+        - last_user_message: exactly one final user message kept at the tail
+          when ``TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE`` is enabled
+          (default); disabled drops it.
 
         Args:
             messages (list, optional): List of messages to summarize.
@@ -488,7 +491,8 @@ class ContextRuntimeData(ContextRuntimeAgent2LLM):
         #     )
         #     logger.info("new memory with story: [%s]", story_file)
 
-        print_info(f"!!! [User2Agent] [Summarization] head_offset_to_keep={head_offset_to_keep}, tail_offset_to_keep={tail_offset_to_keep}, last_user_message_to_keep=1")
+        keep_last_user_message = self._get_keep_last_user_message_in_summary()
+        print_info(f"!!! [User2Agent] [Summarization] head_offset_to_keep={head_offset_to_keep}, tail_offset_to_keep={tail_offset_to_keep}, last_user_message_to_keep={int(keep_last_user_message)}")
 
         failed_stage = "memory_update"
         error_category = "state_update"
@@ -531,11 +535,12 @@ class ContextRuntimeData(ContextRuntimeAgent2LLM):
 
                 # keep last user message
                 last_user_raw_msg = None
-                for raw_msg in reversed(raw_messages_from_session):
-                    msg_dict = json_tool.json_load(raw_msg.message)
-                    if msg_dict["role"] == ROLE_USER:
-                        last_user_raw_msg = raw_msg
-                        break
+                if keep_last_user_message:
+                    for raw_msg in reversed(raw_messages_from_session):
+                        msg_dict = json_tool.json_load(raw_msg.message)
+                        if msg_dict["role"] == ROLE_USER:
+                            last_user_raw_msg = raw_msg
+                            break
 
                 # delete history messages. The preserved tail window is expanded
                 # backwards so a tool observation is never deleted together with
@@ -582,7 +587,9 @@ class ContextRuntimeData(ContextRuntimeAgent2LLM):
             else:
                 failed_stage = "memory_update"
                 # keep last user message
-                last_user_msg = self.last_user_message
+                last_user_msg = (
+                    self.last_user_message if keep_last_user_message else None
+                )
                 # new messages: start with head_offset, then add tail_offset,
                 # then add summary answer. The final structure is completed by
                 # merging keeping_messages (head_portion) back in below and then

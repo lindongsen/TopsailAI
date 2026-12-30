@@ -1291,6 +1291,18 @@ class ContextRuntimeBase(object):
 
         return tail_offset_to_keep
 
+    def _get_keep_last_user_message_in_summary(self) -> bool:
+        """Return whether the last user message survives summarization.
+
+        Reads ``TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE`` so feasibility
+        checks, in-memory reconstruction, and persistent deletion cannot
+        disagree about the rule. Defaults to enabled to preserve the historical
+        behavior of always keeping the last user message.
+        """
+        return env_tool.EnvReaderInstance.check_bool(
+            "TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE", True
+        )
+
     def _get_quantity_threshold(
             self,
             env_key: str = "TOPSAILAI_CONTEXT_MESSAGES_QUANTITY_THRESHOLD",
