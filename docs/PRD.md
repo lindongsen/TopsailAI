@@ -28,6 +28,10 @@ Each new session metadata record reports when work first started, when the sessi
 
 The Environment system message is regenerated after an applied context summary. When Agent-to-LLM messages persist across turns, ordinary turns and iterations retain that message unchanged; when persistence is disabled, turn start and requested direct-chat refresh points regenerate it, while the end of an ordinary Agent iteration does not (the per-iteration trigger is accepted but ignored for now).
 
+### PRD-M04 Launch memory gate
+
+Before an agent is launched, the launcher measures the memory available for new work and refuses the launch when it is below a floor that defaults to 300 MiB and is configurable through `TOPSAILAI_CLI_LAUNCH_MIN_AVAILABLE_MEMORY_MB` (`0` disables the gate). A refusal reports the measured value, the required minimum, the measurement source and the remediation on stderr and exits non-zero without starting the driver. Context-only output and the dry-run preview are not gated.
+
 ## Goals and non-goals
 
 - Keep manager-specific workspace settings out of delegated members.
@@ -54,10 +58,11 @@ The Environment system message is regenerated after an applied context summary. 
 | PRD-M01 | Manager/member environment ownership | Approved | Launcher and AI-team plugin |
 | PRD-M02 | Session runtime recording | Approved | AI Core session lifecycle |
 | PRD-M03 | Dynamic Environment context refresh timing | Approved | AI core prompt and context runtime |
+| PRD-M04 | Launch memory gate | Approved | Launcher |
 
 ## Priority
 
-PRD-M01, PRD-M02, and PRD-M03 are required.
+PRD-M01, PRD-M02, PRD-M03, and PRD-M04 are required.
 
 ## Global acceptance criteria
 
@@ -74,7 +79,11 @@ PRD-M01, PRD-M02, and PRD-M03 are required.
 - Each applied context summary regenerates the active Environment system message once.
 - With Agent-to-LLM message persistence enabled, an ordinary turn or iteration does not regenerate the Environment message.
 - With Agent-to-LLM message persistence disabled, turn start and requested direct-chat regeneration remain unchanged, while the end of an ordinary Agent iteration does not regenerate the Environment message.
+- A launch is refused with a non-zero exit and a stderr message naming the measured value, the threshold and the remediation when available memory is below the floor.
+- A launch proceeds when available memory is at or above the floor.
+- Context-only output and the dry-run preview are never refused by the memory gate.
 
 ## Assumptions, constraints, and open questions
 
 The launcher and member run as separate processes. A manager not started by a manifest-aware launcher keeps the legacy inheritance behavior for compatibility. Session durations use seconds with millisecond precision. The existing metadata boundary retains its owner and gains additive fields. The runtime-inspection boundary gains live timing values, and the terminal lifecycle owns one append-only summary row. Contract impact for PRD-M03: none; Environment refresh timing is internal to the AI core and does not change a cross-boundary seam.
+Contract impact for PRD-M04: none; the memory gate is internal to the launcher and adds no cross-boundary seam.
