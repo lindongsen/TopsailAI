@@ -1176,6 +1176,70 @@ class TestEdgeCases(TestContextRuntimeAgent2LLM):
         mock_summarize.assert_not_called()
         self.assertEqual(self.test_instance._ai_agent.messages, original_messages)
 
+    def _run_tail_zero_summary(self, env_value=None):
+        """Summarize with zero offsets and return the resulting contents."""
+        task_msg = {"role": "user", "content": {"step_name": "task", "raw_text": "Task keep last"}}
+        self.test_instance._ai_agent.messages = [
+            task_msg,
+            {"role": "assistant", "content": "msg0"},
+            {"role": "user", "content": "msg1"},
+            {"role": "assistant", "content": "msg2"},
+        ]
+        self.test_instance._messages = [{"role": "user", "content": "msg1"}]
+
+        mock_llm_chat = MagicMock()
+        mock_llm_chat.prompt_ctl.messages = [
+            {"role": "assistant", "content": "Summary"}
+        ]
+
+        env = {
+            "TOPSAILAI_AGENT2LLM_SUMMARY_MIN_EXTRA_MESSAGES": "0",
+            "TOPSAILAI_CTX_SUMMARY_KEEP_SESSION_MESSAGES": "0",
+        }
+        if env_value is not None:
+            env["TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE"] = env_value
+        with patch.dict(os.environ, env):
+            with patch.object(self.test_instance, '_summarize_messages', return_value=(mock_llm_chat, "Summary")):
+                with patch.object(self.test_instance, '_get_head_offset_to_keep_in_summary', return_value=0):
+                    with patch.object(self.test_instance, '_get_tail_offset_to_keep_in_summary', return_value=0):
+                        self.test_instance.summarize_messages_for_processing()
+
+        return [m.get("content") for m in self.test_instance._ai_agent.messages]
+
+    def test_summarize_keeps_last_user_message_by_default(self):
+        """The last user message survives when the switch is unset."""
+        contents = self._run_tail_zero_summary()
+        self.assertIn("msg1", contents)
+
+    def test_summarize_keeps_last_user_message_when_switch_enabled(self):
+        """An explicit enabled switch keeps the last user message."""
+        contents = self._run_tail_zero_summary("1")
+        self.assertIn("msg1", contents)
+
+    def test_summarize_drops_last_user_message_when_switch_disabled(self):
+        """A disabled switch summarizes the last user message away."""
+        contents = self._run_tail_zero_summary("0")
+        self.assertNotIn("msg1", contents)
+        self.assertIn("Summary", contents)
+
+    def test_partitions_drop_last_user_message_when_switch_disabled(self):
+        """Feasibility partitions follow the same switch as reconstruction."""
+        messages = [
+            {"role": "user", "content": {"step_name": "task", "raw_text": "task"}},
+            {"role": "assistant", "content": "compressible"},
+            {"role": "user", "content": "last user"},
+        ]
+        self.test_instance._messages = [messages[-1]]
+
+        with patch.dict(os.environ, {
+            "TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE": "0",
+        }):
+            preserved, _ = self.test_instance._build_agent2llm_summary_partitions(
+                messages, 0, 0, False
+            )
+
+        self.assertNotIn(messages[-1], preserved)
+
 
 class TestSummarizeRuntimeMessagesForProcessing(TestContextRuntimeAgent2LLM):
     """Test runtime-mode summarization source selection for Agent2LLM."""

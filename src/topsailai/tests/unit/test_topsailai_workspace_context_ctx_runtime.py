@@ -1295,6 +1295,118 @@ class TestSummarizeMessages(TestContextRuntimeData):
         self.assertLess(idx_task, idx_summary)
         self.assertLess(idx_summary, idx_msg1)
 
+    def _run_tail_zero_summary(self, env_value=None):
+        """Summarize in memory mode with zero offsets and return contents."""
+        self.runtime.session_id = None
+        self.mock_json_tool.json_load.side_effect = lambda x: x
+        task_msg = {"role": "user", "content": {"step_name": "task", "raw_text": "Task keep last"}}
+        self.runtime.messages = [
+            task_msg,
+            {"role": "assistant", "content": "msg0"},
+            {"role": "user", "content": "msg1"},
+            {"role": "assistant", "content": "msg2"},
+        ]
+
+        mock_llm_chat = MagicMock()
+        mock_llm_chat.prompt_ctl.messages = [
+            {"role": "assistant", "content": "Summary"}
+        ]
+
+        env = {}
+        if env_value is not None:
+            env["TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE"] = env_value
+        with patch.dict(os.environ, env):
+            with patch.object(self.runtime, '_summarize_messages', return_value=(mock_llm_chat, "Summary")):
+                with patch.object(self.runtime, '_get_head_offset_to_keep_in_summary', return_value=0):
+                    with patch.object(self.runtime, '_get_tail_offset_to_keep_in_summary', return_value=0):
+                        with patch.object(self.runtime, 'set_messages') as mock_set:
+                            self.runtime.summarize_messages_for_processed()
+
+        return [m.get("content") for m in mock_set.call_args[0][0]]
+
+    def test_summarize_keeps_last_user_message_by_default(self):
+        """The last user message survives when the switch is unset."""
+        contents = self._run_tail_zero_summary()
+        self.assertIn("msg1", contents)
+
+    def test_summarize_keeps_last_user_message_when_switch_enabled(self):
+        """An explicit enabled switch keeps the last user message."""
+        contents = self._run_tail_zero_summary("1")
+        self.assertIn("msg1", contents)
+
+    def test_summarize_drops_last_user_message_when_switch_disabled(self):
+        """A disabled switch summarizes the last user message away."""
+        contents = self._run_tail_zero_summary("0")
+        self.assertNotIn("msg1", contents)
+        self.assertIn("Summary", contents)
+
+    def test_summarize_disabled_switch_deletes_persisted_last_user_row(self):
+        """The persisted last user row is deleted when the switch is off."""
+        self.runtime.session_id = "keep_last_session"
+        self.mock_json_tool.json_load.side_effect = lambda value: value
+        task = {"role": "user", "content": {"step_name": "task", "raw_text": "task"}}
+        assistant = {"role": "assistant", "content": "compressible"}
+        last_user = {"role": "user", "content": "latest request"}
+        runtime_messages = [task, assistant, last_user]
+        self.runtime.messages = runtime_messages
+
+        mock_llm_chat = MagicMock()
+        mock_llm_chat.prompt_ctl.messages = [
+            {"role": "assistant", "content": "Summary"}
+        ]
+        raw_messages = []
+        for index, message in enumerate(runtime_messages):
+            raw_message = MagicMock()
+            raw_message.msg_id = f"id{index}"
+            raw_message.message = message
+            raw_messages.append(raw_message)
+        self.mock_ctx_manager.get_messages_by_session.return_value = raw_messages
+
+        with patch.dict(os.environ, {
+            "TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE": "0",
+        }):
+            with patch.object(
+                self.runtime,
+                "_summarize_messages",
+                return_value=(mock_llm_chat, "Summary"),
+            ):
+                with patch.object(
+                    self.runtime,
+                    "_get_head_offset_to_keep_in_summary",
+                    return_value=0,
+                ):
+                    with patch.object(
+                        self.runtime,
+                        "_get_tail_offset_to_keep_in_summary",
+                        return_value=0,
+                    ):
+                        with patch.object(self.runtime, "reset_messages"):
+                            self.runtime.summarize_messages_for_processed(
+                                messages=runtime_messages,
+                                force=True,
+                            )
+
+        deleted_ids = []
+        for call_args in self.mock_ctx_manager.del_session_messages.call_args_list:
+            deleted_ids.extend(call_args[0][1])
+        self.assertIn("id2", deleted_ids)
+
+    def test_partitions_drop_last_user_message_when_switch_disabled(self):
+        """Feasibility partitions follow the same switch as reconstruction."""
+        self.mock_json_tool.json_load.side_effect = lambda value: value
+        messages = self._budget_messages()
+
+        with patch.dict(os.environ, {
+            "TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE": "0",
+        }):
+            preserved, _ = self.runtime._build_user2agent_summary_partitions(
+                messages,
+                head_offset_to_keep=0,
+                tail_offset_to_keep=0,
+            )
+
+        self.assertNotIn(messages[-1], preserved)
+
 
     def test_force_flag_differentiates_preserved_budget_soft_guard(self):
         """Force bypasses the fixed-threshold budget guard, but not by default."""

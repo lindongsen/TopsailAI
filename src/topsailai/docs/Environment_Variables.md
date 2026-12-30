@@ -177,6 +177,7 @@ These variables control when the agent archives or summarizes message history to
 | `TOPSAILAI_REALTIME_TOKEN_CALCULATION` | `0` | When `1`, token counts without an explicit message set are calculated from the current runtime messages; when `0`, cached counts are used. Token-threshold safety checks always count their explicit pending message set. |
 | `TOPSAILAI_CTX_SUMMARY_KEEP_SESSION_MESSAGES` | `1` | Keep session messages after summarizing. `1` = enabled, `0` = disabled. |
 | `TOPSAILAI_CTX_SUMMARY_KEEP_FIRST_TASK_MESSAGE` | `1` | Keep the first task message in the intrinsic summary head. When `0`, the intrinsic head contains optional leading system messages followed by the contiguous opening user-observation block; head and tail offsets, session retention, and last-user retention may still preserve the task. |
+| `TOPSAILAI_CTX_SUMMARY_KEEP_LAST_USER_MESSAGE` | `1` | Keep the last user message at the tail after summarizing, in both the Agent2LLM and User2Agent layers. When `0`, the last user message is summarized away like any other message unless a head or tail offset or session retention preserves it. |
 | `TOPSAILAI_NEED_SYMBOL_FOR_ANSWER` | `0` | Runtime only. If `1` and `TOPSAILAI_SYMBOL_STARTSWITH_ANSWER` is unset, the default symbol is the agent name. Also gates answer-prefix output in the team entry points. |
 | `TOPSAILAI_SAVE_RESULT_TO_FILE` | `""` | Runtime only. A file path to save the answer. |
 | `TOPSAILAI_CONTEXT_SUMMARY_MODE` | `"runtime"` | Summary mode: `runtime` or `message`. |
