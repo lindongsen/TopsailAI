@@ -452,6 +452,51 @@ def get_skill_markdown_with_subfolders(parent_folder: str, recursion_depth=0) ->
                 result += get_skill_markdown_with_subfolders(subfolder, recursion_depth)
     return result
 
+
+def get_skill_search_roots() -> list[str]:
+    """Return the skill root folders scanned when discovering skills.
+
+    The roots are ``{TOPSAILAI_HOME}/skill``, ``{TOPSAILAI_HOME}/skills``, the
+    folders listed in ``TOPSAILAI_PLUGIN_SKILLS``, and the workspace-local
+    ``.topsailai/skills`` folder of ``TOPSAILAI_PROJECT_WORKSPACE`` and
+    ``TOPSAILAI_PWD`` when it exists. Order is preserved and duplicates are
+    removed.
+
+    Returns:
+        list[str]: Skill root folders, in scan order.
+    """
+    roots = [
+        FOLDER_SKILL,
+        FOLDER_SKILLS,
+    ] + (
+        EnvReaderInstance.get_list_str("TOPSAILAI_PLUGIN_SKILLS", separator="") or []
+    )
+    for env_key in [
+        "TOPSAILAI_PROJECT_WORKSPACE",
+        "TOPSAILAI_PWD",
+    ]:
+        env_dir = EnvReaderInstance.get(env_key)
+        if not env_dir:
+            continue
+        env_dir_skill = os.path.join(env_dir, ".topsailai/skills")
+        if os.path.exists(env_dir_skill) and env_dir_skill not in roots:
+            roots.append(env_dir_skill)
+    return roots
+
+
+def get_skill_search_max_depth() -> int:
+    """Return the recursion depth used when scanning skill roots.
+
+    Returns:
+        int: ``TOPSAILAI_SEARCH_SKILLS_MAX_DEPTH`` or the built-in default.
+    """
+    return EnvReaderInstance.get(
+        "TOPSAILAI_SEARCH_SKILLS_MAX_DEPTH",
+        default=_DEFAULT_SEARCH_SKILLS_MAX_DEPTH,
+        formatter=int,
+    ) or _DEFAULT_SEARCH_SKILLS_MAX_DEPTH
+
+
 def get_skill_markdown(skill_folders=None) -> str:
     """Get the markdown prompt for all available skills.
 
@@ -466,28 +511,9 @@ def get_skill_markdown(skill_folders=None) -> str:
 
     # Get skill folders to scan
     if not skill_folders:
-        skill_folders = [
-            FOLDER_SKILL,
-            FOLDER_SKILLS,
-        ] + (
-            EnvReaderInstance.get_list_str("TOPSAILAI_PLUGIN_SKILLS", separator="") or []
-        )
-        for env_key in [
-            "TOPSAILAI_PROJECT_WORKSPACE",
-            "TOPSAILAI_PWD",
-        ]:
-            env_dir = EnvReaderInstance.get(env_key)
-            if not env_dir:
-                continue
-            env_dir_skill = os.path.join(env_dir, ".topsailai/skills")
-            if os.path.exists(env_dir_skill) and env_dir_skill not in skill_folders:
-                skill_folders.append(env_dir_skill)
+        skill_folders = get_skill_search_roots()
 
-    max_recursion_depth = EnvReaderInstance.get(
-        "TOPSAILAI_SEARCH_SKILLS_MAX_DEPTH",
-        default=_DEFAULT_SEARCH_SKILLS_MAX_DEPTH,
-        formatter=int,
-    ) or _DEFAULT_SEARCH_SKILLS_MAX_DEPTH
+    max_recursion_depth = get_skill_search_max_depth()
     for skill_folder in to_list(skill_folders):
         if not os.path.exists(skill_folder):
             continue
