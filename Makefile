@@ -58,16 +58,16 @@ PKG_VERSION = $(shell ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb 2>/dev/null | hea
 PKG_COMMIT = $(shell git -C $(PROJECT_HOME) rev-parse HEAD 2>/dev/null)
 PKG_COMMIT_SHORT = $(shell git -C $(PROJECT_HOME) rev-parse --short HEAD 2>/dev/null)
 DOCKER_TAG ?= topsailai:$(PKG_VERSION)
-# Where the scheduler, weixin and context packages are read from when staging
+# Where the scheduler, im and context packages are read from when staging
 # the fde base image. Each product packages itself into its own build output, so
-# the sibling directories are named here rather than guessed. WEIXIN_DEB_DIR has
-# no default: the weixin repository is a separate checkout whose location is a
+# the sibling directories are named here rather than guessed. IM_DEB_DIR has
+# no default: the im repository is a separate checkout whose location is a
 # site value, and a silent default would stage a stale package from a folder
 # nobody chose. An empty value fails the target instead. CONTEXT_DEB_DIR is the
 # sibling checkout of the context repository, whose dist/ holds the super_agent
 # skill package.
 SCHEDULER_DEB_DIR ?= $(PROJECT_HOME)/src/topsailai_scheduler/build/output
-WEIXIN_DEB_DIR ?=
+IM_DEB_DIR ?=
 CONTEXT_DEB_DIR ?= $(PROJECT_HOME)/../topsailai-context/dist
 # The fde base image tag. It carries the core deb version, because the core
 # package is the one whose version names the whole chain.
@@ -229,16 +229,16 @@ build-docker: image
 ##   topsailai-fde-base -> topsailai-desktop -> trutex-business-management-system
 ##
 ## The image installs the deb packages of five products, so it needs the core
-## package (built by `deb`), the data package, the scheduler package, the weixin
+## package (built by `deb`), the data package, the scheduler package, the im
 ## packages and the context package. The sibling directories are read, never
 ## rebuilt: each product packages itself, and rebuilding another repository from
 ## here would make one target own five repositories' artifacts.
 ##
-## Usage: make image-fde-base WEIXIN_DEB_DIR=<folder holding the weixin debs>
+## Usage: make image-fde-base IM_DEB_DIR=<folder holding the im debs>
 image-fde-base: deb
-	@if [ -z "$(WEIXIN_DEB_DIR)" ]; then \
-		echo "ERROR: WEIXIN_DEB_DIR is not set; it names the folder holding the weixin debs" >&2; \
-		echo "       usage: make image-fde-base WEIXIN_DEB_DIR=<folder>" >&2; \
+	@if [ -z "$(IM_DEB_DIR)" ]; then \
+		echo "ERROR: IM_DEB_DIR is not set; it names the folder holding the im debs" >&2; \
+		echo "       usage: make image-fde-base IM_DEB_DIR=<folder>" >&2; \
 		exit 1; \
 	fi
 	@if [ -z "$(PKG_VERSION)" ]; then \
@@ -255,8 +255,8 @@ image-fde-base: deb
 	@cp -f $$(ls -t $(OUTPUT_DIR)/topsailai-[0-9]*.deb | head -1) docker/fde-base-debs/topsailai.deb
 	@cp -f $$(ls -t $(DATA_DEB_DIR)/topsailai-data-[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-data.deb
 	@cp -f $$(ls -t $(SCHEDULER_DEB_DIR)/topsailai-scheduler-[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-scheduler.deb
-	@cp -f $$(ls -t $(WEIXIN_DEB_DIR)/topsailai-weixin_[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-weixin.deb
-	@cp -f $$(ls -t $(WEIXIN_DEB_DIR)/topsailai-weixin-im-web_[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-weixin-im-web.deb
+	@cp -f $$(ls -t $(IM_DEB_DIR)/topsailai-im_[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-im.deb
+	@cp -f $$(ls -t $(IM_DEB_DIR)/topsailai-im-web_[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-im-web.deb
 	@cp -f $$(ls -t $(CONTEXT_DEB_DIR)/topsailai-context-super-agent_[0-9]*.deb | head -1) docker/fde-base-debs/topsailai-context-super-agent.deb
 	@ls -lh docker/fde-base-debs/
 	@# Use host networking: the Docker daemon runs with iptables=false, so the
