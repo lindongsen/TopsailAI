@@ -642,8 +642,9 @@ INSTRUCTIONS:
 > ACTION: Execute the task now! Don't be lazy to execute!
 "
 
-# If has severe repetiton, raise error. 1 for enabled, 0 for disabled
-TOPSAILAI_REFUSE_SEVERE_REPETITION=1
+# If has severe repetiton, raise error. 1 for enabled, 0 for disabled.
+# The code default is disabled; set 1 to enable the refusal.
+TOPSAILAI_REFUSE_SEVERE_REPETITION=0
 
 # Consecutive severe-repetition verdicts tolerated before the request stops
 # instead of retrying. Values below 1 are treated as 1.
