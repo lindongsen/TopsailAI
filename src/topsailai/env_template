@@ -183,6 +183,11 @@ TOPSAILAI_LLM_JSON_MISTAKE_FIX_ENABLED=1
 # unchanged.
 TOPSAILAI_LLM_MISTAKE_HOOK_ENABLED=1
 
+# Enable the in-process LLM mistake registry that applies the built-in response
+# fixers to a malformed LLM response. Truthy values are 1, true, yes, on, and
+# enabled. When disabled, the response is used unchanged.
+TOPSAILAI_LLM_MISTAKE_REGISTRY_ENABLED=1
+
 # Message injected by null-response recovery. Empty or whitespace-only values
 # use the default "continue".
 TOPSAILAI_LLM_NULL_RESPONSE_RECOVERY_MESSAGE="continue"
