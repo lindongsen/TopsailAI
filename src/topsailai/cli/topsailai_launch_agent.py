@@ -691,6 +691,21 @@ def _apply_env_file(settings, workspace):
                 file=sys.stderr,
             )
 
+_SKILL_SCHEME = "skill://"
+
+
+def _import_context_skill_source():
+    """Lazily import the skill:// context helper module."""
+    import context_skill_source
+
+    return context_skill_source
+
+
+def _is_skill_source(value) -> bool:
+    """Return True when a context source string uses the skill:// scheme."""
+    return isinstance(value, str) and value.startswith(_SKILL_SCHEME)
+
+
 @dataclasses.dataclass(frozen=True)
 class ContextSource:
     """A single context source: either a file path or a shell command."""
@@ -709,11 +724,14 @@ def _normalize_context_source(source, workspace=""):
     """Convert a raw context entry into a ContextSource object.
 
     Supports:
-      - plain string -> file path
+      - plain string -> file path or skill:// source
       - dict with type == "command" -> command source
       - dict with type == "file"   -> file source
+      - dict with type == "skill"  -> skill source
     """
     if isinstance(source, str):
+        if _is_skill_source(source):
+            return ContextSource(type="skill", value=source)
         return ContextSource(type="file", value=source)
 
     if not isinstance(source, dict):
@@ -723,10 +741,23 @@ def _normalize_context_source(source, workspace=""):
         )
 
     source_type = source.get("type", "file")
-    if source_type not in ("file", "command"):
+    if source_type not in ("file", "command", "skill"):
         raise ValueError(
             f"Invalid context source type: {source_type!r}. "
-            "Expected 'file' or 'command'."
+            "Expected 'file', 'command', or 'skill'."
+        )
+
+    if source_type == "skill":
+        value = source.get("path") or source.get("value") or source.get("skill")
+        if not value:
+            raise ValueError("Skill context source must specify a path.")
+        value = str(value)
+        if not _is_skill_source(value):
+            value = _SKILL_SCHEME + value.lstrip("/")
+        return ContextSource(
+            type="skill",
+            value=value,
+            label=source.get("label", ""),
         )
 
     if source_type == "file":
@@ -940,6 +971,19 @@ def _read_context_blocks(sources, workspace):
             block = _execute_context_command(source, workspace)
             if block:
                 blocks.append(block)
+            continue
+
+        if source.type == "skill":
+            label = source.label or source.value
+            try:
+                content = _import_context_skill_source().read_skill_context(
+                    source.value
+                )
+            except ValueError as exc:
+                raise ValueError(f"Failed to read skill context '{label}': {exc}")
+            blocks.append(
+                f"> Skill: {label} > START\n{content}\n> Skill: {label} > END"
+            )
             continue
 
         # File source
@@ -1619,6 +1663,9 @@ def _format_item_config(item_name, context_map, env_map, ignore_base_context=Fal
 
     def _source_label(source):
         if isinstance(source, dict):
+            if source.get("type") == "skill":
+                label = source.get("label") or source.get("path") or source.get("value") or ""
+                return f"skill: {label}"
             label = source.get("label") or source.get("command", "")
             return f"command: {label}"
         return str(source)
@@ -3508,6 +3555,8 @@ def main():
                         f"    shell: {shell_str}, timeout: {source.timeout}s, "
                         f"on_error: {source.on_error}"
                     )
+                elif source.type == "skill":
+                    print(f"  [skill] {source.label or source.value}")
                 else:
                     print(f"  [file] {source.value}")
         else:

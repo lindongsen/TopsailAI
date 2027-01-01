@@ -594,11 +594,51 @@ environment:
 
 - `_` is the base configuration shared by all items.
 - `_default` is still supported for backward compatibility.
-- Context sources are either file paths (strings) or command sources (dicts).
+- Context sources are file paths (strings), `skill://` sources (strings or dicts), or command sources (dicts).
 - File paths are relative to `workspace` unless they start with `/`.
+- `skill://` sources load a document from a skill folder; see "Skill Context Sources".
 - The optional `scan` section controls the workspace folder tree: `include_files` (boolean, default `false`) lists
   files as well as folders, and `preferred_extensions` (list of strings) keeps selected files in folders-only mode,
   defaulting to `[".md"]` when the key is absent. See "Scan Mode (Folders Only vs. Files)" and "Preferred Extensions".
+
+### Skill Context Sources
+
+A `skill://` context source loads a document from a skill folder instead of the workspace:
+
+```text
+skill://<skill-name>/<relative-path-inside-the-skill-folder>
+```
+
+The skill name is the skill folder basename (the name the skill registry uses) or the `name`
+declared in the skill's `SKILL.md` front-matter. The relative path is resolved inside the
+matched skill folder and must not escape it. An unknown skill, an ambiguous skill name, a
+missing document, or a path containing `..` raises an error instead of being skipped.
+
+```yaml
+context:
+  _:
+    - "README.md"
+    - "skill://topsailai-agent-worker/references/model-usage-statistics.md"
+    - type: skill
+      path: "topsailai-agent-worker/references/runtime-emergency-env-override.md"
+      label: "runtime-override"
+```
+
+Supported fields for skill sources (dict form):
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `type` | string | required | Must be `skill`. |
+| `path` | string | required | `skill://<skill-name>/<relative-path>` or just `<skill-name>/<relative-path>`. |
+| `label` | string | the source string | Label used in the formatted context block. |
+
+Skill content is formatted as:
+
+```text
+> Skill: <label> > START
+<content>
+> Skill: <label> > END
+```
 
 ### Command Context Sources
 

@@ -213,8 +213,29 @@ environment:
 
 - `_` is the base configuration shared by all items (`_default` is kept for
   backward compatibility).
-- Context sources are file paths (strings) or command sources (dicts).
+- Context sources are file paths (strings), `skill://` sources (strings or
+  dicts), or command sources (dicts).
 - File paths are relative to `workspace` unless they start with `/`.
+- `skill://<skill-name>/<relative-path>` loads a document from a skill folder;
+  an unknown skill, a missing document, or a `..` path raises an error.
+
+### Skill context sources
+
+A `skill://` source loads a document from a skill folder instead of the
+workspace:
+
+```yaml
+context:
+  _:
+    - "skill://topsailai-agent-worker/references/model-usage-statistics.md"
+    - type: skill
+      path: "topsailai-agent-worker/references/runtime-emergency-env-override.md"
+      label: "runtime-override"
+```
+
+The skill name is the skill folder basename or the `name` in the skill's
+`SKILL.md` front-matter. Supported fields: `type` (must be `skill`), `path`
+(with or without the `skill://` prefix), `label`.
 
 ### Command context sources
 
