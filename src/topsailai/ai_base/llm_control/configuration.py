@@ -93,6 +93,67 @@ def get_null_response_recovery_config(env_reader=None):
     return enabled, message
 
 
+LLM_ERROR_RECOVERY_DEFAULT_MESSAGE = "continue"
+
+# Error categories that may recover by injecting one message and retrying once.
+# The table is the extension point: a new LLM failure scenario is added here
+# instead of adding a new code path.
+LLM_ERROR_RECOVERY_CATEGORIES = (
+    "LLMSevereRepetitionError",
+)
+
+
+def get_llm_error_recovery_config(category, env_reader=None):
+    """Return the injection-and-retry configuration of one error category.
+
+    The mechanism is deliberately general: any LLM error category registered in
+    ``LLM_ERROR_RECOVERY_CATEGORIES`` can recover by injecting one message and
+    retrying once, so a new failure scenario is a table entry rather than a new
+    code path.
+
+    Args:
+        category: The error category name, for example
+            ``"LLMSevereRepetitionError"``.
+        env_reader: Optional reader exposing ``get`` and ``check_bool``.
+            Defaults to ``EnvReaderInstance``.
+
+    Returns:
+        tuple: ``(enabled, message, max_times)``. ``enabled`` is ``False`` for
+        an unregistered category or when the switch is off, so the default
+        behaviour is unchanged. ``message`` falls back to the default when it is
+        not a non-empty string. ``max_times`` is a positive injection budget; a
+        boolean, non-positive, or invalid value falls back to the default.
+    """
+    if env_reader is None:
+        env_reader = EnvReaderInstance
+    if category not in LLM_ERROR_RECOVERY_CATEGORIES:
+        return False, LLM_ERROR_RECOVERY_DEFAULT_MESSAGE, 1
+    enabled = env_reader.check_bool(
+        "TOPSAILAI_LLM_ERROR_RECOVERY_ENABLED",
+        default=False,
+    )
+    message = env_reader.get(
+        "TOPSAILAI_LLM_ERROR_RECOVERY_MESSAGE",
+        default=LLM_ERROR_RECOVERY_DEFAULT_MESSAGE,
+    )
+    if not isinstance(message, str) or not message.strip():
+        message = LLM_ERROR_RECOVERY_DEFAULT_MESSAGE
+    raw = env_reader.get(
+        "TOPSAILAI_LLM_ERROR_RECOVERY_MAX_TIMES",
+        default=1,
+    )
+    if isinstance(raw, bool):
+        max_times = 1
+    else:
+        try:
+            max_times = int(raw)
+        except (TypeError, ValueError):
+            max_times = 1
+        if max_times <= 0:
+            max_times = 1
+    return enabled, message, max_times
+
+
 LLM_REQUEST_RETRY_STATE_DEFAULT_THRESHOLD = 3
 
 
