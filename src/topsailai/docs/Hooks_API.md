@@ -59,12 +59,19 @@ one byte budget, so a credential key stays `***` and an oversized value is trunc
 unset variable spawns no child process. The bridge is observation only: a script failure
 is logged and never blocks the tool call.
 
-Returns are ignored: no veto, rewrite, approval bypass or message mutation is
-supported. Ordinary observation/preparation failures are logged and isolated;
-host interrupts propagate. Modules remain trusted in-process code, not a sandbox,
-and cannot be forcibly timed out. Existing duration includes before-Hook time
-and excludes after-Hook time. Tool-message pairing and result handling stay
-unchanged. Approval and batch hooks remain outside this extension.
+A Module may return a **`HookDirective`** from `main` to request a business effect.
+The framework never applies it: it lifts the first directive returned by a successful
+Module, in handler order, into `HookPointResult.adopted`, and the business caller
+decides whether to honour it. A directive from a failed, timed-out or unrun handler is
+ignored, because that handler has no normal return. `HookDirective` carries
+`inject_message` (bounded text), `request_retry` (bool) and `reason` (bounded text),
+and requires at least one requested effect. A directive never grants blocking
+authority, which still requires Catalog provenance; a veto, an approval bypass and an
+arbitrary rewrite remain unsupported. Ordinary observation/preparation failures are
+logged and isolated; host interrupts propagate. Modules remain trusted in-process
+code, not a sandbox, and cannot be forcibly timed out. Existing duration includes
+before-Hook time and excludes after-Hook time. Tool-message pairing and result
+handling stay unchanged. Approval and batch hooks remain outside this extension.
 
 ### PromptBase initialization live-object exception
 
@@ -72,7 +79,7 @@ The `hook__aibase__after__prompt_base_init` point is a narrowly scoped exception
 
 Summary retains one scoped operation per actual summary, with checkpoint consumption before dispatch, nested-context restoration and thread/task ownership checks. Only before-generation, generation-error, after-application and application-error points run for each layer; the two after-generation candidates remain inactive. Human rejection, local empty results and feasibility skips do not imply application success. Required persistence, pairing and token updates retain their original order; observer failures do not replace business exceptions or trigger provider retries.
 
-The direct entry returns the existing shared **`HookPointResult`** directly (not `DispatchReport`, an `EntryResult` tuple, or an owner startup/close report). The named input and Summary entries forward this object unchanged. `input_message()` intentionally ignores the observation and continues to return the user's input string; this change does not grant plugins authority to replace input or summary data.
+The direct entry returns the existing shared **`HookPointResult`** directly (not `DispatchReport`, an `EntryResult` tuple, or an owner startup/close report). The named input and Summary entries forward this object unchanged. `input_message()` still returns the user's input string and does not replace input or summary data; a caller that wants a business effect reads `result.adopted` and decides for itself.
 
 ### Direct-entry result format
 
@@ -87,13 +94,14 @@ The direct entry returns the existing shared **`HookPointResult`** directly (not
 | `timing` | Nonnegative integer `elapsed_ms` measured with a monotonic clock, including observed execution/cleanup; optional wall timestamps are `None`. Aggregate timing includes discovery; terminal timing covers the Script stage. No strict deadline guarantee is inferred. |
 | `cleanup` | `safe` when no obstruction was observed; `pending` for unresolved/uncertain cleanup or blocked admission. This is an observation, not a recovery capability or an assertion that escaped descendants are absent. Unavailable reason is a bounded category in `cleanup.diagnostic` (`initialization_failed`, `discovery_failed`, `unsupported_platform`); it is not itself a cleanup failure. |
 | Handler `error` | Safe `category`/`message` plus `exception`: the exact caught ordinary Python `Exception` instance for direct-entry Module import/execution and Script launch/wait failures (including `TimeoutExpired`). No exception is fabricated for a nonzero Script exit or missing callable `main`; their diagnostic has `exception=None`. Success has `error=None`. Host `KeyboardInterrupt`, `SystemExit` and `CancelledError` still propagate. |
-| `decision` | Always `action="continue", authority=None`; normal values do not grant blocking or mutation authority. |
+| `decision` | Always `action="continue", authority=None`; normal values do not grant blocking authority. |
+| `adopted` | The first `HookDirective` returned by a successful Module, in handler order, or `None`. The framework only reports it; the business caller decides whether to honour it. A directive from a failed, timed-out or unrun handler is ignored. |
 
 **Human revision — 2026-10-18:** direct-entry errors intentionally expose the original live exception as `result.handlers[i].error.exception`, not a copy, string or deserialized substitute. This overrides historical no-live-exception restrictions only for this in-process result. The exception retains its traceback, frames, locals and potentially sensitive data; callers own retention and must release the result/exception when no longer needed. It is not automatically serialized, detached or sanitized. Do not blindly log, deep-copy (`dataclasses.asdict`), JSON-encode or transmit the result; explicitly project safe fields at external boundaries. Default diagnostic repr/equality/hash exclude the live exception. Isolated legacy worker transport and Summary plugin payloads remain unchanged. Script child-language exception objects cannot cross a subprocess boundary.
 
 Direct-entry resource failures also emit an ERROR log correlated by Hook Point name, `execution_id`, handler kind/name, status, start state and Script exit code. Actual caught exceptions include their type, message and traceback through standard logging `exc_info`; logging records carry a creation timestamp (rendering depends on the application formatter). Non-exception failures retain status/code context; missing callable `main` also has its existing explicit reason log. Existing low-level path/traceback records remain, so a failure can produce more than one record. Payloads, returned values and traceback frame locals are not collected. Exception messages and traceback source lines can themselves contain sensitive text: plugins must avoid embedding secrets and deployments must protect/redact diagnostic logs. This does not change host-interruption propagation or serialize the live result exception.
 
-Business callers may use `result.status`, `result.handlers[0].returned.present` and `.value`, or inspect `result.handlers[-1].children` for Script observations. Do not infer success from truthiness of the returned value. These frozen dataclasses are **shallow**: opaque Module values are not copied, frozen, bounded or automatically serialized. Callers own retention, validation and any later serialization; avoid logging or blindly applying arbitrary returned objects. This is a deliberate in-process direct-entry exception to the retained isolated transport discussion below. There is no managed-reference support, plan snapshot/versioning, last-known-good publication, Script output capture, automatic result transformation or Catalog blocking on this path.
+Business callers may use `result.status`, `result.adopted`, `result.handlers[0].returned.present` and `.value`, or inspect `result.handlers[-1].children` for Script observations. Do not infer success from truthiness of the returned value. These frozen dataclasses are **shallow**: opaque Module values are not copied, frozen, bounded or automatically serialized. Callers own retention, validation and any later serialization; avoid logging or blindly applying arbitrary returned objects. This is a deliberate in-process direct-entry exception to the retained isolated transport discussion below. There is no managed-reference support, plan snapshot/versioning, last-known-good publication, Script output capture, automatic result transformation or Catalog blocking on this path.
 
 POSIX process cleanup retains exact recovery records for Script children only; unresolved cleanup blocks further plugin starts. In-process Modules create no process cleanup debt and cannot be preempted, so the aggregate deadline is checked only before invoking a Module. Host `KeyboardInterrupt`, `SystemExit` and cancellation propagate by identity rather than becoming returned reports. The five-second execution budget is not a strict whole-call bound (discovery, lock waiting and cleanup can add time). This is not a sandbox, side-effect rollback or cross-platform guarantee.
 

@@ -225,8 +225,9 @@ Four design points are worth copying:
   point-specific keyword instead of requiring three near-identical files.
 - **The write is atomic.** A temporary file is renamed over the destination, so a reader never sees
   a half-written document.
-- **The return value is ignored.** Returning the record is convenient for debugging, but the
-  framework discards it; no veto, rewrite, or approval bypass is possible from here.
+- **The return value is not adopted here.** Returning the record is convenient for debugging, but
+  this Module returns no `HookDirective`, so the framework lifts nothing into
+  `HookPointResult.adopted`; no veto, rewrite, or approval bypass is possible from here.
 
 ## The Failure Path
 
@@ -603,7 +604,8 @@ configuration. Membership is rediscovered per invocation; the configuration itse
 
 ## What the Audit Cannot Do
 
-- **It cannot block a tool.** Return values are discarded, so there is no veto.
+- **It cannot block a tool.** This Module returns no `HookDirective`, and a directive never grants
+  blocking authority, so there is no veto.
 - **It cannot rewrite arguments or results.** The payload is detached metadata; the Module never
   receives the live callable, the live argument objects, or the result. It does receive the bounded
   `argument_values` copy, which is enough to branch on an action name but not to mutate the call.

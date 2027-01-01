@@ -99,6 +99,7 @@ from topsailai.hooks.result_contracts import (
     ResultTiming,
     ResultCleanup,
     ResultDecision,
+    HookDirective,
     HandlerResult,
     HookPointResult,
 )
@@ -110,6 +111,7 @@ __all__ = [
     "ResultTiming",
     "ResultCleanup",
     "ResultDecision",
+    "HookDirective",
     "HandlerResult",
     "HookPointResult",
 

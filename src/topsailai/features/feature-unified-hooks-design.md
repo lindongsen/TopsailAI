@@ -99,10 +99,16 @@ payload to operator-configured scripts through the environment: the operator set
 payload and `hook_tool` applies one byte budget; an unset variable spawns no child
 process and a script failure is logged, never blocking the tool call.
 
-Returns are ignored: no veto, rewrite, approval bypass or message mutation is
-supported. Ordinary observation/preparation failures are logged and isolated;
-host interrupts propagate. Modules remain trusted in-process code, not a sandbox,
-and cannot be forcibly timed out. Existing duration includes before-Hook time
+A Module may return a `HookDirective` from `main` to request a business effect. The
+framework never applies it: it lifts the first directive returned by a successful
+Module, in handler order, into `HookPointResult.adopted`, and the business caller
+decides whether to honour it. A directive from a failed, timed-out or unrun handler is
+ignored. `HookDirective` carries `inject_message`, `request_retry` and `reason`, and
+requires at least one requested effect. A directive never grants blocking authority,
+which still requires Catalog provenance; a veto, an approval bypass and an arbitrary
+rewrite remain unsupported. Ordinary observation/preparation failures are logged and
+isolated; host interrupts propagate. Modules remain trusted in-process code, not a
+sandbox, and cannot be forcibly timed out. Existing duration includes before-Hook time
 and excludes after-Hook time. Tool-message pairing and result handling stay
 unchanged. Approval and batch hooks remain outside this extension.
 

@@ -415,7 +415,7 @@ The non-interactive session driver always excludes `agent_tool`, `human_tool`, a
 - Scripts run directly without arguments or payload, manifest, interpreter allowlist, or dependency admission.
 - This prototype is POSIX-only and independent of the configured-Hook variables below; it does not remove their trust rules.
 - Its five-second aggregate execution budget is not a strict total-call bound: discovery and global-lock waiting are not bounded by that timer, and cleanup may add a one-second wait per child.
-- Plugin output and return values are discarded, and ordinary failures are reported without changing the input.
+- Plugin output is not applied by the framework: a Module may return a `HookDirective`, which is reported as `HookPointResult.adopted` for the caller to honour, and ordinary failures are reported without changing the input.
 - Unresolved cleanup records block new plugin starts; there is no explicit operator settlement API, and restart does not prove descendants are gone.
 - Process-group cleanup is not a sandbox and does not contain deliberately escaping descendants.
 

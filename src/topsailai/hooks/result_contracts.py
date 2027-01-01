@@ -154,6 +154,33 @@ class ResultDecision:
         if self.action == "block" and self.authority is None:
             raise ValidationError("block requires catalog provenance")
 
+@dataclass(frozen=True, slots=True)
+class HookDirective:
+    """Carry one Module's requested business effect for its caller to adopt.
+
+    A Module returns this object from ``main`` to ask the business caller to
+    change its own flow or data. The framework never applies it: it only lifts
+    the first directive found among successful Modules into
+    ``HookPointResult.adopted``, and the caller decides whether to honour it.
+    A directive never grants blocking authority, which still requires Catalog
+    provenance.
+    """
+
+    inject_message: str = ""
+    request_retry: bool = False
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        """Validate bounded text and require at least one requested effect."""
+        if type(self.inject_message) is not str or len(self.inject_message) > 8192:
+            raise ValidationError("invalid directive message")
+        if type(self.request_retry) is not bool:
+            raise ValidationError("invalid directive retry flag")
+        if type(self.reason) is not str or len(self.reason) > 128:
+            raise ValidationError("invalid directive reason")
+        if not self.inject_message and not self.request_retry:
+            raise ValidationError("directive requests no effect")
+
 
 @dataclass(frozen=True, slots=True)
 class HandlerResult:
@@ -201,6 +228,22 @@ class HandlerResult:
         object.__setattr__(self, "children", children)
 
 
+def adopted_directive(handlers: tuple[HandlerResult, ...]) -> HookDirective | None:
+    """Lift the first directive returned by a successful Module, in order.
+
+    The framework never applies a directive; it only reports which one the
+    business caller may adopt. A directive from a failed or unrun handler is
+    ignored, because that handler has no normal return.
+    """
+    for handler in handlers:
+        if handler.status != "success" or not handler.returned.present:
+            continue
+        value = handler.returned.value
+        if type(value) is HookDirective:
+            return value
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class HookPointResult:
     """Hold a caller-reported aggregate and the captured order, without status inference."""
@@ -212,6 +255,7 @@ class HookPointResult:
     timing: ResultTiming = field(default_factory=ResultTiming)
     cleanup: ResultCleanup = field(default_factory=ResultCleanup)
     decision: ResultDecision = field(default_factory=ResultDecision)
+    adopted: HookDirective | None = None
 
     def __post_init__(self) -> None:
         """Validate terminal plan shape while keeping execution and policy elsewhere."""
@@ -220,6 +264,7 @@ class HookPointResult:
         _record(self.timing, ResultTiming, "timing")
         _record(self.cleanup, ResultCleanup, "cleanup")
         _record(self.decision, ResultDecision, "decision")
+        _record(self.adopted, HookDirective, "adopted directive", optional=True)
         if (self.status == "blocked") != (self.decision.action == "block"):
             raise ValidationError("blocked status and decision disagree")
         handlers = _members(self, self.handlers, "handlers")
@@ -229,3 +274,5 @@ class HookPointResult:
         elif handlers[-1].handler.kind != "default_script_hook" or any(item.handler.kind != "module" for item in handlers[:-1]):
             raise ValidationError("Modules must precede one terminal default Script Hook")
         object.__setattr__(self, "handlers", handlers)
+        if self.adopted is None:
+            object.__setattr__(self, "adopted", adopted_directive(handlers))
