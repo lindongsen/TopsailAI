@@ -6,12 +6,12 @@
 #
 # It is built from the deb packages of the TopsailAI products, never from a
 # source checkout: topsailai (core, binary packaging), topsailai-data (local
-# store, no server), topsailai-scheduler, topsailai-weixin (listener and im_web)
+# store, no server), topsailai-scheduler, topsailai-im (listener and im_web)
 # and topsailai-context (the super_agent skill tree). The Makefile target
 # `image-fde-base` stages the six packages under a fixed name so this file needs
 # no glob, and the real version travels as a build argument and an image label.
 #
-# Build: make image-fde-base WEIXIN_DEB_DIR=<folder holding the weixin debs>
+# Build: make image-fde-base IM_DEB_DIR=<folder holding the im debs>
 FROM python:3.13
 
 ARG PKG_VERSION=0.0.0-unpackaged
@@ -19,8 +19,8 @@ ARG PKG_COMMIT=unknown
 LABEL org.opencontainers.image.version="${PKG_VERSION}" \
       org.opencontainers.image.revision="${PKG_COMMIT}"
 
-# systemd is installed for its package metadata only. topsailai-weixin and
-# topsailai-weixin-im-web declare `Depends: systemd`, and dpkg refuses to
+# systemd is installed for its package metadata only. topsailai-im and
+# topsailai-im-web declare `Depends: systemd`, and dpkg refuses to
 # configure them while that dependency is unmet. The container never runs
 # systemd as PID 1, so the units these packages install are inert; the processes
 # are started by the image entrypoint instead.
@@ -33,9 +33,9 @@ RUN pip install --no-cache-dir uv
 
 # Copy and install the products' deb packages.
 #
-# The order matters: topsailai-weixin-im-web depends on topsailai-weixin.
+# The order matters: topsailai-im-web depends on topsailai-im.
 #
-# topsailai-weixin-im-web is unpacked with dpkg-deb -x rather than installed
+# topsailai-im-web is unpacked with dpkg-deb -x rather than installed
 # with dpkg -i. Its postinst renders a systemd unit and then runs
 # `systemctl daemon-reload`, `systemctl enable` and `systemctl start`, and it
 # exits non-zero when any of them fails. A container has no systemd as PID 1, so
@@ -50,8 +50,8 @@ RUN export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     && dpkg -i /tmp/debs/topsailai.deb \
     && dpkg -i /tmp/debs/topsailai-data.deb \
     && dpkg -i /tmp/debs/topsailai-scheduler.deb \
-    && dpkg -i /tmp/debs/topsailai-weixin.deb \
-    && dpkg-deb -x /tmp/debs/topsailai-weixin-im-web.deb / \
+    && dpkg -i /tmp/debs/topsailai-im.deb \
+    && dpkg-deb -x /tmp/debs/topsailai-im-web.deb / \
     && dpkg -i /tmp/debs/topsailai-context-super-agent.deb \
     && rm -rf /tmp/debs
 
@@ -69,24 +69,24 @@ RUN export PATH="/topsailai/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bi
 ENV TOPSAILAI_DATA_GIT_AUDIT_AUTO_COMMIT=0
 
 # The super_agent skill tree is installed under /topsailai/context; link it into
-# the weixin workspace skill folder so the agent discovers it there. The context
+# the im workspace skill folder so the agent discovers it there. The context
 # package ships no postinst, so the link is made here.
 RUN ln -sfn /topsailai/context/super_agent/skills/workspace-contracts \
-        /opt/topsailai-weixin/workspace/.topsailai/skills/workspace-contracts
+        /opt/topsailai-im/workspace/.topsailai/skills/workspace-contracts
 
 # Install the core Python dependencies. pyproject.toml and uv.lock are bundled in
 # the core deb, so the image installs the same locked set the package was built
 # against instead of resolving a fresh one.
 RUN cd /TopsailAI && uv pip install --system -e .
 
-# Install the weixin Python dependencies. The weixin deb ships its own
+# Install the im Python dependencies. The im deb ships its own
 # pyproject.toml and uv.lock; exporting the lock keeps the image on the exact
 # versions the package was verified against (weixin-bot-sdk is a community port,
 # so a fresh resolve could install a different one).
-RUN cd /opt/topsailai-weixin \
-    && uv export --frozen --no-dev --no-hashes --no-emit-project > /tmp/weixin-requirements.txt \
-    && uv pip install --system -r /tmp/weixin-requirements.txt \
-    && rm -f /tmp/weixin-requirements.txt
+RUN cd /opt/topsailai-im \
+    && uv export --frozen --no-dev --no-hashes --no-emit-project > /tmp/im-requirements.txt \
+    && uv pip install --system -r /tmp/im-requirements.txt \
+    && rm -f /tmp/im-requirements.txt
 
 # Set up environment.
 # /topsailai/bin is the product's own executable directory: the data client and
@@ -117,15 +117,15 @@ RUN set -e; \
     topsailai --version; \
     topsailai-data --version; \
     topsailai_scheduler --version; \
-    test -f /opt/topsailai-weixin/listener/weixin_listener.py; \
-    test -f /opt/topsailai-weixin-im-web/endpoints/im_web/im_web_server.py; \
+    test -f /opt/topsailai-im/listener/weixin_listener.py; \
+    test -f /opt/topsailai-im-web/endpoints/im_web/im_web_server.py; \
     test -L /root/.topsailai/skills/topsailai-skills; \
     test -L /root/.topsailai/skills/topsailai-data; \
     test ! -e /root/.topsailai/skills/topsailai-data-server; \
     test ! -e /topsailai/skills/topsailai-data-server; \
     test -d /root/.topsailai/data/.git; \
     topsailai-data git log >/dev/null; \
-    test -L /opt/topsailai-weixin/workspace/.topsailai/skills/workspace-contracts; \
+    test -L /opt/topsailai-im/workspace/.topsailai/skills/workspace-contracts; \
     echo "topsailai-fde-base: all four products installed"
 
 ENTRYPOINT ["/pause"]
