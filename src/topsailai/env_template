@@ -171,6 +171,18 @@ TOPSAILAI_LLM_SPECIAL_RESPONSES_FOR_RETRY=["服务器繁忙，请稍后再试。
 # blank LLM responses. Truthy values are 1, true, yes, on, and enabled.
 TOPSAILAI_LLM_NULL_RESPONSE_RECOVERY_ENABLED=1
 
+# Enable the common-module repair of malformed JSON in LLM responses
+# (markdown code fences, missing or duplicated brackets, truncated payloads).
+# Truthy values are 1, true, yes, on, and enabled. When disabled, the raw
+# response text is used unchanged.
+TOPSAILAI_LLM_JSON_MISTAKE_FIX_ENABLED=1
+
+# Enable the hook-based LLM mistake handling that rewrites a malformed LLM
+# response through the model-specific after-chat hooks. Truthy values are 1,
+# true, yes, on, and enabled. When disabled, the response content is used
+# unchanged.
+TOPSAILAI_LLM_MISTAKE_HOOK_ENABLED=1
+
 # Message injected by null-response recovery. Empty or whitespace-only values
 # use the default "continue".
 TOPSAILAI_LLM_NULL_RESPONSE_RECOVERY_MESSAGE="continue"
