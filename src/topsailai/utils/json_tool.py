@@ -1,5 +1,44 @@
 import simplejson
 from .print_tool import print_error
+from .env_tool import EnvReaderInstance
+
+from topsailai.logger import logger
+
+
+LLM_JSON_MISTAKE_FIX_ENABLED_ENV = "TOPSAILAI_LLM_JSON_MISTAKE_FIX_ENABLED"
+_llm_json_mistake_fix_skip_logged = False
+
+
+def is_llm_json_mistake_fix_enabled(env_reader=None) -> bool:
+    """Return whether the common-module LLM JSON mistake repair layer is enabled.
+
+    The switch defaults to enabled, so an unset environment keeps the current
+    behaviour. Truthy values are ``1``, ``true``, ``yes``, ``on`` and
+    ``enabled``; any other value disables the repair layer.
+
+    Args:
+        env_reader: Optional reader exposing ``check_bool``. Defaults to
+            ``EnvReaderInstance``.
+
+    Returns:
+        bool: True when the repair layer should run.
+    """
+    if env_reader is None:
+        env_reader = EnvReaderInstance
+    return env_reader.check_bool(LLM_JSON_MISTAKE_FIX_ENABLED_ENV, default=True)
+
+
+def _log_llm_json_mistake_fix_skipped() -> None:
+    """Log once per process that the JSON mistake repair layer is disabled."""
+    global _llm_json_mistake_fix_skip_logged
+    if _llm_json_mistake_fix_skip_logged:
+        return
+    _llm_json_mistake_fix_skip_logged = True
+    logger.warning(
+        "%s is disabled: LLM JSON mistake repair is skipped and the raw "
+        "response text is returned unchanged",
+        LLM_JSON_MISTAKE_FIX_ENABLED_ENV,
+    )
 
 def convert_code_block_to_json_str(content:str):
     """Convert markdown code blocks containing JSON to valid JSON string.
@@ -127,6 +166,10 @@ def fix_llm_mistakes_on_json(content):
         The function will print error messages when fixing issues to help
         with debugging and monitoring LLM behavior.
     """
+    if not is_llm_json_mistake_fix_enabled():
+        _log_llm_json_mistake_fix_skipped()
+        return content
+
     if not isinstance(content, str):
         return content
 
@@ -264,6 +307,9 @@ def to_json_str(
         return ""
     if isinstance(content, str):
         if not content:
+            return content
+        if not is_llm_json_mistake_fix_enabled():
+            _log_llm_json_mistake_fix_skipped()
             return content
         content = fix_llm_mistakes_on_json(content)
         new_content = convert_code_block_to_json_str(content)

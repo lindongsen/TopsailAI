@@ -5,11 +5,50 @@
   Purpose:
 '''
 
+from topsailai.logger import logger
 from topsailai.utils import (
     module_tool,
     env_tool,
     thread_local_tool,
 )
+
+
+LLM_MISTAKE_HOOK_ENABLED_ENV = "TOPSAILAI_LLM_MISTAKE_HOOK_ENABLED"
+LLM_MISTAKE_HOOK_KEY = "TOPSAILAI_HOOK_AFTER_LLM_CHAT"
+_llm_mistake_hook_skip_logged = False
+
+
+def is_llm_mistake_hook_enabled(env_reader=None) -> bool:
+    """Return whether the hook-based LLM mistake handling layer is enabled.
+
+    The switch defaults to enabled, so an unset environment keeps the current
+    behaviour. Truthy values are ``1``, ``true``, ``yes``, ``on`` and
+    ``enabled``; any other value disables the layer.
+
+    Args:
+        env_reader: Optional reader exposing ``check_bool``. Defaults to
+            ``env_tool.EnvReaderInstance``.
+
+    Returns:
+        bool: True when the LLM mistake hook layer should run.
+    """
+    if env_reader is None:
+        env_reader = env_tool.EnvReaderInstance
+    return env_reader.check_bool(LLM_MISTAKE_HOOK_ENABLED_ENV, default=True)
+
+
+def _log_llm_mistake_hook_skipped() -> None:
+    """Log once per process that the LLM mistake hook layer is disabled."""
+    global _llm_mistake_hook_skip_logged
+    if _llm_mistake_hook_skip_logged:
+        return
+    _llm_mistake_hook_skip_logged = True
+    logger.warning(
+        "%s is disabled: %s hooks are skipped and the LLM response content is "
+        "returned unchanged",
+        LLM_MISTAKE_HOOK_ENABLED_ENV,
+        LLM_MISTAKE_HOOK_KEY,
+    )
 
 def get_hooks_runtime(key:str, content) -> list[str]:
     agent = thread_local_tool.get_agent_object()
@@ -66,6 +105,9 @@ def hook_execute(key:str, content:str|list) -> list[dict]|str:
     Returns:
         list[dict]|str
     """
+    if key == LLM_MISTAKE_HOOK_KEY and not is_llm_mistake_hook_enabled():
+        _log_llm_mistake_hook_skipped()
+        return content
     hooks = env_tool.EnvReaderInstance.get_list_str(key) or get_hooks_runtime(key, content)
     if not hooks:
         return content
