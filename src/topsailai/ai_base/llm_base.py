@@ -141,6 +141,54 @@ from .llm_control.response_events import LLMResponseEventMixin
 
 
 from topsailai.ai_base.llm_control.control_runtime import LLMRequestedRetryError
+from topsailai.ai_base.llm_control.error_recovery import (
+    bind_llm_error_operation,
+    track_llm_error_recovery as _track_llm_error_recovery,
+)
+
+
+def _adopt_error_recovery_retry(attempt_result, error):
+    """Adopt a Hook directive that asks for one more attempt after injection.
+
+    The Hook framework never applies a directive; the business caller decides.
+    A content verdict such as a severe-repetition loop is not fixed by resending
+    the identical request, so the Module injects one message and asks for one
+    retry. The injection budget lives in the request-scoped recovery state, so a
+    repeated verdict stops injecting and this returns ``False``.
+
+    Args:
+        attempt_result: The Hook Point result, or ``None`` when the point could
+            not run.
+        error: The attempt error that triggered the Hook Point.
+
+    Returns:
+        bool: ``True`` when the caller should retry this request once.
+    """
+    directive = getattr(attempt_result, "adopted", None)
+    if directive is None or not getattr(directive, "request_retry", False):
+        return False
+    category = type(error).__name__
+    message = f"Adopted a Hook recovery directive after {category}; retrying once."
+    print_warning(message)
+    logger.info(
+        "llm.error_recovery.adopted category=%s reason=%s",
+        category, getattr(directive, "reason", ""),
+    )
+    try:
+        from topsailai.events import record_event
+
+        record_event(
+            "llm.error_recovery.adopted",
+            payload={
+                "error_category": category,
+                "reason": getattr(directive, "reason", ""),
+            },
+            source="ai_base.llm_base",
+        )
+    except Exception:
+        # Observability must never interrupt an LLM request.
+        logger.warning("Failed to record the error-recovery adoption event")
+    return True
 
 
 class _LazyProviderBackend:
@@ -643,6 +691,7 @@ class LLMModel(
     @_track_llm_request_events
     @_track_retry_runtime_state
     @_track_null_response_recovery
+    @_track_llm_error_recovery
     @_log_llm_request_failures
     def chat(
             self, messages,
@@ -704,6 +753,7 @@ class LLMModel(
         _bind_llm_request_operation(operation_id)
         _bind_null_response_operation(operation_id)
         _bind_retry_runtime_operation(operation_id)
+        bind_llm_error_operation(operation_id)
         return_mode = "raw" if for_raw else (
             "response_and_parsed" if for_response else "parsed"
         )
@@ -972,7 +1022,7 @@ class LLMModel(
                         LLMSevereRepetitionError,
                     )):
                         self._record_llm_content_mistake()
-                    hook__aibase__error__llm_chat_attempt(
+                    attempt_result = hook__aibase__error__llm_chat_attempt(
                         schema_version=1, operation_id=operation_id,
                         attempt_number=total_attempt, loop_attempts=loop_attempts,
                         stream=bool(for_stream), return_mode=return_mode,
@@ -980,6 +1030,10 @@ class LLMModel(
                         duration_sec=attempt_duration,
                         error_category=type(error).__name__[:128],
                     )
+                    if _adopt_error_recovery_retry(attempt_result, error):
+                        last_error = error
+                        retry_reason = "error_recovery"
+                        continue
                     raise
             except LLMRequestedRetryError as e:
                 last_error = e
