@@ -295,6 +295,19 @@ class TestBudgetDefaults(unittest.TestCase):
         )
         self.assertFalse(enabled)
 
+    def test_registered_category_is_enabled_by_default(self):
+        reader = _Reader()
+        from topsailai.ai_base.llm_control.configuration import (
+            get_llm_error_recovery_config,
+        )
+
+        enabled, message, max_times = get_llm_error_recovery_config(
+            CATEGORY, env_reader=reader
+        )
+        self.assertTrue(enabled)
+        self.assertEqual(message, "continue")
+        self.assertEqual(max_times, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

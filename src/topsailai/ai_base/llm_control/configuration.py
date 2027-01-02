@@ -119,10 +119,11 @@ def get_llm_error_recovery_config(category, env_reader=None):
 
     Returns:
         tuple: ``(enabled, message, max_times)``. ``enabled`` is ``False`` for
-        an unregistered category or when the switch is off, so the default
-        behaviour is unchanged. ``message`` falls back to the default when it is
-        not a non-empty string. ``max_times`` is a positive injection budget; a
-        boolean, non-positive, or invalid value falls back to the default.
+        an unregistered category or when the switch is explicitly turned off;
+        a registered category is enabled by default. ``message`` falls back to
+        the default when it is not a non-empty string. ``max_times`` is a
+        positive injection budget; a boolean, non-positive, or invalid value
+        falls back to the default.
     """
     if env_reader is None:
         env_reader = EnvReaderInstance
@@ -130,7 +131,7 @@ def get_llm_error_recovery_config(category, env_reader=None):
         return False, LLM_ERROR_RECOVERY_DEFAULT_MESSAGE, 1
     enabled = env_reader.check_bool(
         "TOPSAILAI_LLM_ERROR_RECOVERY_ENABLED",
-        default=False,
+        default=True,
     )
     message = env_reader.get(
         "TOPSAILAI_LLM_ERROR_RECOVERY_MESSAGE",

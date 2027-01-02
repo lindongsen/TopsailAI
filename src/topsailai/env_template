@@ -193,8 +193,9 @@ TOPSAILAI_LLM_MISTAKE_REGISTRY_ENABLED=1
 TOPSAILAI_LLM_NULL_RESPONSE_RECOVERY_MESSAGE="continue"
 # Enable temporary recovery-message injection for a registered LLM error
 # category, so the request is retried once after the message is injected.
-# Truthy values are 1, true, yes, on, and enabled.
-TOPSAILAI_LLM_ERROR_RECOVERY_ENABLED=0
+# Truthy values are 1, true, yes, on, and enabled. Enabled by default; set 0 to
+# disable it.
+TOPSAILAI_LLM_ERROR_RECOVERY_ENABLED=1
 
 # Message injected by LLM error recovery. Empty or whitespace-only values
 # use the default "continue".
